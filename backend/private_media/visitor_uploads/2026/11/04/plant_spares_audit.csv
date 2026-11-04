@@ -1,0 +1,3 @@
+PartID,Component,StockLevel,Threshold,CriticalStatus
+FL-881,High Pressure Seal,4,25,CRITICAL_DEPLETED
+VG-202,Control Valve,18,20,LOW

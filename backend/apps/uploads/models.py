@@ -1,0 +1,110 @@
+import os
+from django.db import models
+from django.utils import timezone
+from apps.core.models import BaseModel
+from apps.visitors.models import Visitor
+from apps.sessions_app.models import VisitorSession
+from apps.conversations.models import Conversation
+
+class MobileUploadSession(BaseModel):
+    STATUS_CHOICES = (
+        ('created', 'QR Code Displayed / Waiting for Scan'),
+        ('connected', 'Mobile Device Connected'),
+        ('uploading', 'Uploading Files'),
+        ('completed', 'Upload Completed'),
+        ('expired', 'Session Expired'),
+        ('revoked', 'Session Revoked'),
+    )
+
+    visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='upload_sessions')
+    visitor_session = models.ForeignKey(VisitorSession, on_delete=models.CASCADE, related_name='upload_sessions')
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='upload_sessions')
+    token_hash = models.CharField(max_length=64, db_index=True)
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='created')
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    connected_at = models.DateTimeField(null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def is_active(self):
+        if self.status in ['revoked', 'expired']:
+            return False
+        if timezone.now() > self.expires_at:
+            return False
+        return True
+
+    def revoke(self):
+        self.status = 'revoked'
+        self.revoked_at = timezone.now()
+        self.save(update_fields=['status', 'revoked_at', 'updated_at'])
+
+    def __str__(self):
+        return f"UploadSession {self.id} ({self.status}) for {self.visitor.full_name}"
+
+
+class UploadedDocument(BaseModel):
+    VALIDATION_CHOICES = (
+        ('validating', 'Validating File Signature & Safety'),
+        ('valid', 'Validated & Secure'),
+        ('rejected', 'Validation Failed'),
+    )
+
+    PROCESSING_CHOICES = (
+        ('pending', 'Pending Text Extraction'),
+        ('processing', 'Extracting Content'),
+        ('ready', 'Ready for AI Analysis'),
+        ('failed', 'Processing Failed'),
+    )
+
+    upload_session = models.ForeignKey(
+        MobileUploadSession, 
+        null=True, 
+        blank=True, 
+        on_delete=models.SET_NULL, 
+        related_name='documents'
+    )
+    visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='uploaded_documents')
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='uploaded_documents')
+    original_filename = models.CharField(max_length=255)
+    file = models.FileField(upload_to='visitor_uploads/%Y/%m/%d/')
+    file_type = models.CharField(max_length=120)
+    file_extension = models.CharField(max_length=20)
+    file_size = models.PositiveIntegerField(help_text="File size in bytes")
+    checksum = models.CharField(max_length=64, db_index=True)
+    validation_status = models.CharField(max_length=30, choices=VALIDATION_CHOICES, default='validating')
+    processing_status = models.CharField(max_length=30, choices=PROCESSING_CHOICES, default='pending')
+    extracted_text = models.TextField(blank=True, default='')
+    text_summary = models.TextField(blank=True, default='')
+    error_message = models.TextField(blank=True, default='')
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    @property
+    def is_image(self) -> bool:
+        """Indicates whether this document is an image supporting multimodal visual inspection."""
+        return self.file_extension.lower() in ['.png', '.jpg', '.jpeg', '.webp']
+
+    @property
+    def normalized_mime_type(self) -> str:
+        """Returns standard image/document MIME type recognized by Gemini vision pipeline."""
+        ext = self.file_extension.lower()
+        if ext == '.png':
+            return 'image/png'
+        elif ext in ['.jpg', '.jpeg']:
+            return 'image/jpeg'
+        elif ext == '.webp':
+            return 'image/webp'
+        elif ext == '.pdf':
+            return 'application/pdf'
+        return self.file_type or 'application/octet-stream'
+
+    def __str__(self):
+        return f"{self.original_filename} ({self.processing_status})"
+

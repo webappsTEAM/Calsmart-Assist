@@ -1,0 +1,47 @@
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status
+from django.shortcuts import get_object_or_404
+from apps.conversations.models import Conversation
+from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint
+
+class ConsultationStateView(APIView):
+    def get(self, request, conversation_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        state, _ = ConsultationState.objects.get_or_create(conversation=conv)
+        findings = conv.findings.all()
+        pain_points = conv.pain_points.all()
+
+        return Response({
+            'id': str(state.id),
+            'conversation_id': str(conv.id),
+            'current_phase': state.current_phase,
+            'discovered_industry': state.discovered_industry,
+            'current_focus': state.current_focus,
+            'known_so_far': state.known_so_far,
+            'still_to_clarify': state.still_to_clarify,
+            'product_fit_status': state.product_fit_status,
+            'product_fit_title': state.product_fit_title,
+            'product_fit_message': state.product_fit_message,
+            'core_pain_point': state.core_pain_point,
+            'root_cause': state.root_cause,
+            'facts': state.facts,
+            'hypotheses': state.hypotheses,
+            'unknowns': state.unknowns,
+            'pending_questions': state.pending_questions,
+            'findings': [{
+                'id': str(f.id),
+                'finding_type': f.finding_type,
+                'title': f.title,
+                'description': f.description,
+                'confidence': f.confidence
+            } for f in findings],
+            'pain_points': [{
+                'id': str(p.id),
+                'description': p.description,
+                'severity': p.severity,
+                'frequency': p.frequency,
+                'business_impact': p.business_impact
+            } for p in pain_points]
+        })
+

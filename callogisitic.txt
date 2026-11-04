@@ -1,0 +1,70 @@
+1. Project Overview
+CAL Logistics is an integrated logistics platform that combines Warehouse Management (WMS), Transportation Management (TMS), and Fleet Operations into a single system.
+
+It is designed to manage the complete logistics process, from receiving materials at the warehouse to inventory storage, order fulfillment, dispatch, and delivery tracking.
+
+2. Key Modules
+Warehouse Management System (WMS)
+
+Warehouse & Location Master
+
+Product & Material Master
+
+Inbound Operations
+
+Inventory Management
+
+Handling Units & Packing
+
+Warehouse Execution & Picking
+
+Dock & Yard Management
+
+Physical Inventory & Cycle Counting
+
+Returns Management
+
+Transportation Management System (TMS) & Fleet
+
+Vehicle & Driver Management
+
+Route Planning & Optimization
+
+GPS & Fleet Tracking
+
+Shipment Management
+
+Dispatch Execution
+
+Quality & Operations Management
+
+Quality Control and Inspection
+
+Labor & Resource Management
+
+Control Tower & Alerts
+
+Enterprise Foundation
+
+Business Partner & Customer Management
+
+User Access & Security
+
+Billing & Invoicing
+
+System Audit Trail
+
+3. Key Features
+3D Warehouse Digital Twin: Interactive warehouse visualization with 3D isometric and 2D blueprint views.
+
+Material Traceability: Tracks batches, heat numbers, and serial numbers from receiving to dispatch.
+
+Quality Control: Received materials are kept on QC hold until inspection and approval.
+
+Unified Logistics Management: Connects warehouse operations, transportation, and fleet tracking in one system.
+
+Real-Time Tracking: Monitors inventory, vehicle locations, shipment status, and operational alerts.5. Current Project Focus
+
+The platform is being developed to improve warehouse visibility, inventory accuracy, operational efficiency, and transportation coordination while reducing manual work and delays.
+
+Thanks,

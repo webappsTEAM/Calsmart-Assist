@@ -1,0 +1,311 @@
+# CALems: Complete Module Blueprint & Deep-Dive Encyclopedia
+
+> **Document Status**: Production Master Reference  
+> **Scope**: Comprehensive architectural breakdown of every module, satellite portal, and microservice in the CALems ecosystem (including Alumni Portal, OrderNest, RUIMS/OneMile Transport, LERA AI, and all workforce engines).
+
+---
+
+## 1. High-Level Ecosystem Topology
+
+CALems is designed as a modular enterprise hub with specialized satellite applications:
+
+```mermaid
+flowchart TD
+    subgraph Satellites["Connected Applications & Portals"]
+        MainWeb["CALems Web Portal<br/>(React 19 / Vite :5173)"]
+        AlumniPortal["Alumni Network Portal<br/>(React 19 / Vite :5174)"]
+        MobileApp["CALems Mobile App<br/>(Flutter Android / iOS)"]
+        OrderNest["OrderNest Cafeteria Hub<br/>(HungerBox SSO Integration)"]
+        Transport["RUIMS / OneMile Transport<br/>(Fleet & Commute Cab Hub)"]
+    end
+
+    subgraph SecurityGateway["Fastify 5 Security Gateway (:5002)"]
+        Nginx["Nginx Reverse Proxy & SSL"]
+        RateLimit["Rate Limiter & CORS"]
+        TenantGate["Tenant Middleware (x-tenant-id)"]
+        AuthGate["JWT Authenticator + Redis Revocation"]
+        RoleGate["RBAC Permission Guard"]
+    end
+
+    subgraph CoreEngines["Core Domain Engines"]
+        LeraEngine["LERA AI Co-Pilot (OpenRouter / DeepSeek)"]
+        WorkflowEngine["Workflow Studio (DAG State Machine)"]
+        PayrollEngine["Payroll & CTC Calculation Engine"]
+        AttendanceEngine["Attendance & GPS Geofence Engine"]
+        HelpdeskEngine["Helpdesk & SLA Dispatcher"]
+        FraudEngine["Python Fraud Detection Engine"]
+    end
+
+    subgraph Persistence["Storage & Persistence Layer"]
+        MongoDB[("MongoDB 7.0 (133+ Collections)")]
+        RedisCache[("Redis 7 (Sessions & Presence)")]
+        CloudVault[("Cloudflare R2 / S3 (Encrypted Documents)")]
+    end
+
+    Satellites --> Nginx
+    Nginx --> RateLimit --> TenantGate --> AuthGate --> RoleGate
+    RoleGate --> CoreEngines
+    CoreEngines --> Persistence
+```
+
+---
+
+## 2. Specialized Satellite Applications
+
+### Module 1: Alumni Network Portal (`alumni-frontend/`)
+* **Why It Exists**: When employees leave an organization, they lose access to their corporate email and intranet. However, for years afterward, they need Form 16 tax certificates, previous payslips, Full & Final (FnF) statements, and experience/relieving letters. Without this portal, HR staff spend hundreds of hours responding to one-off email requests.
+* **What It Does**:
+  - Independent secure registration for ex-employees using their Candidate/Employee ID and personal email.
+  - Multi-step login with verification.
+  - Self-service document download: historical payslips, tax certificates, and signed experience letters.
+  - Internal ticketing channel to raise queries directly with the alumni relations team.
+  - Company news, alumni announcements, and job board for boomerang hires.
+* **How It Is Built**:
+  - **Frontend**: React 19 SPA running on Vite, TailwindCSS, with custom routing. Entry point: `alumni-frontend/src/main.jsx` and `alumni-frontend/src/pages/Dashboard.jsx`.
+  - **Backend**: Managed via Fastify route plugins in `backend/src/routes/alumni.routes.ts` (dual-mounted on `/api/v2/alumni/*` and `/api/v2/admin-alumni/*`).
+  - **Database Models**: `AlumniRegistration.js`, `AlumniNotification.js`, `AlumniAnnouncement.js`, `AlumniFAQ.js`.
+  - **Security**: Issues scoped JWT tokens (`role: 'ALUMNI'`) restricting database queries strictly to the ex-employee's historical records.
+
+---
+
+### Module 2: OrderNest (Corporate Cafeteria & Meal Ordering)
+* **Why It Exists**: Eliminates long cafeteria lunch queues, simplifies meal voucher distribution, and allows employees to pre-order food from office-approved food vendors directly from their work interface.
+* **What It Does**:
+  - Digital menu display of corporate cafeteria counters and approved external vendors.
+  - Table delivery, desk drop-off, and scheduled pickup time slots.
+  - Corporate meal stipend and wallet balance management.
+  - Dietary filter options (vegetarian, vegan, allergies).
+* **How It Is Built**:
+  - **Frontend**: Seamlessly integrated into `LandingPage.tsx` hero showcase and dashboard drawer.
+  - **Integration Architecture**: Connected with external cafeteria infrastructure (HungerBox SSO) via secure HMAC token handshake configured in backend environment: `HUNGERBOX_URL` and `SSO_SECRET`.
+  - **Security**: Single Sign-On (SSO) exchanges employee identity and tenant ID without sharing passwords.
+
+---
+
+### Module 3: RUIMS / OneMile (Employee Transport & Fleet Management)
+* **Why It Exists**: Ensures employee safety during late-night shifts, streamlines daily office shuttle routing, and optimizes corporate cab fleet expenses.
+* **What It Does**:
+  - Daily office commute shuttle booking and seat reservation.
+  - On-demand corporate cab requests for business meetings and client visits.
+  - Live GPS tracking of assigned shuttles with automated arrival alerts.
+  - Late-night safe drop-off confirmation: requires employee OTP verification before a trip is closed.
+  - Automated billing calculation based on kilometers driven and driver allocations.
+* **How It Is Built**:
+  - **Frontend**: Integrated transport views in `frontend/src/components/travel/TravelModule.tsx` and mobile flutter app `Ems_transport`.
+  - **Backend**: REST endpoints in `backend/src/routes/travel.routes.ts` and background cron schedulers.
+  - **Mobile**: Native geocoding and live coordinate streaming to driver and passenger mobile apps.
+
+---
+
+### Module 4: LERA AI Enterprise Co-Pilot
+* **Why It Exists**: Frontline employees frequently have questions regarding policies, leave entitlements, health insurance, and expenses. LERA acts as a 24/7 personal HR co-pilot that answers queries instantly and safely drafts system actions.
+* **What It Does**:
+  - Conversational HR handbook assistance via contextual Retrieval-Augmented Generation (RAG).
+  - Drafts leave applications, timesheets, and support tickets from plain natural language.
+  - **Human-in-the-Loop Governance**: Any action that alters the database (e.g. submitting a reimbursement or formal resignation) is paused and routed to human supervisors for approval before execution.
+* **How It Is Built**:
+  - **Frontend**: Slide-over AI drawer component in `frontend/src/components/LeraModule.tsx`.
+  - **Backend**: Route plugins in `backend/src/routes/lera.routes.ts`, controlled by `backend/src/controllers/lera.controller.ts` and `backend/src/services/lera.service.ts`.
+  - **AI Model**: Connects via OpenRouter API using `deepseek/deepseek-chat` (DeepSeek V3 / R1) or `google/gemini-2.0-flash`.
+  - **Database Models**: `LeraConversation.js`, `LeraMessage.js`, `LeraMemory.js`, `LeraApproval.js`.
+
+---
+
+### Module 5: Visual Workflow Studio & DAG Engine
+* **Why It Exists**: Hardcoding business approval processes into software requires developers whenever an approval hierarchy changes. Workflow Studio allows non-technical HR administrators to visually draw, test, and deploy approval pipelines.
+* **What It Does**:
+  - Drag-and-drop node graph canvas (Triggers, Conditions, Approval Gates, System Actions).
+  - Real-time evaluation of branching logic (e.g., *If expense > $500, require VP sign-off; otherwise Manager sign-off*).
+  - Halts execution at approval gates, issues alerts to managers, and auto-resumes once approved.
+* **How It Is Built**:
+  - **Frontend**: Interactive canvas built with `@xyflow/react` in `frontend/src/components/WorkflowStudio/`.
+  - **Backend Engine**: Directed Acyclic Graph (DAG) state machine runner in `backend/src/utils/workflow/engine.ts`, `broker.ts`, and `sandbox.ts`.
+  - **Database Models**: `Workflow.js`, `WorkflowVersion.js`, `WorkflowExecution.js`, `ApprovalRequest.js`.
+
+---
+
+## 3. Core Workforce & Operations Modules
+
+### Module 6: Attendance & GPS Geofencing
+* **Why It Exists**: Eliminates manual attendance registers and prevents buddy-punching or remote clock-in fraud.
+* **What It Does**:
+  - Clock-in and clock-out with biometric/device fingerprinting.
+  - On mobile, it reads GPS coordinates and validates that the device is inside the office's allowed polygon boundary (e.g. 100-meter radius).
+  - Tracks late check-ins, half-days, and overtime hours.
+* **How It Is Built**:
+  - **Frontend**: `AttendanceModule.tsx` and mobile Flutter Geolocator.
+  - **Backend**: `backend/src/routes/attendance.routes.ts` and `attendance.controller.ts`.
+  - **Database**: `Attendance.js` with compound index `{ organizationId: 1, userId: 1, date: 1 }`.
+
+---
+
+### Module 7: Shift & Roster Management
+* **Why It Exists**: Coordinates 24/7 round-the-clock operations, ensuring coverage across time zones.
+* **What It Does**:
+  - Creates rotational shifts (Morning, Afternoon, Night, General).
+  - Configures grace periods for check-in and tracks shift rotation schedules.
+  - Allows peer shift-swap requests with team lead approval.
+* **How It Is Built**:
+  - **Frontend**: `ShiftManagementModule.tsx`.
+  - **Backend**: `backend/src/routes/shift.routes.ts`.
+  - **Database**: `Shift.js` and `Roster.js`.
+
+---
+
+### Module 8: Project Timesheets & Daily Planner
+* **Why It Exists**: Enables accurate client billing, project cost tracking, and productivity monitoring.
+* **What It Does**:
+  - Weekly timesheet grid to allocate hours across billable projects and tasks.
+  - Team lead approval workflows with rejection feedback notes.
+  - Daily planner checklist for employees to organize their morning priorities.
+* **How It Is Built**:
+  - **Frontend**: `TimesheetModule.tsx` and `DailyPlannerModule.tsx`.
+  - **Backend**: `backend/src/routes/timesheet.routes.ts` and `dailyPlan.routes.ts`.
+  - **Database**: `Timesheet.js` and `DailyPlan.js`.
+
+---
+
+### Module 9: Dynamic Leave Tracker & Policy Customizer
+* **Why It Exists**: Replaces manual leave applications and spreadsheets with automated accrual and approval logic.
+* **What It Does**:
+  - Real-time leave balance tracking (Casual, Sick, Earned, Maternity, Loss of Pay).
+  - Configurable policy engine for HR: monthly accruals, annual carry-forward, encashment limits.
+  - One-tap approval for managers with real-time balance deductions.
+* **How It Is Built**:
+  - **Frontend**: `LeaveTrackerModule.tsx` and `LeaveSettingsModule.tsx`.
+  - **Backend**: `backend/src/routes/leave.routes.ts` and `leaveSettings.routes.ts`.
+  - **Database**: `Leave.js`, `LeavePolicy.js`, `LeaveBalance.js`.
+
+---
+
+## 4. Compensation, Payroll & Finance Modules
+
+### Module 10: Payroll Engine & CTC Customizer
+* **Why It Exists**: Guarantees error-free, timely, and tax-compliant salary distribution.
+* **What It Does**:
+  - Cost-to-Company (CTC) breakdown: Basic Pay, HRA, Special Allowances, PF, ESI, and Professional Tax.
+  - Automatically factors in Loss of Pay (LOP) from unapproved absences.
+  - Generates verifiable, password-protected PDF payslips.
+* **How It Is Built**:
+  - **Frontend**: `PayrollModule.tsx` and `CtcPayrollCustomizer.tsx`.
+  - **Backend**: `backend/src/routes/payroll.routes.ts` and `utils/ctcCalculations.js`.
+  - **Storage**: Renders PDFs via `jspdf` / `pdfkit` and stores them in Cloudflare R2 / AWS S3.
+
+---
+
+### Module 11: Expense Claims & Reimbursements
+* **Why It Exists**: Streamlines employee business expense recovery while enforcing compliance.
+* **What It Does**:
+  - Receipt image upload with automatic category tagging.
+  - Multi-tier finance approval workflows.
+  - Automated disbursement linking to the monthly payroll cycle.
+* **How It Is Built**:
+  - **Frontend**: `frontend/src/components/payroll/` and mobile camera upload.
+  - **Backend**: `backend/src/routes/expense.routes.ts`.
+  - **Fraud Protection**: Connects to the Python Fraud Detection microservice (`fraud-detection/analyzer.py`) to detect duplicate receipts or suspicious weekend claims.
+
+---
+
+### Module 12: Corporate Loans & Advances
+* **Why It Exists**: Provides emergency financial assistance to staff while automating ledger deductions.
+* **What It Does**:
+  - Employee loan application with flexible repayment installment terms.
+  - Manager and HR approval gates.
+  - Automated monthly Equated Monthly Installment (EMI) paycheck deduction.
+* **How It Is Built**:
+  - **Backend**: `backend/src/routes/loan.routes.ts`.
+  - **Database**: `Loan.js` and `LoanRepayment.js`.
+
+---
+
+## 5. Support, Growth & Culture Modules
+
+### Module 13: Helpdesk & SLA Dynamic Transfer
+* **Why It Exists**: Prevents internal IT, hardware, facilities, and HR support tickets from being neglected.
+* **What It Does**:
+  - Ticket submission with priority tags (Low, Medium, Urgent).
+  - SLA countdown timers enforcing maximum first-response and resolution deadlines.
+  - Dynamic Ticket Transfer: Automatically reassigns tickets if the assigned agent is on leave or unresponsive.
+* **How It Is Built**:
+  - **Frontend**: `frontend/src/components/Helpdesk/`.
+  - **Backend**: `backend/src/routes/helpdesk.routes.ts` and `ticketTransfer.routes.ts`.
+  - **Real-Time**: Socket.IO broadcasts updates instantly to support agent dashboards.
+
+---
+
+### Module 14: Goals, OKRs & 360 Continuous Appraisal
+* **Why It Exists**: Replaces outdated annual reviews with continuous, transparent performance tracking.
+* **What It Does**:
+  - Quarterly Objectives & Key Results (OKRs) with milestone percentage tracking.
+  - 360-degree peer and manager feedback reviews.
+  - Comprehensive Employee 360 digital dossier documenting an employee's full career history.
+* **How It Is Built**:
+  - **Frontend**: `PerformanceModule.tsx`, `ContinuousFeedback.tsx`, `Employee360/`.
+  - **Backend**: `backend/src/routes/performance.routes.ts` and `employee360.routes.ts`.
+
+---
+
+### Module 15: FunZone & Multiplayer Chess
+* **Why It Exists**: Boosts workplace camaraderie, remote-team bonding, and mental wellness.
+* **What It Does**:
+  - Real-time multiplayer chess with coworkers.
+  - Daily brain trivia, team kudos, and wellness reminders.
+* **How It Is Built**:
+  - **Frontend**: `FunZoneModule.tsx` powered by `react-chessboard` and `chess.js`.
+  - **Backend**: WebSocket game room coordinator in `backend/src/socket/chessHandler.ts`.
+
+---
+
+### Module 16: Meeting Hub & Live AI Speech Transcription
+* **Why It Exists**: Provides seamless internal video/audio conferencing without requiring third-party tools.
+* **What It Does**:
+  - WebRTC peer-to-peer and group audio/video calling.
+  - Real-time speech-to-text meeting transcription.
+  - Automated meeting summary generation.
+* **How It Is Built**:
+  - **Frontend**: `frontend/src/components/Call/` and `Office360/`.
+  - **Backend**: WebRTC signaling in `backend/src/socket/socketServer.ts` and streaming transcription via `amazonTranscribe.service.ts`.
+
+---
+
+### Module 17: ID Card & Badge Designer (Fabric.js)
+* **Why It Exists**: Eliminates external design fees for employee badges, visitor passes, and event certificates.
+* **What It Does**:
+  - Interactive canvas editor to arrange employee photos, company logos, barcodes, and QR codes.
+  - Dynamic data binding: automatically fills employee names and IDs into templates for bulk printing.
+* **How It Is Built**:
+  - **Frontend**: `frontend/src/components/IdCardDesigner/` using `fabric`.
+  - **Backend**: `backend/src/routes/idCardTemplate.routes.ts`.
+
+---
+
+### Module 18: Offboarding & Multi-Department Exit Clearance
+* **Why It Exists**: Ensures departing employees return company property and receive prompt final settlements.
+* **What It Does**:
+  - Formal resignation submission and notice period countdown.
+  - Multi-department sign-offs: IT (laptop return), Admin (ID badge), Finance (dues & advances).
+  - Automatically transitions the user's account to the Alumni Portal upon final clearance.
+* **How It Is Built**:
+  - **Frontend**: `EmployeeExitForm.tsx` and `OffboardingModule.tsx`.
+  - **Backend**: `backend/src/routes/exitForm.routes.ts` and `alumni.routes.ts`.
+
+---
+
+## 6. Master Module Reference Matrix
+
+| Module | Core Purpose | Key Tech Stack | Backend Route |
+|---|---|---|---|
+| **Alumni Portal** | Ex-employee document self-service & community | React 19, Fastify, JWT | `/api/v2/alumni/*` |
+| **OrderNest** | Corporate cafeteria pre-ordering & meal stipends | HungerBox SSO, Fastify | Shared SSO Exchange |
+| **RUIMS / OneMile** | Commute cabs, shuttle routing & fleet management | Flutter, GPS Geofencing, Fastify | `/api/v2/travel/*` |
+| **LERA AI** | Conversational HR co-pilot with human governance | OpenRouter, DeepSeek, Fastify | `/api/v2/lera/*` |
+| **Workflow Studio** | Visual no-code approval DAG builder | @xyflow/react, Fastify, DAG Engine | `/api/v2/workflow-studio/*` |
+| **Attendance & GPS** | Geofenced mobile punch-in & tracking | Flutter Geolocator, Fastify | `/api/v2/attendance/*` |
+| **Payroll & CTC** | Salary calculations, tax slabs & PDF payslips | jsPDF, Mongoose, Fastify | `/api/v2/payroll/*` |
+| **Helpdesk & SLA** | Support tickets, SLA timers & auto-transfers | Socket.IO, Fastify | `/api/v2/helpdesk/*` |
+| **Performance & 360**| OKRs, peer reviews & career dossiers | React 19, Fastify | `/api/v2/performance/*` |
+| **FunZone Chess** | Real-time multiplayer chess for team bonding | chess.js, react-chessboard, Socket.IO| `/socket.io` (Chess Handler) |
+| **ID Card Designer** | Canvas template builder for badges & passes | Fabric.js, jsPDF, Fastify | `/api/v2/id-card-templates/*`|
+| **Fraud Detection** | AI scanning for duplicate receipts & fake GPS | Python 3.10, Fastify Webhooks | `fraud-detection/analyzer.py`|
+| **Document Vault** | Secure encrypted document repository | Cloudflare R2 / AWS S3, Fastify | `/api/v2/files/*` |
+
