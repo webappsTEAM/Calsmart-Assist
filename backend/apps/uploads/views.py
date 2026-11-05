@@ -246,6 +246,22 @@ class UploadFilesView(APIView):
         }, status=status.HTTP_201_CREATED if processed_docs else status.HTTP_400_BAD_REQUEST)
 
 
+class DirectDeleteDocumentView(APIView):
+    """Allows deleting a document directly from the consultation attached files card."""
+
+    def delete(self, request, document_id):
+        doc = get_object_or_404(UploadedDocument, id=document_id)
+        doc_name = doc.original_filename
+        if doc.file:
+            try:
+                if os.path.isfile(doc.file.path):
+                    os.remove(doc.file.path)
+            except Exception:
+                pass
+        doc.delete()
+        return Response({'success': True, 'message': f'Document {doc_name} deleted.'})
+
+
 class DeleteDocumentView(APIView):
     """Deletes an uploaded document from the conversation."""
 

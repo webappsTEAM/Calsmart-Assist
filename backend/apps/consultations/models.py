@@ -63,6 +63,7 @@ class ConsultationState(BaseModel):
     hypotheses = models.JSONField(default=list, blank=True)
     unknowns = models.JSONField(default=list, blank=True)
     pending_questions = models.JSONField(default=list, blank=True)
+    implementation_roadmap = models.JSONField(default=list, blank=True)
 
     def __str__(self):
         return f"State for Conv {self.conversation.id} ({self.current_phase})"

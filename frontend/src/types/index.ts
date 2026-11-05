@@ -32,6 +32,7 @@ export interface VisitorSession {
   expo_event_name: string;
   started_at: string;
   is_active: boolean;
+  session_token?: string;
 }
 
 export interface ProductCapability {
@@ -173,16 +174,87 @@ export interface MobileUploadSession {
   remaining_seconds?: number;
 }
 
+export interface VisualInspectionTag {
+  label: string;
+  severity?: 'warning' | 'info' | 'danger';
+  top_percent?: number;
+  left_percent?: number;
+}
+
+export interface VisualInspection {
+  image_url?: string;
+  tags?: (string | VisualInspectionTag)[];
+  observations?: string[];
+  recommended_solution?: string;
+  solution_architecture_summary?: string;
+  estimated_benefits?: string[];
+}
+
+export interface VisualRepresentationSpec {
+  should_generate?: boolean;
+  type: 'workflow' | 'architecture' | 'roadmap' | 'feature_breakdown' | 'use_case' | 'er_diagram' | 'comparison';
+  title: string;
+  subtitle?: string;
+  description?: string;
+  format?: 'mermaid' | 'comparison_matrix';
+  mermaid_code?: string;
+  nodes?: Array<{ id: string; label: string; sublabel?: string; type?: string }>;
+  edges?: Array<{ from: string; to: string; label?: string }>;
+  metrics?: Array<{ label: string; value: string; change?: string }>;
+  key_takeaways?: string[];
+  comparison_data?: Array<{ parameter: string; current_manual: string; caldim_proposed: string; impact: string }>;
+  follow_up_questions?: string[];
+}
+
+export interface RoadmapPhase {
+  phase_number: number;
+  name: string;
+  duration: string;
+  description: string;
+  status?: 'completed' | 'in_progress' | 'upcoming';
+  deliverables?: string[];
+  dependencies?: string[];
+  risks?: string[];
+}
+
+export interface ConversationListItem {
+  id: string;
+  title: string;
+  status: 'active' | 'completed' | 'archived';
+  topic_summary: string;
+  created_at: string;
+  updated_at: string;
+  last_message_preview: string;
+  last_message_time: string;
+  message_count: number;
+  industry?: string;
+  has_attachments?: boolean;
+}
+
 export interface ConversationMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   created_at: string;
+  sequence_number?: number;
+  queue_status?: 'pending' | 'queued' | 'processing' | 'completed' | 'failed';
+  queued_id?: string;
+  is_fallback?: boolean;
   diagram?: DiagramSpec;
   chart?: ChartSpec;
   recommendations?: ProductRecommendation[];
   cost_comparison?: CostComparison;
   quick_replies?: string[];
+  visual_inspection?: VisualInspection;
+  visual_representation?: VisualRepresentationSpec;
+  user_attachments?: {
+    id: string;
+    original_filename: string;
+    file_type: string;
+    file_size_formatted: string;
+    download_url: string;
+    is_image?: boolean;
+  }[];
   context_state?: {
     industry?: string;
     current_focus?: string;
@@ -193,6 +265,28 @@ export interface ConversationMessage {
     product_fit_title?: string;
     product_fit_message?: string;
   };
+}
+
+export interface QueuedMessageItem {
+  id: string;
+  sequence_number: number;
+  content: string;
+  status: 'pending' | 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  retry_count: number;
+  user_message_id?: string | null;
+  assistant_message_id?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+}
+
+export interface ConversationQueueStatus {
+  conversation_id: string;
+  total_queued: number;
+  pending_count: number;
+  is_processing: boolean;
+  processing_item_id?: string | null;
+  items: QueuedMessageItem[];
 }
 
 export interface DiagnosticFinding {
@@ -220,6 +314,8 @@ export interface ConsultationState {
   hypotheses: string[];
   unknowns: string[];
   pending_questions: string[];
+  implementation_roadmap?: RoadmapPhase[];
+  status_label?: string;
 }
 
 export interface GeneratedProposal {
@@ -252,7 +348,155 @@ export interface LeadItem {
   visits_count: number;
   recommended_products: string[];
   assigned_to?: string;
+  notes?: string;
   created_at: string;
+}
+
+export interface CommandCenterMetrics {
+  expo_name: string;
+  current_day_number: number;
+  days: {
+    day_number: number;
+    date: string;
+    theme: string;
+    is_current: boolean;
+  }[];
+  kpis: {
+    total_users: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    new_users: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    returning_users: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    unique_users: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    total_sessions: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    emails_sent: { value: number; change_label: string; trend: 'up' | 'down' | 'neutral' };
+    api_usage: {
+      used: number;
+      total_quota: number;
+      remaining: number;
+      usage_pct: number;
+      label: string;
+    };
+  };
+  user_trend: {
+    day: string;
+    day_number: number;
+    date: string;
+    new_users: number;
+    returning_users: number;
+    unique_users: number;
+  }[];
+  user_composition: {
+    unique_users: number;
+    new_users?: number;
+    returning_users?: number;
+    new_users_pct: number;
+    returning_users_pct: number;
+    others_pct: number;
+  };
+  industry_distribution: {
+    industry: string;
+    pct: number;
+    count: number;
+  }[];
+  api_usage_trend: {
+    day: string;
+    requests: number;
+    formatted: string;
+  }[];
+  api_limits: {
+    total_quota: number;
+    used: number;
+    remaining: number;
+    usage_pct: number;
+  };
+  email_communication: {
+    total_sent: number;
+    delivered: number;
+    delivered_pct: number;
+    failed: number;
+    failed_pct: number;
+    pending: number;
+  };
+  recent_emails: {
+    id: string;
+    subject: string;
+    category?: string;
+    recipient?: string;
+    status: string;
+    time: string;
+  }[];
+  live_activity: {
+    id: string;
+    time: string;
+    type: string;
+    title: string;
+    icon: string;
+  }[];
+  refreshed_at: string;
+}
+
+export interface CommandCenterVisitor {
+  id: string;
+  full_name: string;
+  company_name: string;
+  industry: string;
+  designation: string;
+  primary_mobile: string;
+  primary_email: string;
+  visits_count: number;
+  conversations_count: number;
+  first_visit: string;
+  last_visit: string;
+  lead_status: string;
+  priority: string;
+  notes?: string;
+}
+
+export interface CommandCenterEmail {
+  id: string;
+  subject: string;
+  category: string;
+  recipient: string;
+  visitor_name: string;
+  status: string;
+  body_preview: string;
+  created_at: string;
+}
+
+export interface ApiLimitDetails {
+  provider: string;
+  total_quota: number;
+  used_requests: number;
+  remaining: number;
+  usage_pct: number;
+  warning_threshold_pct: number;
+  critical_threshold_pct: number;
+  per_visitor_limit: number;
+  per_session_limit: number;
+  alerts_enabled: boolean;
+  avg_latency_ms?: number;
+  total_tokens?: number;
+  status?: string;
+}
+
+export interface ExpoConfigData {
+  event_name: string;
+  description: string;
+  current_day_number: number;
+  current_date: string;
+  kiosk_inactivity_seconds: number;
+  session_reset_seconds?: number;
+  kiosk_identifier?: string;
+  auto_cleanup_visitor?: boolean;
+  qr_upload_enabled?: boolean;
+  active_gemini_model?: string;
+  multimodal_vision_enabled?: boolean;
+  api_warning_threshold: number;
+  days: {
+    day_number: number;
+    date: string;
+    theme: string;
+    is_current: boolean;
+  }[];
 }
 
 export interface ExpoMetrics {

@@ -1,0 +1,3 @@
+PartNumber,Quantity,Location,Status
+AX-101,450,Bin-A12,InStock
+BX-204,12,Bin-C04,CriticalLow

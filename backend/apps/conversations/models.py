@@ -14,6 +14,10 @@ class Conversation(BaseModel):
     title = models.CharField(max_length=255, default='Business Operations Consultation')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
     topic_summary = models.TextField(blank=True, default='')
+    
+    # FIFO Queue and Serialization Tracking
+    current_sequence_counter = models.PositiveIntegerField(default=0)
+    is_processing_turn = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.title} - {self.visitor.full_name} ({self.created_at.strftime('%Y-%m-%d')})"
@@ -35,4 +39,46 @@ class ConversationMessage(BaseModel):
 
     def __str__(self):
         return f"[{self.role}] {self.content[:40]}..."
+
+
+class QueuedMessage(BaseModel):
+    STATUS_CHOICES = (
+        ('pending', 'Pending in Queue'),
+        ('queued', 'Queued'),
+        ('processing', 'Processing with AI'),
+        ('completed', 'Completed'),
+        ('failed', 'Processing Failed'),
+        ('cancelled', 'Cancelled'),
+    )
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='queued_messages')
+    visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='queued_messages')
+    session = models.ForeignKey(VisitorSession, on_delete=models.SET_NULL, null=True, blank=True, related_name='queued_messages')
+    
+    sequence_number = models.PositiveIntegerField(db_index=True)
+    content = models.TextField()
+    attachments = models.JSONField(default=list, blank=True)
+    
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='queued', db_index=True)
+    retry_count = models.PositiveSmallIntegerField(default=0)
+    max_retries = models.PositiveSmallIntegerField(default=3)
+    
+    # Linked conversation messages
+    user_message = models.ForeignKey(ConversationMessage, on_delete=models.SET_NULL, null=True, blank=True, related_name='queued_origin')
+    assistant_message = models.ForeignKey(ConversationMessage, on_delete=models.SET_NULL, null=True, blank=True, related_name='queued_result')
+    
+    # Timing & Failure tracking
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField(blank=True, default='')
+    
+    # Idempotency
+    idempotency_key = models.CharField(max_length=128, blank=True, default='', db_index=True)
+
+    class Meta:
+        ordering = ['sequence_number', 'created_at']
+        unique_together = ('conversation', 'sequence_number')
+
+    def __str__(self):
+        return f"Queue #{self.sequence_number} [{self.status}] conv={self.conversation_id}: {self.content[:30]}..."
+
 

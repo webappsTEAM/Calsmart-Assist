@@ -7,12 +7,16 @@ interface RegistrationModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (visitor: Visitor, session: VisitorSession, conversationId: string, greeting: string) => void;
+  initialEmail?: string;
+  onSwitchToReturning?: () => void;
 }
 
 export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   isOpen,
   onClose,
-  onSuccess
+  onSuccess,
+  initialEmail,
+  onSwitchToReturning
 }) => {
   const [step, setStep] = useState<'info' | 'otp'>('info');
   const [formData, setFormData] = useState({
@@ -21,11 +25,17 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     industry: 'Manufacturing',
     designation: '',
     mobile: '',
-    email: '',
+    email: initialEmail || '',
     consent_storage: true,
     consent_email: true,
     consent_marketing: false
   });
+
+  React.useEffect(() => {
+    if (initialEmail) {
+      setFormData(prev => ({ ...prev, email: initialEmail }));
+    }
+  }, [initialEmail]);
 
   const [otpCode, setOtpCode] = useState('');
   const [testOtpHide, setTestOtpHide] = useState<string | null>(null);
@@ -267,6 +277,21 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
                 </>
               )}
             </button>
+
+            {onSwitchToReturning && (
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSwitchToReturning();
+                  }}
+                  className="text-xs text-[#126D65] hover:underline font-semibold"
+                >
+                  Already visited us? Continue your visit with Email OTP &rarr;
+                </button>
+              </div>
+            )}
           </form>
         ) : (
           <form onSubmit={handleVerifyAndRegister} className="space-y-4">

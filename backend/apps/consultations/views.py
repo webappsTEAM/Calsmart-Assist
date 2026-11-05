@@ -29,6 +29,7 @@ class ConsultationStateView(APIView):
             'hypotheses': state.hypotheses,
             'unknowns': state.unknowns,
             'pending_questions': state.pending_questions,
+            'implementation_roadmap': state.implementation_roadmap or [],
             'findings': [{
                 'id': str(f.id),
                 'finding_type': f.finding_type,
@@ -44,4 +45,21 @@ class ConsultationStateView(APIView):
                 'business_impact': p.business_impact
             } for p in pain_points]
         })
+
+    def patch(self, request, conversation_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        state, _ = ConsultationState.objects.get_or_create(conversation=conv)
+
+        editable_fields = [
+            'discovered_industry', 'current_focus', 'known_so_far', 
+            'still_to_clarify', 'current_phase', 'product_fit_status', 
+            'product_fit_title', 'product_fit_message', 'implementation_roadmap'
+        ]
+
+        for field in editable_fields:
+            if field in request.data:
+                setattr(state, field, request.data[field])
+
+        state.save()
+        return self.get(request, conversation_id)
 

@@ -70,3 +70,42 @@ class ConversationalIntelligenceTests(TestCase):
         self.assertTrue('erp' in reply)
         self.assertTrue('integrate' in reply or 'resource' in reply or 'business' in reply)
 
+    def test_scenario_5_visual_offer_and_generation(self):
+        """Test 5: Visitor requests a visual workflow. AI generates full visual representation and persists it."""
+        from apps.diagrams.models import GeneratedDiagram
+        from apps.core.models import ActivityAuditLog
+
+        initial_diag_count = GeneratedDiagram.objects.count()
+        turn = ai_orchestrator.process_turn(self.conversation, "Visualize the warehouse workflow diagram")
+        v_rep = turn.get('visual_representation')
+        self.assertIsNotNone(v_rep, "Turn must include visual_representation")
+        self.assertEqual(v_rep.get('type'), 'workflow')
+        self.assertTrue('mermaid_code' in v_rep)
+        self.assertTrue(len(v_rep['mermaid_code']) > 30)
+        self.assertTrue(len(v_rep.get('metrics', [])) > 0)
+        self.assertTrue(len(v_rep.get('key_takeaways', [])) > 0)
+
+        # Check database persistence in GeneratedDiagram
+        self.assertTrue(GeneratedDiagram.objects.count() > initial_diag_count)
+        diag = GeneratedDiagram.objects.filter(conversation=self.conversation).last()
+        self.assertIsNotNone(diag)
+        self.assertEqual(diag.diagram_type, 'workflow')
+
+        # Check ActivityAuditLog
+        audit = ActivityAuditLog.objects.filter(action='visual_representation_generated').last()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit.details.get('type'), 'workflow')
+
+    def test_scenario_6_all_seven_visual_formats(self):
+        """Test 6: All 7 required visual formats return valid specifications."""
+        for v_format in ['workflow', 'architecture', 'roadmap', 'comparison', 'feature_breakdown', 'use_case', 'er_diagram']:
+            spec = ai_orchestrator._build_visual_representation('warehouse', v_format, self.visitor, self.conversation)
+            self.assertTrue(spec['should_generate'], f"Format {v_format} should have should_generate=True")
+            self.assertEqual(spec['type'], v_format)
+            self.assertTrue(len(spec['title']) > 0)
+            if spec['format'] == 'mermaid':
+                self.assertTrue(len(spec['mermaid_code']) > 20, f"Mermaid code for {v_format} must not be empty")
+            elif spec['format'] == 'comparison_matrix':
+                self.assertTrue(len(spec['comparison_data']) > 0, f"Comparison data for {v_format} must not be empty")
+
+

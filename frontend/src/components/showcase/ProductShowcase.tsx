@@ -15,7 +15,8 @@ import {
   ExternalLink,
   ChevronRight,
   Building2,
-  Cpu
+  Cpu,
+  Clock
 } from 'lucide-react';
 
 interface ProductShowcaseProps {
@@ -87,7 +88,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
               <button
                 onClick={onStartConsultation}
-                className="flex items-center gap-2.5 px-6 py-3 rounded-lg font-semibold text-sm bg-[#126D65] hover:bg-[#104E49] text-white shadow-subtle hover:shadow-card transition-all"
+                className="flex items-center gap-2.5 px-6 py-3 rounded-lg font-semibold text-sm bg-[#126D65] hover:bg-[#104E49] text-white shadow-subtle hover:shadow-card transition-all cursor-pointer"
               >
                 <MessageSquare className="w-4 h-4" />
                 <span>Start a consultation</span>
@@ -95,11 +96,19 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
               </button>
 
               <button
+                onClick={onContinuePreviousVisit}
+                className="flex items-center gap-2 px-5 py-3 rounded-lg font-semibold text-sm bg-[#E8F2F0] hover:bg-[#D5E8E4] text-[#126D65] border border-[#BBDCD6] shadow-subtle transition-all cursor-pointer"
+              >
+                <Clock className="w-4 h-4 text-[#126D65]" />
+                <span>Continue Previous Visit</span>
+              </button>
+
+              <button
                 onClick={() => {
                   const el = document.getElementById('catalogue-section');
                   el?.scrollIntoView({ behavior: 'smooth' });
                 }}
-                className="flex items-center gap-2 px-5 py-3 rounded-lg font-semibold text-sm bg-white hover:bg-[#F0F2EF] text-[#191D1B] border border-[#DDE2DE] shadow-subtle transition-all"
+                className="flex items-center gap-2 px-5 py-3 rounded-lg font-semibold text-sm bg-white hover:bg-[#F0F2EF] text-[#191D1B] border border-[#DDE2DE] shadow-subtle transition-all cursor-pointer"
               >
                 <LayoutGrid className="w-4 h-4 text-[#68716D]" />
                 <span>Explore CALDIM solutions</span>

@@ -105,6 +105,13 @@ class UploadedDocument(BaseModel):
             return 'application/pdf'
         return self.file_type or 'application/octet-stream'
 
+    @property
+    def file_size_formatted(self) -> str:
+        size = self.file_size or 0
+        if size >= 1024 * 1024:
+            return f"{round(size / (1024 * 1024), 1)} MB"
+        return f"{max(1, round(size / 1024))} KB"
+
     def __str__(self):
         return f"{self.original_filename} ({self.processing_status})"
 

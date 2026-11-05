@@ -7,25 +7,100 @@ import {
   ConsultationState, 
   GeneratedProposal, 
   ExpoMetrics, 
-  LeadItem 
+  LeadItem,
+  ConversationListItem,
+  CommandCenterMetrics,
+  CommandCenterVisitor,
+  CommandCenterEmail,
+  ApiLimitDetails,
+  ExpoConfigData,
+  ConversationQueueStatus
 } from '../types';
 
 const getApiBase = (): string => {
-  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-    return `http://${window.location.hostname}:8000/api/v1`;
+  if (typeof window !== 'undefined' && window.location) {
+    if (window.location.port === '8000') {
+      return '/api/v1';
+    }
+    if (window.location.hostname) {
+      return `http://${window.location.hostname}:8000/api/v1`;
+    }
   }
   return 'http://localhost:8000/api/v1';
 };
 
 const API_BASE = getApiBase();
 
+export const formatLocalTimestamp = (isoOrTimeStr?: string): string => {
+  if (!isoOrTimeStr) return '';
+
+  // If it's already a short time string like "10:24 AM", return as is
+  if (/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(isoOrTimeStr.trim())) {
+    return `Today, ${isoOrTimeStr.trim()}`;
+  }
+
+  const d = new Date(isoOrTimeStr);
+  if (isNaN(d.getTime())) {
+    return isoOrTimeStr;
+  }
+
+  const now = new Date();
+  const timeFormatter = new Intl.DateTimeFormat('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata'
+  });
+  const timeStr = timeFormatter.format(d);
+
+  // Check if today
+  const isToday = d.getDate() === now.getDate() &&
+                  d.getMonth() === now.getMonth() &&
+                  d.getFullYear() === now.getFullYear();
+
+  if (isToday) {
+    return `Today, ${timeStr}`;
+  }
+
+  // Check if yesterday
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = d.getDate() === yesterday.getDate() &&
+                      d.getMonth() === yesterday.getMonth() &&
+                      d.getFullYear() === yesterday.getFullYear();
+
+  if (isYesterday) {
+    return `Yesterday, ${timeStr}`;
+  }
+
+  // Older date formatting: 05 Nov 2026, 11:45 AM
+  const dateFormatter = new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata'
+  });
+  return `${dateFormatter.format(d)}, ${timeStr}`;
+};
+
 class ApiService {
+  private sessionToken: string | null = null;
+
+  setSessionToken(token: string | null) {
+    this.sessionToken = token;
+  }
+
+  getSessionToken(): string | null {
+    return this.sessionToken;
+  }
+
   private getHeaders(sessionToken?: string): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (sessionToken) {
-      headers['X-Session-Token'] = sessionToken;
+    const token = sessionToken || this.sessionToken;
+    if (token) {
+      headers['X-Session-Token'] = token;
     }
     return headers;
   }
@@ -48,6 +123,9 @@ class ApiService {
         if (!res.ok) {
           throw new Error(`Server temporarily busy (${res.status}). Please try again in a moment.`);
         }
+        if (text.includes('<!DOCTYPE') || text.includes('<html')) {
+          throw new Error(`Unable to reach backend API. Please verify server connection.`);
+        }
         return { success: true, message: text } as unknown as T;
       }
     }
@@ -56,18 +134,21 @@ class ApiService {
       if (data && typeof data === 'object') {
         const err = data.error || data.detail || data.message;
         if (err) {
-          throw new Error(err);
+          throw new Error(typeof err === 'string' ? err : JSON.stringify(err));
         }
-        return data as T;
       }
       throw new Error(`Server returned error ${res.status}. Please try again.`);
+    }
+
+    if (data === null) {
+      throw new Error(`Invalid response received from server.`);
     }
 
     return data as T;
   }
 
   // --- Auth & OTP ---
-  async requestOtp(mobileOrEmail: string, intent: 'register' | 'return_visit' = 'return_visit'): Promise<{ success: boolean; message: string; test_otp?: string }> {
+  async requestOtp(mobileOrEmail: string, intent: 'register' | 'return_visit' = 'return_visit'): Promise<{ success: boolean; message: string; test_otp?: string; cooldown_seconds?: number; is_registered?: boolean }> {
     const res = await fetch(`${API_BASE}/auth/otp/request/`, {
       method: 'POST',
       headers: this.getHeaders(),
@@ -124,12 +205,12 @@ class ApiService {
   async getProducts(industry?: string): Promise<Product[]> {
     const url = industry ? `${API_BASE}/products/?industry=${encodeURIComponent(industry)}` : `${API_BASE}/products/`;
     const res = await fetch(url, { headers: this.getHeaders() });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   async getProductDetails(slug: string): Promise<Product> {
     const res = await fetch(`${API_BASE}/products/${slug}/`, { headers: this.getHeaders() });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   // --- Conversation & AI Consultation (Mode B) ---
@@ -139,57 +220,118 @@ class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ session_id: sessionId, topic })
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   async getConversationMessages(conversationId: string): Promise<ConversationMessage[]> {
     const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/`, {
       headers: this.getHeaders()
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
-  async sendMessage(conversationId: string, message: string, onChunk?: (textDelta: string) => void): Promise<ConversationMessage> {
+  async sendMessage(
+    conversationId: string, 
+    message: string, 
+    attachments: any[] = [], 
+    idempotencyKey?: string,
+    waitSeconds: number = 6.0
+  ): Promise<{ status: number; data: any }> {
     const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/`, {
       method: 'POST',
       headers: this.getHeaders(),
-      body: JSON.stringify({ message })
+      body: JSON.stringify({ 
+        message, 
+        attachments,
+        idempotency_key: idempotencyKey,
+        wait_seconds: waitSeconds
+      })
     });
-    
-    // Check if streaming response or standard JSON
-    const contentType = res.headers.get('content-type');
-    if (contentType && contentType.includes('text/event-stream') && res.body && onChunk) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let completeMessage: Partial<ConversationMessage> = {};
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value);
-        const lines = chunk.split('\n\n');
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = JSON.parse(line.replace('data: ', ''));
-            if (data.type === 'delta') {
-              onChunk(data.text);
-            } else if (data.type === 'complete') {
-              completeMessage = data.message;
-            }
-          }
-        }
-      }
-      return completeMessage as ConversationMessage;
+    let data: any = null;
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      try { data = await res.json(); } catch { data = null; }
     } else {
-      return res.json();
+      const text = await res.text();
+      try { data = JSON.parse(text); } catch { data = { error: text.includes('<!DOCTYPE') ? 'Server error' : text }; }
     }
+    return { status: res.status, data: data || { error: 'No response from server' } };
+  }
+
+  async getConversationQueue(conversationId: string): Promise<ConversationQueueStatus> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/queue/`, {
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async retryQueuedMessage(conversationId: string, queuedId: string): Promise<{ success: boolean; message?: string }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/queue/${queuedId}/retry/`, {
+      method: 'POST',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async getConversations(params?: {
+    search?: string;
+    timeframe?: string;
+    page?: number;
+    page_size?: number;
+    session_token?: string;
+  }): Promise<{ count: number; page: number; page_size: number; has_more: boolean; results: ConversationListItem[] }> {
+    const query = new URLSearchParams();
+    if (params?.search) query.append('search', params.search);
+    if (params?.timeframe) query.append('timeframe', params.timeframe);
+    if (params?.page) query.append('page', params.page.toString());
+    if (params?.page_size) query.append('page_size', params.page_size.toString());
+    if (params?.session_token) query.append('session_token', params.session_token);
+
+    const res = await fetch(`${API_BASE}/conversations/?${query.toString()}`, {
+      headers: this.getHeaders(params?.session_token)
+    });
+    return this.parseResponse(res);
+  }
+
+  async renameConversation(conversationId: string, title: string): Promise<{ success: boolean; id: string; title: string }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ title })
+    });
+    return this.parseResponse(res);
+  }
+
+  async deleteConversation(conversationId: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/`, {
+      method: 'DELETE',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
   }
 
   async getConsultationState(conversationId: string): Promise<ConsultationState> {
     const res = await fetch(`${API_BASE}/consultations/${conversationId}/state/`, {
       headers: this.getHeaders()
     });
-    return res.json();
+    return this.parseResponse(res);
+  }
+
+  async updateConsultationState(conversationId: string, data: Partial<ConsultationState>): Promise<{ success: boolean; state: ConsultationState }> {
+    const res = await fetch(`${API_BASE}/consultations/${conversationId}/state/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  async deleteDocumentDirect(documentId: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/uploads/documents/${documentId}/delete/`, {
+      method: 'DELETE',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
   }
 
   // --- Proposals & Emailing ---
@@ -198,7 +340,7 @@ class ApiService {
       method: 'POST',
       headers: this.getHeaders()
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   async sendProposalEmail(conversationId: string, recipientEmail: string): Promise<{ success: boolean; message: string; tracking_id?: string }> {
@@ -207,7 +349,7 @@ class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ conversation_id: conversationId, email: recipientEmail })
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   async requestDemo(conversationId: string, productId: string, preferredTime?: string): Promise<{ success: boolean; message: string }> {
@@ -216,31 +358,247 @@ class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ conversation_id: conversationId, product_id: productId, preferred_time: preferredTime })
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
   // --- Staff Command Center & Dashboard ---
   async getDashboardMetrics(): Promise<ExpoMetrics> {
     const res = await fetch(`${API_BASE}/dashboard/metrics/`, { headers: this.getHeaders() });
-    return res.json();
+    return this.parseResponse(res);
+  }
+
+  async getCommandCenterMetrics(dayNumber: number | string = 1): Promise<CommandCenterMetrics> {
+    const res = await fetch(`${API_BASE}/dashboard/metrics/?day_number=${dayNumber}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardVisitors(params?: { search?: string; industry?: string; page?: number; page_size?: number }): Promise<{
+    count: number;
+    page: number;
+    page_size: number;
+    has_more: boolean;
+    results: CommandCenterVisitor[];
+  }> {
+    const query = new URLSearchParams();
+    if (params?.search) query.append('search', params.search);
+    if (params?.industry) query.append('industry', params.industry);
+    if (params?.page) query.append('page', params.page.toString());
+    if (params?.page_size) query.append('page_size', params.page_size.toString());
+
+    const res = await fetch(`${API_BASE}/dashboard/visitors/?${query.toString()}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardVisitorDetail(visitorId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/visitors/${visitorId}/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateDashboardVisitor(visitorId: string, data: any): Promise<{ success: boolean; message: string; visitor: any }> {
+    const res = await fetch(`${API_BASE}/dashboard/visitors/${visitorId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardConversations(params?: { search?: string; status?: string; industry?: string }): Promise<any> {
+    const query = new URLSearchParams();
+    if (params?.search) query.append('search', params.search);
+    if (params?.status) query.append('status', params.status);
+    if (params?.industry) query.append('industry', params.industry);
+
+    const res = await fetch(`${API_BASE}/dashboard/conversations/?${query.toString()}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardConversationDetail(conversationId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/conversations/${conversationId}/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateDashboardConversation(conversationId: string, data: any): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/conversations/${conversationId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
   }
 
   async getLeads(): Promise<LeadItem[]> {
     const res = await fetch(`${API_BASE}/dashboard/leads/`, { headers: this.getHeaders() });
-    return res.json();
+    const data = await this.parseResponse(res);
+    return Array.isArray(data) ? data : (data.leads || []);
   }
 
-  async updateLeadStatus(leadId: string, status: string, priority?: string, notes?: string): Promise<{ success: boolean }> {
+  async getDashboardLeads(params?: { stage?: string; priority?: string; search?: string }): Promise<{
+    stage_counts: Record<string, number>;
+    total_leads: number;
+    open_opportunities: number;
+    leads: LeadItem[];
+  }> {
+    const query = new URLSearchParams();
+    if (params?.stage) query.append('stage', params.stage);
+    if (params?.priority) query.append('priority', params.priority);
+    if (params?.search) query.append('search', params.search);
+
+    const res = await fetch(`${API_BASE}/dashboard/leads/?${query.toString()}`, { headers: this.getHeaders() });
+    const data = await this.parseResponse(res);
+    if (Array.isArray(data)) {
+      return { stage_counts: {}, total_leads: data.length, open_opportunities: data.length, leads: data };
+    }
+    return data;
+  }
+
+  async createDashboardLead(data: any): Promise<{ success: boolean; message: string; lead_id: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/leads/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateLeadStatus(
+    leadId: string, 
+    status?: string, 
+    priority?: string, 
+    notes?: string,
+    assignedStaffName?: string,
+    lossReason?: string,
+    nextFollowUpDate?: string
+  ): Promise<{ success: boolean }> {
     const res = await fetch(`${API_BASE}/dashboard/leads/${leadId}/`, {
       method: 'PATCH',
       headers: this.getHeaders(),
-      body: JSON.stringify({ status, priority, notes })
+      body: JSON.stringify({ 
+        status, 
+        priority, 
+        notes,
+        assigned_staff_name: assignedStaffName,
+        loss_reason: lossReason,
+        next_follow_up_date: nextFollowUpDate
+      })
     });
-    return res.json();
+    return this.parseResponse(res);
   }
 
-  getExportLeadsUrl(format: 'csv' | 'xlsx' = 'csv'): string {
-    return `${API_BASE}/dashboard/export/?format=${format}`;
+  async getDashboardApiLogs(params?: { provider?: string; status?: string; search?: string; page?: number }): Promise<{
+    count: number;
+    page: number;
+    page_size: number;
+    has_more: boolean;
+    results: any[];
+  }> {
+    const query = new URLSearchParams();
+    if (params?.provider) query.append('provider', params.provider);
+    if (params?.status) query.append('status', params.status);
+    if (params?.search) query.append('search', params.search);
+    if (params?.page) query.append('page', params.page.toString());
+
+    const res = await fetch(`${API_BASE}/dashboard/api-logs/?${query.toString()}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardEmailTemplates(): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/dashboard/email-templates/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateDashboardEmailTemplate(templateId: string, data: any): Promise<{ success: boolean; message: string; version: number }> {
+    const res = await fetch(`${API_BASE}/dashboard/email-templates/${templateId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardNotifications(): Promise<{ unread_count: number; notifications: any[] }> {
+    const res = await fetch(`${API_BASE}/dashboard/notifications/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async markNotificationRead(notificationId: string): Promise<{ success: boolean }> {
+    const res = await fetch(`${API_BASE}/dashboard/notifications/${notificationId}/read/`, {
+      method: 'PATCH',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async markAllNotificationsRead(): Promise<{ success: boolean }> {
+    const res = await fetch(`${API_BASE}/dashboard/notifications/mark-all-read/`, {
+      method: 'POST',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async getReportsPreview(type: string): Promise<{ report_type: string; columns: string[]; rows: any[][]; summary: Record<string, any> }> {
+    const res = await fetch(`${API_BASE}/dashboard/reports/preview/?type=${encodeURIComponent(type)}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getReportsExportHistory(): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/dashboard/export-history/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getSystemDiagnostics(): Promise<{ timestamp: string; overall_status: string; diagnostics: any[] }> {
+    const res = await fetch(`${API_BASE}/dashboard/system-diagnostics/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getApiLimits(): Promise<Record<string, ApiLimitDetails>> {
+    const res = await fetch(`${API_BASE}/dashboard/api-limits/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateApiLimits(data: Partial<ApiLimitDetails>): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/api-limits/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  async getDashboardEmails(params?: { search?: string; status?: string }): Promise<CommandCenterEmail[]> {
+    const query = new URLSearchParams();
+    if (params?.search) query.append('search', params.search);
+    if (params?.status) query.append('status', params.status);
+
+    const res = await fetch(`${API_BASE}/dashboard/emails/?${query.toString()}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async retryEmail(emailId: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/emails/${emailId}/retry/`, {
+      method: 'POST',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async getExpoConfig(): Promise<ExpoConfigData> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-config/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateExpoConfig(data: Partial<ExpoConfigData>): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-config/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
+    });
+    return this.parseResponse(res);
+  }
+
+  getReportsExportUrl(type: string = 'leads', format: 'csv' | 'json' = 'csv'): string {
+    return `${API_BASE}/dashboard/export/?type=${type}&format=${format}`;
   }
 
   // --- QR Mobile & Desktop File Uploads ---

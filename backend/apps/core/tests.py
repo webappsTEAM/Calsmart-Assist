@@ -48,10 +48,13 @@ class CaldimPlatformIntegrationTests(TestCase):
         # Send consultation message
         msg_payload = {'message': 'We are losing hours tracking warehouse pallet locations and inbound QC.'}
         msg_resp = self.client.post(f'/api/v1/conversations/{conv_id}/messages/', data=msg_payload, content_type='application/json')
-        self.assertEqual(msg_resp.status_code, 201)
+        self.assertIn(msg_resp.status_code, [201, 202])
         msg_data = msg_resp.json()
-        self.assertIn('content', msg_data)
-        self.assertEqual(msg_data['role'], 'assistant')
+        if msg_resp.status_code == 201:
+            self.assertIn('content', msg_data)
+            self.assertEqual(msg_data['role'], 'assistant')
+        else:
+            self.assertIn('queued_id', msg_data)
 
         # Generate proposal
         prop_resp = self.client.post(f'/api/v1/proposals/{conv_id}/generate/')

@@ -1,0 +1,273 @@
+import time
+import uuid
+from unittest.mock import patch, MagicMock
+from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APIClient
+from apps.visitors.models import Visitor
+from apps.sessions_app.models import VisitorSession
+from apps.conversations.models import Conversation, ConversationMessage, QueuedMessage
+from apps.conversations.queue_service import queue_service
+
+
+class FifoQueueTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.visitor = Visitor.objects.create(
+            full_name="Arun Kumar",
+            company_name="Apex Automotive",
+            industry="Automotive",
+            designation="Plant Manager"
+        )
+        self.session = VisitorSession.objects.create(
+            visitor=self.visitor,
+            session_token=uuid.uuid4()
+        )
+        self.conversation = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title="Automotive Operations"
+        )
+        # Patch out the background thread trigger by default so tests run deterministically
+        self.patcher = patch.object(queue_service, 'trigger_worker_async')
+        self.mock_trigger = self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+
+    @patch('apps.ai.service.ai_orchestrator.process_turn')
+    def test_enqueue_atomic_sequence_monotonicity(self, mock_process):
+        mock_process.return_value = {
+            'reply': 'Analysis complete',
+            'stage': 'diagnosis',
+            'quick_replies': ['Option A', 'Option B']
+        }
+
+        # Enqueue 3 rapid messages
+        item1 = queue_service.enqueue_message(self.conversation, "First message: Line bottleneck")
+        item2 = queue_service.enqueue_message(self.conversation, "Second message: Shift timings")
+        item3 = queue_service.enqueue_message(self.conversation, "Third message: Maintenance logs")
+
+        self.assertEqual(item1.sequence_number, 1)
+        self.assertEqual(item2.sequence_number, 2)
+        self.assertEqual(item3.sequence_number, 3)
+
+        self.conversation.refresh_from_db()
+        self.assertEqual(self.conversation.current_sequence_counter, 3)
+
+    @patch('apps.ai.service.ai_orchestrator.process_turn')
+    def test_sequential_fifo_order_execution(self, mock_process):
+        processed_sequence = []
+
+        def side_effect(conv, text):
+            processed_sequence.append(text)
+            return {
+                'reply': f"Response to: {text}",
+                'stage': 'solution',
+                'context_state': {'current_focus': text}
+            }
+
+        mock_process.side_effect = side_effect
+
+        # Enqueue messages
+        queue_service.enqueue_message(self.conversation, "Msg 1")
+        queue_service.enqueue_message(self.conversation, "Msg 2")
+        queue_service.enqueue_message(self.conversation, "Msg 3")
+
+        # Run worker processing synchronously
+        queue_service.process_conversation_queue(str(self.conversation.id))
+
+        # Verify strict FIFO execution order
+        self.assertEqual(processed_sequence, ["Msg 1", "Msg 2", "Msg 3"])
+
+        # Check all QueuedMessages completed
+        items = QueuedMessage.objects.filter(conversation=self.conversation).order_by('sequence_number')
+        self.assertEqual(items.count(), 3)
+        for idx, it in enumerate(items, 1):
+            self.assertEqual(it.status, 'completed')
+            self.assertEqual(it.sequence_number, idx)
+            self.assertIsNotNone(it.assistant_message)
+            self.assertEqual(it.assistant_message.metadata.get('sequence_number'), idx)
+
+    def test_queue_status_api(self):
+        item1 = queue_service.enqueue_message(self.conversation, "Hello queue")
+        
+        response = self.client.get(f"/api/v1/conversations/{self.conversation.id}/queue/")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertEqual(data['conversation_id'], str(self.conversation.id))
+        self.assertEqual(data['total_queued'], 1)
+        self.assertTrue(len(data['items']) >= 1)
+        self.assertEqual(data['items'][0]['sequence_number'], 1)
+
+    @patch('apps.ai.service.ai_orchestrator.process_turn')
+    def test_retry_queued_message(self, mock_process):
+        mock_process.return_value = {'reply': 'Recovered response', 'stage': 'solution'}
+
+        item = queue_service.enqueue_message(self.conversation, "Failing test message")
+        item.status = 'failed'
+        item.retry_count = 3
+        item.error_message = "Simulated API timeout"
+        item.save()
+
+        # Retry through service
+        success = queue_service.retry_queued_message(str(item.id))
+        self.assertTrue(success)
+
+        item.refresh_from_db()
+        self.assertEqual(item.status, 'queued')
+        self.assertEqual(item.retry_count, 0)
+        self.assertEqual(item.error_message, '')
+
+    @patch('apps.ai.service.ai_orchestrator.process_turn')
+    def test_independent_conversations_concurrency(self, mock_process):
+        conv2 = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title="Second Conversation"
+        )
+
+        mock_process.side_effect = lambda conv, text: {'reply': f"Processed {conv.id}: {text}", 'stage': 'solution'}
+
+        item1 = queue_service.enqueue_message(self.conversation, "Conv 1 Turn")
+        item2 = queue_service.enqueue_message(conv2, "Conv 2 Turn")
+
+        # Process each independent queue
+        queue_service.process_conversation_queue(str(self.conversation.id))
+        queue_service.process_conversation_queue(str(conv2.id))
+
+        item1.refresh_from_db()
+        item2.refresh_from_db()
+
+        self.assertEqual(item1.status, 'completed')
+        self.assertEqual(item2.status, 'completed')
+        self.assertEqual(item1.assistant_message.content, f"Processed {self.conversation.id}: Conv 1 Turn")
+        self.assertEqual(item2.assistant_message.content, f"Processed {conv2.id}: Conv 2 Turn")
+
+
+class ConversationAndContextLifecycleTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.visitor = Visitor.objects.create(
+            full_name="Manikandan RK",
+            company_name="Tata Consultancy Services",
+            industry="Manufacturing",
+            designation="IT Specialist"
+        )
+        self.session = VisitorSession.objects.create(
+            visitor=self.visitor,
+            session_token=uuid.uuid4()
+        )
+
+    def test_new_conversation_creates_database_persisted_greeting(self):
+        """Verify New Chat endpoint creates a genuinely new conversation with persisted greeting in DB."""
+        response = self.client.post('/api/v1/conversations/create/', {
+            'session_id': str(self.session.id),
+            'topic': 'New Consultation'
+        })
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        new_conv_id = data['conversation_id']
+
+        # Verify conversation exists in DB
+        conv = Conversation.objects.get(id=new_conv_id)
+        self.assertEqual(conv.visitor, self.visitor)
+        self.assertEqual(conv.session, self.session)
+
+        # Verify initial greeting message exists in DB
+        msgs = ConversationMessage.objects.filter(conversation=conv)
+        self.assertEqual(msgs.count(), 1)
+        greeting = msgs.first()
+        self.assertEqual(greeting.role, 'assistant')
+        self.assertIn("Manikandan", greeting.content)
+        self.assertIn('quick_replies', greeting.metadata)
+        self.assertTrue(len(greeting.metadata['quick_replies']) > 0)
+
+    def test_new_conversation_idempotency_guard(self):
+        """Verify rapid repeated clicks to create conversation do not generate spam empty duplicates."""
+        resp1 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id)})
+        self.assertEqual(resp1.status_code, 201)
+        conv1_id = resp1.json()['conversation_id']
+
+        # Rapid second click within 5 seconds without user messages returns the same conversation
+        resp2 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id)})
+        self.assertEqual(resp2.status_code, 200)
+        conv2_id = resp2.json()['conversation_id']
+        self.assertEqual(conv1_id, conv2_id)
+
+    def test_conversation_switching_and_message_isolation(self):
+        """Verify conversation messages are strictly isolated per conversation."""
+        conv_a = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Warehouse Consultation")
+        conv_b = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Payroll Consultation")
+
+        ConversationMessage.objects.create(conversation=conv_a, role='user', content="Warehouse layout question")
+        ConversationMessage.objects.create(conversation=conv_b, role='user', content="Overtime calculation question")
+
+        resp_a = self.client.get(f'/api/v1/conversations/{conv_a.id}/messages/')
+        resp_b = self.client.get(f'/api/v1/conversations/{conv_b.id}/messages/')
+
+        msgs_a = [m['content'] for m in resp_a.json()]
+        msgs_b = [m['content'] for m in resp_b.json()]
+
+        self.assertIn("Warehouse layout question", msgs_a)
+        self.assertNotIn("Overtime calculation question", msgs_a)
+
+        self.assertIn("Overtime calculation question", msgs_b)
+        self.assertNotIn("Warehouse layout question", msgs_b)
+
+    def test_dynamic_roadmap_generation_and_persistence(self):
+        """Verify AI consulting turn updates implementation roadmap dynamically."""
+        from apps.ai.service import ai_orchestrator
+        conv = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Workforce Discovery")
+        
+        # Simulate processing turn with workforce requirements
+        with patch.object(ai_orchestrator, 'client', None): # triggers robust deterministic fallback
+            result = ai_orchestrator.process_turn(conv, "We have shift scheduling and payroll calculation delays")
+
+        state = conv.consultation_state
+        self.assertIsNotNone(state)
+        self.assertIsNotNone(state.implementation_roadmap)
+        self.assertEqual(len(state.implementation_roadmap), 4)
+        phase_names = [p.get('title') or p.get('name', '') for p in state.implementation_roadmap]
+        self.assertTrue(any('Assessment' in p for p in phase_names))
+
+    def test_otp_registration_flow_for_new_and_existing_visitors(self):
+        """Verify OTP request, OTP verify, and registration flow works without 500 or JSON errors."""
+        # 1. Request OTP for brand new number
+        req_resp = self.client.post('/api/v1/auth/otp/request/', {
+            'identifier': '+919876543210',
+            'intent': 'register'
+        })
+        self.assertEqual(req_resp.status_code, 200)
+        req_data = req_resp.json()
+        self.assertTrue(req_data['success'])
+        test_otp = req_data.get('test_otp')
+        self.assertIsNotNone(test_otp)
+
+        # 2. Verify OTP
+        ver_resp = self.client.post('/api/v1/auth/otp/verify/', {
+            'identifier': '+919876543210',
+            'otp': test_otp,
+            'intent': 'register'
+        })
+        self.assertEqual(ver_resp.status_code, 200)
+        self.assertTrue(ver_resp.json()['success'])
+
+        # 3. Register visitor
+        reg_resp = self.client.post('/api/v1/visitors/register/', {
+            'full_name': 'New Visitor',
+            'company_name': 'Precision Engineering',
+            'industry': 'Manufacturing',
+            'designation': 'Operations Head',
+            'mobile': '+919876543210',
+            'email': 'newvisitor@precisioneng.com',
+            'consent_storage': True,
+            'consent_email': True
+        })
+        self.assertEqual(reg_resp.status_code, 201)
+        reg_data = reg_resp.json()
+        self.assertTrue(reg_data['success'])
+        self.assertEqual(reg_data['visitor']['full_name'], 'New Visitor')
+        self.assertIn('conversation_id', reg_data)
+        self.assertIn('greeting', reg_data)

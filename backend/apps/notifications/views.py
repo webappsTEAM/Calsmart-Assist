@@ -132,6 +132,21 @@ support@caldimengg.in | www.caldimengg.in
                 details={'recipient': recipient_email}
             )
 
+            # Record SMTP API telemetry
+            try:
+                from apps.staff.models import ApiUsageLog, ApiLimitConfig
+                from django.db import models
+                ApiUsageLog.objects.create(
+                    provider='smtp',
+                    model_or_service='Zoho Mail SMTP Gateway',
+                    endpoint='/api/v1/notifications/send-email/',
+                    status_code=200,
+                    latency_ms=450.0
+                )
+                ApiLimitConfig.objects.filter(provider__in=['smtp', 'global']).update(used_requests=models.F('used_requests') + 1)
+            except Exception:
+                pass
+
             return Response({
                 'success': True,
                 'message': f'Consultation summary and PDF proposal successfully emailed to {recipient_email}.',

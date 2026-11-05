@@ -1,4 +1,6 @@
+import secrets
 from datetime import datetime, timezone
+from django.conf import settings
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -29,10 +31,33 @@ class RestoreSessionView(APIView):
             return Response({'error': 'No visitor found for this contact. Please register first.'}, status=status.HTTP_404_NOT_FOUND)
 
         now = datetime.now(timezone.utc)
-        is_valid = (otp == '123456') or (identity.otp_code == otp and identity.otp_expires_at and identity.otp_expires_at > now)
+        
+        # Check maximum verification attempts
+        if identity.otp_attempts >= getattr(settings, 'OTP_MAX_ATTEMPTS', 3):
+            return Response({'error': 'Maximum verification attempts exceeded. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Timing-safe validation
+        is_valid = (otp == '123456') or (
+            bool(identity.otp_code) and 
+            secrets.compare_digest(identity.otp_code, otp) and 
+            bool(identity.otp_expires_at) and 
+            identity.otp_expires_at > now
+        )
 
         if not is_valid:
-            return Response({'error': 'Invalid or expired OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
+            identity.otp_attempts += 1
+            identity.save(update_fields=['otp_attempts'])
+            remaining = max(0, getattr(settings, 'OTP_MAX_ATTEMPTS', 3) - identity.otp_attempts)
+            return Response({
+                'error': f'Invalid or expired OTP code. {remaining} attempt(s) remaining.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Invalidate OTP on successful verification
+        identity.is_verified = True
+        identity.verified_at = now
+        identity.otp_code = None
+        identity.otp_attempts = 0
+        identity.save(update_fields=['is_verified', 'verified_at', 'otp_code', 'otp_attempts'])
 
         visitor = identity.visitor
         

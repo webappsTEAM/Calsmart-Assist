@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { 
-  LayoutGrid, 
-  MessageSquare, 
-  TrendingUp, 
-  BookOpen, 
-  Calendar, 
+  Sparkles,
+  Bell,
+  ChevronDown,
   RotateCcw,
   User,
-  ChevronDown
+  LayoutGrid,
+  MessageSquare,
+  TrendingUp,
+  BookOpen
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -28,11 +29,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-40 bg-white border-b border-[#DDE2DE] px-4 lg:px-8 py-3 transition-colors">
-      <div className="max-w-7xl mx-auto flex items-center justify-between">
+    <header className="sticky top-0 z-40 bg-white border-b border-[#DDE2DE] px-4 lg:px-8 py-2.5 transition-colors">
+      <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-4">
         {/* Left: Brand Identity matching reference image */}
         <div 
-          className="flex items-center gap-3 cursor-pointer select-none" 
+          className="flex items-center gap-3 cursor-pointer select-none shrink-0" 
           onClick={() => onSelectTab('showcase')}
         >
           {/* CALDIM Angled Bars Mark & Wordmark */}
@@ -44,98 +45,118 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="font-extrabold text-xl tracking-tight text-[#191D1B]">CALDIM</span>
           </div>
 
-          <div className="h-4 w-[1px] bg-[#DDE2DE]"></div>
+          <div className="h-5 w-[1px] bg-[#DDE2DE]"></div>
 
-          <div className="px-2.5 py-0.5 rounded-md border border-[#DDE2DE] bg-white text-[11px] font-semibold text-[#191D1B] tracking-wide">
-            IntelliSolve AI
+          {/* Spark Icon & IntelliSolve AI with Advisor Subtitle */}
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded-lg bg-[#E8F2F0] text-[#126D65] flex items-center justify-center">
+              <Sparkles className="w-3.5 h-3.5 text-[#126D65]" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-[#191D1B] leading-none">
+                IntelliSolve AI
+              </div>
+              <div className="text-[10px] text-[#68716D] font-medium leading-tight mt-0.5 hidden sm:block">
+                Your Industrial Technology & Operations Advisor
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Center: Global Navigation with clean text + stroke icons */}
-        <nav className="hidden md:flex items-center gap-1.5 text-xs font-semibold">
-          <button
-            onClick={() => onSelectTab('showcase')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
-              currentTab === 'showcase'
-                ? 'text-[#126D65] bg-[#E8F2F0] border border-[#126D65]/20 font-bold'
-                : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            Showcase
-          </button>
-
-          <button
-            onClick={() => onSelectTab('consultation')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
-              currentTab === 'consultation'
-                ? 'text-[#126D65] bg-[#E8F2F0] border border-[#126D65]/20 font-bold'
-                : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>AI Consultation</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-[#126D65]"></span>
-          </button>
-
-          <button
-            onClick={() => onSelectTab('dashboard')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
-              currentTab === 'dashboard'
-                ? 'text-[#126D65] bg-[#E8F2F0] border border-[#126D65]/20 font-bold'
-                : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5" />
-            Command Center
-          </button>
-
-          <button
-            onClick={() => onSelectTab('knowledge')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
-              currentTab === 'knowledge'
-                ? 'text-[#126D65] bg-[#E8F2F0] border border-[#126D65]/20 font-bold'
-                : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            Knowledge Base
-          </button>
-        </nav>
-
-        {/* Right: Expo Day Badge & Visitor Identity Dropdown */}
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-white text-xs font-medium text-[#191D1B]">
-            <Calendar className="w-3.5 h-3.5 text-[#126D65]" />
-            <span>Expo Day {expoDayNumber}</span>
+        {/* Center: Expo Badge & Live Consultation Pulse Indicator */}
+        <div className="hidden md:flex items-center gap-3">
+          <div className="px-3 py-1 rounded-full bg-[#F7F7F4] border border-[#DDE2DE] text-xs font-semibold text-[#191D1B]">
+            PSG Alumni Expo 2026
           </div>
 
+          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E8F8F0] border border-emerald-200 text-xs font-semibold text-emerald-800">
+            <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse"></span>
+            <span>Live Consultation</span>
+          </div>
+        </div>
+
+        {/* Right: Industrial Skyline Illustration, Notification Bell & Visitor Profile */}
+        <div className="flex items-center gap-3 shrink-0">
+          {/* Industrial Silhouette artwork in header background */}
+          <div className="hidden xl:block opacity-60">
+            <svg className="w-28 h-7 text-[#126D65]" viewBox="0 0 120 28" fill="currentColor">
+              <path d="M0 28V20L10 16V28H20V12L28 16V28H40V8L46 10V28H60V14L70 18V28H85V10L95 15V28H120V28H0Z" opacity="0.3" />
+              <rect x="23" y="4" width="2" height="8" opacity="0.4" />
+              <rect x="42" y="2" width="2" height="6" opacity="0.4" />
+              <rect x="88" y="4" width="2" height="6" opacity="0.4" />
+            </svg>
+          </div>
+
+          {/* Notification Bell */}
+          <div className="relative">
+            <button
+              type="button"
+              className="w-8 h-8 rounded-full border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] flex items-center justify-center text-[#68716D] transition-colors"
+              title="Notifications"
+            >
+              <Bell className="w-4 h-4" />
+            </button>
+            <span className="absolute top-0 right-0 w-2 h-2 rounded-full bg-[#126D65] ring-2 ring-white"></span>
+          </div>
+
+          {/* Visitor Profile Pill with Dropdown */}
           <div className="relative">
             <button
               onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[#F0F2EF] text-xs font-semibold text-[#191D1B] transition-colors"
+              className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] transition-all shadow-2xs"
             >
-              <User className="w-3.5 h-3.5 text-[#126D65]" />
-              <span className="max-w-[150px] truncate">{activeVisitorName || 'MANIKANDAN R K'}</span>
-              <ChevronDown className="w-3 h-3 text-[#68716D]" />
+              <div className="w-7 h-7 rounded-full bg-[#126D65] text-white flex items-center justify-center font-bold text-xs">
+                {activeVisitorName ? activeVisitorName.charAt(0).toUpperCase() : 'M'}
+              </div>
+              <span className="text-xs font-bold text-[#191D1B] max-w-[120px] sm:max-w-[160px] truncate">
+                {activeVisitorName || 'MANIKANDAN R K'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#68716D]" />
             </button>
 
             {isUserMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-48 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-1.5 z-50 animate-in fade-in duration-100">
-                <div className="px-3 py-2 border-b border-[#DDE2DE] text-[11px] text-[#68716D]">
+              <div className="absolute right-0 mt-2 w-56 bg-white border border-[#DDE2DE] rounded-2xl shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+                <div className="px-3 py-2 border-b border-[#DDE2DE] text-xs">
                   <div className="font-bold text-[#191D1B] truncate">{activeVisitorName || 'MANIKANDAN R K'}</div>
-                  <div>PSG Alumni Expo 2026</div>
+                  <div className="text-[11px] text-[#68716D] mt-0.5">Session Day {expoDayNumber} • PSG Alumni Expo</div>
                 </div>
-                <button
-                  onClick={() => {
-                    setIsUserMenuOpen(false);
-                    onResetKiosk();
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-rose-700 hover:bg-rose-50 transition-colors mt-1"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset Kiosk Session
-                </button>
+
+                <div className="py-1">
+                  <button
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onSelectTab('showcase');
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-[#191D1B] hover:bg-[#F0F2EF] transition-colors"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5 text-[#126D65]" />
+                    <span>Product Showcase</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onSelectTab('dashboard');
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-[#191D1B] hover:bg-[#F0F2EF] transition-colors"
+                  >
+                    <TrendingUp className="w-3.5 h-3.5 text-[#126D65]" />
+                    <span>Command Center</span>
+                  </button>
+                </div>
+
+                <div className="pt-1 border-t border-[#DDE2DE]">
+                  <button
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      onResetKiosk();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Kiosk Session</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

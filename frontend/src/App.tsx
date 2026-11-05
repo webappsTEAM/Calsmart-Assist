@@ -29,6 +29,33 @@ export const App: React.FC = () => {
   // Modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isReturningOpen, setIsReturningOpen] = useState(false);
+  const [prefillEmail, setPrefillEmail] = useState('');
+
+  // Restore session from localStorage on initial mount / refresh (Test C)
+  useEffect(() => {
+    try {
+      const savedVisitor = localStorage.getItem('caldim_active_visitor');
+      const savedSession = localStorage.getItem('caldim_active_session');
+      const savedConvId = localStorage.getItem('caldim_active_conversation_id');
+      const savedTab = localStorage.getItem('caldim_active_tab') as any;
+
+      if (savedVisitor && savedSession && savedConvId) {
+        const v = JSON.parse(savedVisitor);
+        const s = JSON.parse(savedSession);
+        setActiveVisitor(v);
+        setActiveSession(s);
+        setActiveConversationId(savedConvId);
+        api.setSessionToken(s.session_token || s.id);
+        if (savedTab && ['showcase', 'consultation', 'dashboard', 'knowledge'].includes(savedTab)) {
+          setCurrentTab(savedTab);
+        } else {
+          setCurrentTab('consultation');
+        }
+      }
+    } catch (e) {
+      console.error('Failed to restore session from localStorage:', e);
+    }
+  }, []);
 
   // Inactivity tracking for public kiosk security
   const [showInactivityWarning, setShowInactivityWarning] = useState(false);
@@ -102,6 +129,13 @@ export const App: React.FC = () => {
     setInitialGreeting('');
     setShowInactivityWarning(false);
     setCurrentTab('showcase');
+    api.setSessionToken(null);
+    try {
+      localStorage.removeItem('caldim_active_visitor');
+      localStorage.removeItem('caldim_active_session');
+      localStorage.removeItem('caldim_active_conversation_id');
+      localStorage.removeItem('caldim_active_tab');
+    } catch {}
   };
 
   const handleRegistrationSuccess = (
@@ -114,8 +148,15 @@ export const App: React.FC = () => {
     setActiveSession(session);
     setActiveConversationId(conversationId);
     setInitialGreeting(greeting);
+    api.setSessionToken(session.session_token || session.id);
     setCurrentTab('consultation');
     lastActivityTime.current = Date.now();
+    try {
+      localStorage.setItem('caldim_active_visitor', JSON.stringify(visitor));
+      localStorage.setItem('caldim_active_session', JSON.stringify(session));
+      localStorage.setItem('caldim_active_conversation_id', conversationId);
+      localStorage.setItem('caldim_active_tab', 'consultation');
+    } catch {}
   };
 
   const handleReturningSuccess = (
@@ -128,8 +169,22 @@ export const App: React.FC = () => {
     setActiveSession(session);
     setActiveConversationId(activeConversationId);
     setInitialGreeting(greeting);
+    api.setSessionToken(session.session_token || session.id);
     setCurrentTab('consultation');
     lastActivityTime.current = Date.now();
+    try {
+      localStorage.setItem('caldim_active_visitor', JSON.stringify(visitor));
+      localStorage.setItem('caldim_active_session', JSON.stringify(session));
+      localStorage.setItem('caldim_active_conversation_id', activeConversationId);
+      localStorage.setItem('caldim_active_tab', 'consultation');
+    } catch {}
+  };
+
+  const handleConversationChange = (newId: string) => {
+    setActiveConversationId(newId);
+    try {
+      localStorage.setItem('caldim_active_conversation_id', newId);
+    } catch {}
   };
 
   const handleTabChange = (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => {
@@ -139,6 +194,9 @@ export const App: React.FC = () => {
     }
     setCurrentTab(tab);
     lastActivityTime.current = Date.now();
+    try {
+      localStorage.setItem('caldim_active_tab', tab);
+    } catch {}
   };
 
   return (
@@ -153,7 +211,11 @@ export const App: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 lg:px-8 py-6 md:py-8">
+      <main className={`flex-1 w-full mx-auto ${
+        (currentTab === 'consultation' || currentTab === 'dashboard') 
+          ? 'max-w-[1680px] px-2 sm:px-4 py-3 md:py-4' 
+          : 'max-w-7xl px-4 lg:px-8 py-6 md:py-8'
+      }`}>
         {currentTab === 'showcase' && (
           <ProductShowcase
             onStartConsultation={() => {
@@ -174,6 +236,8 @@ export const App: React.FC = () => {
             conversationId={activeConversationId}
             initialGreeting={initialGreeting}
             onResetSession={handleResetKiosk}
+            onSelectTab={handleTabChange}
+            onConversationChange={(newId) => setActiveConversationId(newId)}
           />
         )}
 
@@ -199,12 +263,22 @@ export const App: React.FC = () => {
         isOpen={isRegisterOpen}
         onClose={() => setIsRegisterOpen(false)}
         onSuccess={handleRegistrationSuccess}
+        initialEmail={prefillEmail}
+        onSwitchToReturning={() => {
+          setIsRegisterOpen(false);
+          setIsReturningOpen(true);
+        }}
       />
 
       <ReturningVisitorModal
         isOpen={isReturningOpen}
         onClose={() => setIsReturningOpen(false)}
         onSuccess={handleReturningSuccess}
+        onSwitchToRegister={(email) => {
+          setPrefillEmail(email);
+          setIsReturningOpen(false);
+          setIsRegisterOpen(true);
+        }}
       />
 
       {/* Inactivity Prompt */}
