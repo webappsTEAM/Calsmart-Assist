@@ -1,0 +1,85 @@
+# ==============================================================================
+# CALDIM IntelliSolve AI — Root .gitignore
+# ==============================================================================
+
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.pyo
+
+# Virtual Environments
+venv/
+env/
+ENV/
+.venv/
+env.bak/
+venv.bak/
+backend/venv/
+backend/env/
+backend/.venv/
+
+# Environment Variables & Secrets (Keep .env.example tracked)
+.env
+.env.*
+backend/.env
+backend/.env.*
+*.env
+!.env.example
+!backend/.env.example
+
+# Databases & Runtime State
+*.sqlite3
+*.sqlite3-journal
+backend/db.sqlite3
+backend/db.sqlite3-journal
+backend/test_db.sqlite3
+
+# Uploaded Files & Dynamic Media
+media/
+backend/media/
+private_media/
+backend/private_media/
+
+# Logs
+*.log
+logs/
+backend/logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Node & Frontend Build Artifacts
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+dist-ssr/
+frontend/dist-ssr/
+*.local
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# IDE, OS & Editor Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# Temporary & Scratch Files
+tmp/
+temp/
+scratch/
+
