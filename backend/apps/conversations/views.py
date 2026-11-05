@@ -227,6 +227,8 @@ class ConversationMessagesView(APIView):
                 'context_state': m.metadata.get('context_state'),
                 'visual_inspection': m.metadata.get('visual_inspection'),
                 'visual_representation': m.metadata.get('visual_representation'),
+                'intent': m.metadata.get('intent'),
+                'knowledge_sources': m.metadata.get('knowledge_sources', []),
                 'user_attachments': m.metadata.get('user_attachments', []),
                 'sequence_number': m.metadata.get('sequence_number'),
             }
@@ -274,6 +276,8 @@ class ConversationMessagesView(APIView):
                         'cost_comparison': meta.get('cost_comparison'),
                         'visual_inspection': meta.get('visual_inspection'),
                         'visual_representation': meta.get('visual_representation'),
+                        'intent': meta.get('intent'),
+                        'knowledge_sources': meta.get('knowledge_sources', []),
                         'context_state': meta.get('context_state'),
                         'sequence_number': queued_item.sequence_number,
                         'queue_status': queued_item.status,

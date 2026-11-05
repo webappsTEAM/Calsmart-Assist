@@ -190,20 +190,96 @@ export interface VisualInspection {
   estimated_benefits?: string[];
 }
 
-export interface VisualRepresentationSpec {
-  should_generate?: boolean;
-  type: 'workflow' | 'architecture' | 'roadmap' | 'feature_breakdown' | 'use_case' | 'er_diagram' | 'comparison';
+export interface VisualNode {
+  id: string;
+  label: string;
+  sublabel?: string;
+  type?: string;
+  operation?: string;
+  inputs?: string[];
+  outputs?: string[];
+  condition?: string;
+}
+
+export interface ArchitectureLayer {
+  name: string;
+  badge?: string;
+  description?: string;
+  items: string[];
+}
+
+export interface ModulePillar {
+  id: string;
+  name: string;
+  badge?: string;
+  description?: string;
+  submodules: Array<{
+    name: string;
+    details: string;
+  }>;
+}
+
+export interface FeatureItem {
+  name: string;
+  purpose: string;
+  module: string;
+  inputs?: string[];
+  outputs?: string[];
+  dependencies?: string[];
+}
+
+export interface FeatureGroup {
+  category: string;
+  features: FeatureItem[];
+}
+
+export interface UseCaseScenario {
+  actor: string;
+  role_badge?: string;
+  existing_problem: string;
+  proposed_process: string;
+  system_interaction: string;
+  expected_outcome: string;
+}
+
+export interface SolutionPresentationTabSpec {
+  type: 'workflow' | 'architecture' | 'modules' | 'features' | 'use_cases' | 'roadmap' | 'comparison' | 'er_diagram';
   title: string;
   subtitle?: string;
   description?: string;
-  format?: 'mermaid' | 'comparison_matrix';
+  format?: 'mermaid' | 'layers' | 'tree' | 'cards' | 'scenarios' | 'roadmap' | 'comparison_matrix';
   mermaid_code?: string;
-  nodes?: Array<{ id: string; label: string; sublabel?: string; type?: string }>;
+  nodes?: VisualNode[];
+  layers?: ArchitectureLayer[];
+  pillars?: ModulePillar[];
+  feature_groups?: FeatureGroup[];
+  scenarios?: UseCaseScenario[];
+  phases?: RoadmapPhase[];
+  comparison_data?: Array<{ parameter: string; current_manual: string; caldim_proposed: string; impact: string }>;
+  key_takeaways?: string[];
+}
+
+export interface VisualRepresentationSpec {
+  should_generate?: boolean;
+  type: 'workflow' | 'architecture' | 'roadmap' | 'feature_breakdown' | 'modules' | 'features' | 'use_case' | 'use_cases' | 'er_diagram' | 'comparison';
+  title: string;
+  subtitle?: string;
+  description?: string;
+  format?: 'mermaid' | 'comparison_matrix' | 'layers' | 'tree' | 'cards' | 'scenarios' | 'roadmap';
+  mermaid_code?: string;
+  nodes?: VisualNode[];
   edges?: Array<{ from: string; to: string; label?: string }>;
-  metrics?: Array<{ label: string; value: string; change?: string }>;
+  metrics?: Array<{ label: string; value: string; change?: string; source?: string }>;
   key_takeaways?: string[];
   comparison_data?: Array<{ parameter: string; current_manual: string; caldim_proposed: string; impact: string }>;
   follow_up_questions?: string[];
+
+  // Multi-tab presentation enhancements
+  active_tab?: 'workflow' | 'architecture' | 'modules' | 'features' | 'use_cases' | 'roadmap' | string;
+  available_tabs?: string[];
+  tabs_data?: Record<string, SolutionPresentationTabSpec>;
+  ai_introduction?: string;
+  outcomes_label?: string;
 }
 
 export interface RoadmapPhase {
@@ -212,6 +288,7 @@ export interface RoadmapPhase {
   duration: string;
   description: string;
   status?: 'completed' | 'in_progress' | 'upcoming';
+  activities?: string[];
   deliverables?: string[];
   dependencies?: string[];
   risks?: string[];
@@ -247,6 +324,8 @@ export interface ConversationMessage {
   quick_replies?: string[];
   visual_inspection?: VisualInspection;
   visual_representation?: VisualRepresentationSpec;
+  intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
+  knowledge_sources?: string[];
   user_attachments?: {
     id: string;
     original_filename: string;

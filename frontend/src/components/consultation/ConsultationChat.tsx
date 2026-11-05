@@ -517,6 +517,33 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                         ? 'bg-[#F0F4F4] text-[#191D1B] border border-[#DDE2DE] rounded-tr-xs'
                         : 'bg-white text-[#191D1B] border border-[#DDE2DE] rounded-tl-xs shadow-xs'
                     }`}>
+                      {!isUser && m.intent && (
+                        <div className="flex flex-wrap items-center gap-2 mb-2 pb-1.5 border-b border-[#F0F2F0]">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            m.intent === 'general_knowledge'
+                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                              : m.intent === 'business_consultation'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : m.intent === 'caldim_product_inquiry'
+                              ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                              : m.intent === 'product_comparison'
+                              ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          }`}>
+                            <Sparkles className="w-2.5 h-2.5" />
+                            {m.intent === 'general_knowledge' && 'General Technology Knowledge'}
+                            {m.intent === 'business_consultation' && 'Independent Consultative Advisory'}
+                            {m.intent === 'caldim_product_inquiry' && 'Verified CALDIM Product Knowledge'}
+                            {m.intent === 'product_comparison' && 'Objective Product Comparison'}
+                            {m.intent === 'product_recommendation' && 'CALDIM Solution Alignment'}
+                          </span>
+                          {m.knowledge_sources && m.knowledge_sources.length > 0 && (
+                            <span className="text-[10px] text-[#8C9490] truncate max-w-xs" title={m.knowledge_sources.join(', ')}>
+                              Source: {m.knowledge_sources[0]}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {m.content}
                     </div>
 

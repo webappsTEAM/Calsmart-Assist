@@ -271,3 +271,39 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertEqual(reg_data['visitor']['full_name'], 'New Visitor')
         self.assertIn('conversation_id', reg_data)
         self.assertIn('greeting', reg_data)
+
+    def test_multi_tab_solution_presentation_persistence_and_isolation(self):
+        """Verify visual solution presentation persists in metadata and remains isolated per conversation."""
+        from apps.ai.service import ai_orchestrator
+        from apps.conversations.queue_service import queue_service
+        conv_a = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Warehouse Optimization")
+        conv_b = Conversation.objects.create(visitor=self.visitor, session=self.session, title="General Conversation")
+
+        # Process a visual request through the FIFO queue on Conv A
+        with patch.object(ai_orchestrator, 'client', None):
+            queue_item = queue_service.enqueue_message(conv_a, "Visualize warehouse workflow", trigger_worker=False)
+            queue_service.process_conversation_queue(str(conv_a.id))
+
+        # Conv A should have an assistant message with visual_representation
+        resp_a = self.client.get(f'/api/v1/conversations/{conv_a.id}/messages/')
+        self.assertEqual(resp_a.status_code, 200)
+        msgs_a = resp_a.json()
+        assistant_msgs_a = [m for m in msgs_a if m['role'] == 'assistant' and m.get('visual_representation')]
+        self.assertTrue(len(assistant_msgs_a) > 0, "Conv A should have a visual representation in assistant message")
+        
+        v_rep = assistant_msgs_a[0]['visual_representation']
+        self.assertEqual(v_rep['active_tab'], 'workflow')
+        self.assertIn('tabs_data', v_rep)
+        self.assertIn('workflow', v_rep['tabs_data'])
+        self.assertIn('architecture', v_rep['tabs_data'])
+        self.assertIn('modules', v_rep['tabs_data'])
+        self.assertIn('features', v_rep['tabs_data'])
+        self.assertIn('use_cases', v_rep['tabs_data'])
+        self.assertIn('roadmap', v_rep['tabs_data'])
+
+        # Conv B should have no messages or visuals from Conv A
+        resp_b = self.client.get(f'/api/v1/conversations/{conv_b.id}/messages/')
+        self.assertEqual(resp_b.status_code, 200)
+        msgs_b = resp_b.json()
+        self.assertEqual(len(msgs_b), 0, "Conv B must not receive Conv A messages or visuals")
+

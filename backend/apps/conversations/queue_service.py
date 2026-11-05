@@ -199,6 +199,8 @@ class ConversationQueueService:
                             'quick_replies': ai_turn.get('quick_replies', []),
                             'phase': ai_turn.get('stage', 'discovery'),
                             'context_state': context_state,
+                            'intent': ai_turn.get('intent', 'business_consultation'),
+                            'knowledge_sources': ai_turn.get('knowledge_sources', []),
                         }
 
                         if ai_turn.get('visual_inspection'):

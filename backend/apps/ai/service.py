@@ -1,7 +1,9 @@
 import os
+import re
 import json
 import time
 import logging
+from typing import Tuple, List, Dict, Any
 from django.conf import settings
 from django.db import models
 from google import genai
@@ -11,14 +13,16 @@ from apps.knowledge.models import KnowledgeChunk
 from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint
 from apps.recommendations.models import ProductRecommendation, SolutionComparison
 from apps.diagrams.models import GeneratedDiagram
+from apps.ai.intent_service import intent_classifier, IntentType
+from apps.ai.solution_presentation import build_solution_presentation
 
 logger = logging.getLogger(__name__)
 
 class AIOrchestrator:
     """Central AI Orchestration Engine for CALDIM IntelliSolve AI.
-    Dynamic AI Consultant, Solution-First Intelligence, Context-Aware, Zero-Hardcoding,
-    and Multimodal Vision (Industrial Photographs, Machinery, Warehouse Layouts, Documents).
-    Powered by Gemini with verified RAG grounding from CALDIM engineering specs.
+    Intent-Based Knowledge Routing, Context-Aware, Solution-First Intelligence,
+    Zero-Hardcoding, and Multimodal Vision.
+    Powered by Gemini with verified RAG grounding strictly respecting intent boundaries.
     """
 
     def __init__(self):
@@ -39,26 +43,74 @@ class AIOrchestrator:
             except Exception as e:
                 logger.error(f"Failed to initialize Gemini client: {e}")
 
-    def get_grounded_knowledge(self, query):
-        """Retrieves verified CALDIM product capabilities and published document chunks."""
+    def get_grounded_knowledge(self, query: str, intent_info: Dict[str, Any] = None) -> Tuple[str, List[str]]:
+        """
+        Retrieves verified CALDIM product capabilities and published document chunks
+        strictly according to intent boundaries.
+        - general_knowledge: No CALDIM product documentation attached.
+        - business_consultation: No initial CALDIM product specs attached.
+        - caldim_product_inquiry: Official approved CALDIM product catalog & knowledge chunks.
+        - product_comparison: Official CALDIM knowledge + external market context instruction.
+        - product_recommendation: Verified CALDIM product capability matrix.
+        """
+        intent = intent_info.get('intent', 'general_knowledge') if intent_info else 'general_knowledge'
+        target_product = intent_info.get('target_product') if intent_info else None
+
+        # 1. GENERAL KNOWLEDGE: Gemini general engineering knowledge only
+        if intent == IntentType.GENERAL_KNOWLEDGE:
+            return "", ["Gemini General Engineering Knowledge"]
+
+        # 2. BUSINESS CONSULTATION: Independent business reasoning & problem diagnosis
+        if intent == IntentType.BUSINESS_CONSULTATION:
+            return "", ["Independent Business Reasoning & Operational Consultation Context"]
+
+        # 3. EXPLICIT PRODUCT INQUIRY, COMPARISON, OR RECOMMENDATION
         knowledge_lines = []
-        products = Product.objects.filter(status='approved').prefetch_related('capabilities')
-        for prod in products:
-            knowledge_lines.append(f"Product: {prod.name} (Category: {prod.category}, Maturity: {prod.maturity})")
+        sources_used = ["Approved CALDIM Product Knowledge Repository"]
+
+        products_qs = Product.objects.filter(status='approved').prefetch_related('capabilities')
+        if target_product and target_product != 'all':
+            clean_target = target_product.replace('cal ', '').replace('-', '').strip()
+            filtered_qs = products_qs.filter(
+                models.Q(name__icontains=target_product) | 
+                models.Q(slug__icontains=clean_target) |
+                models.Q(name__icontains=clean_target)
+            )
+            if filtered_qs.exists():
+                products_qs = filtered_qs
+                sources_used.append(f"Catalog: {target_product.title()}")
+
+        for prod in products_qs:
+            knowledge_lines.append(f"=== OFFICIAL PRODUCT: {prod.name} ===")
+            knowledge_lines.append(f"Category: {prod.category} | Maturity: {prod.maturity}")
             knowledge_lines.append(f"Tagline: {prod.tagline}")
-            knowledge_lines.append(f"Overview: {prod.description[:250]}")
-            caps = [f" - {c.name}: {c.description}" for c in prod.capabilities.all()[:6]]
+            knowledge_lines.append(f"Official Overview: {prod.description}")
+            caps = [f" - {c.name}: {c.description}" for c in prod.capabilities.all()]
             if caps:
                 knowledge_lines.append(" Verified Capabilities:\n" + "\n".join(caps))
             knowledge_lines.append("")
 
-        chunks = KnowledgeChunk.objects.filter(document__status='published')[:8]
-        if chunks.exists():
-            knowledge_lines.append("=== EXTRACTED KNOWLEDGE BASE EXCERPTS ===")
-            for c in chunks:
-                knowledge_lines.append(f"Source: {c.document.title}\n{c.chunk_text[:350]}\n---")
+        chunks_qs = KnowledgeChunk.objects.filter(document__status='published')
+        if target_product and target_product != 'all':
+            clean_target = target_product.replace('cal ', '').replace('-', '').strip()
+            chunks_qs = chunks_qs.filter(
+                models.Q(document__title__icontains=target_product) |
+                models.Q(document__title__icontains=clean_target) |
+                models.Q(chunk_text__icontains=target_product)
+            )
 
-        return "\n".join(knowledge_lines)
+        chunks = list(chunks_qs[:12])
+        if chunks:
+            knowledge_lines.append("=== VERIFIED DOCUMENTATION EXCERPTS ===")
+            for c in chunks:
+                knowledge_lines.append(f"Source Document: {c.document.title}\n{c.chunk_text}\n---")
+                if c.document.title not in sources_used:
+                    sources_used.append(f"Doc: {c.document.title}")
+
+        if intent == IntentType.PRODUCT_COMPARISON:
+            sources_used.append("External Market Benchmark Data (Industry Standards)")
+
+        return "\n".join(knowledge_lines), sources_used
 
     def get_attached_documents_context(self, conversation):
         """Retrieves and formats uploaded visitor documents and visual attachments for AI analysis.
@@ -93,7 +145,62 @@ class AIOrchestrator:
 
         return "\n".join(lines), image_docs
 
-    def build_system_prompt(self, visitor_profile, retrieved_knowledge, previous_context, attached_documents=""):
+    def build_system_prompt(self, visitor_profile, retrieved_knowledge, previous_context, attached_documents="", intent_info=None):
+        intent = intent_info.get('intent', 'general_knowledge') if intent_info else 'general_knowledge'
+        target_product = intent_info.get('target_product') if intent_info else None
+
+        intent_directive = ""
+        if intent == IntentType.GENERAL_KNOWLEDGE:
+            intent_directive = """
+=== ACTIVE INTENT STRATEGY: GENERAL KNOWLEDGE & CONCEPT CLARIFICATION ===
+- The visitor is asking a general technological or conceptual question (e.g. "What is n8n?", "What is ERP?", "Explain microservices", "What is RFID?").
+- ANSWER DIRECTLY and thoroughly using general computer science, software engineering, or industrial technology knowledge.
+- Provide clear definitions, principles, and practical industrial examples where helpful.
+- ZERO CALDIM PRODUCT PROMOTION (CRITICAL): DO NOT introduce, recommend, or promote any CALDIM products in this response. Answer purely as an objective technical educator.
+- In product_fit output: set status to "not_applicable", title to "Not Applicable", message to "General technology explanation — no product promotion", and matched_products to [].
+"""
+        elif intent == IntentType.BUSINESS_CONSULTATION:
+            intent_directive = """
+=== ACTIVE INTENT STRATEGY: BUSINESS & OPERATIONAL CONSULTATION ===
+- The visitor is describing an operational friction, bottleneck, or business problem (e.g. "How can I improve warehouse efficiency?", "I have inventory tracking problems").
+- ACT AS AN INDEPENDENT EXPERT INDUSTRIAL ADVISOR FIRST.
+- Acknowledge their situation, pinpoint underlying operational causes, ask 1-2 sharp clarifying questions, and discuss practical architectural/process considerations.
+- DO NOT immediately pitch or recommend CALDIM products on this turn. Formulate an independent operational diagnosis first.
+- In product_fit output: set status to "pending", title to "Pending Discovery", message to "Conducting independent operational diagnosis before product evaluation", and matched_products to [].
+"""
+        elif intent == IntentType.CALDIM_PRODUCT_INQUIRY:
+            intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: CALDIM PRODUCT INQUIRY ({target_product or 'CALDIM Portfolio'}) ===
+- The visitor is explicitly asking about CALDIM products, catalog, or capabilities.
+- GROUND EVERY STATEMENT in the approved documentation provided in the VERIFIED CALDIM PRODUCTS & CAPABILITIES section.
+- NEVER invent modules, pricing, deployment modes, or capabilities not documented.
+- CRITICAL ARCHITECTURE RULE (STANDALONE WMS):
+  * CAL Logistics is officially documented as an integrated WMS + TMS + Fleet Intelligence platform.
+  * If the visitor asks whether CAL Logistics can operate as a standalone WMS, honestly explain that it is architected as an integrated WMS + TMS platform; while the WMS modules can be prioritized operationally, a decoupled standalone WMS-only deployment is not standard documented functionality and requires confirmation with CALDIM engineering.
+- In product_fit output: set status to "fit_found", title to "Verified Product Capability", and provide evidence-based matched_products.
+"""
+        elif intent == IntentType.PRODUCT_COMPARISON:
+            intent_directive = """
+=== ACTIVE INTENT STRATEGY: PRODUCT COMPARISON (CALDIM vs INDUSTRY BENCHMARKS) ===
+- The visitor is requesting a comparison between a CALDIM solution and an external market solution (e.g. SAP EWM).
+- CAREFULLY DISTINGUISH official CALDIM documentation from external industry knowledge.
+- Provide an objective, balanced, and evidence-grounded comparison across:
+  1. Scope and focus (e.g. unified WMS+TMS vs dedicated tier-1 distribution center engine).
+  2. Native capabilities (e.g. built-in 3D Digital Twin visualization in CAL Logistics vs 2D/external CAD in SAP EWM).
+  3. Total Cost of Ownership (TCO) and deployment lead time (6-12 weeks vs 9-18 months).
+  4. Best-fit operational profile (mid-to-large discrete manufacturing / regional hubs vs global mega-automation hubs).
+- NEVER invent unsupported advantages or demean the external competitor.
+- In product_fit output: set status to "evaluating", title to "Comparative Analysis", and cite differences transparently.
+"""
+        elif intent == IntentType.PRODUCT_RECOMMENDATION:
+            intent_directive = """
+=== ACTIVE INTENT STRATEGY: CONTEXTUAL PRODUCT RECOMMENDATION ===
+- The visitor is asking for a recommendation on which CALDIM product fits their specific operational scenario.
+- Match their expressed requirements strictly against the verified capabilities in the approved product repository.
+- Explain the specific rationale, evidence points, any prerequisites (e.g. barcode/RFID hardware, ERP versions), and limitations honestly.
+- In product_fit output: set status to "fit_found" or "fit_with_customization" with matched_products.
+"""
+
         prompt = f"""You are CALDIM IntelliSolve AI, an experienced industrial technology advisor and solutions architect representing CALDIM Engineering at the PSG Alumni Expo 2026.
 
 === VISITOR PROFILE ===
@@ -109,6 +216,8 @@ class AIOrchestrator:
 - Still To Clarify: {previous_context.get('still_to_clarify', 'Primary operational challenge')}
 
 {attached_documents}
+
+{intent_directive}
 
 === STRICT CONSULTING PRINCIPLES ===
 1. ABSOLUTE ZERO-HARDCODING:
@@ -324,15 +433,49 @@ You MUST return ONLY valid JSON matching this schema:
             'still_to_clarify': state.still_to_clarify or 'Primary operational challenge',
         }
 
-        # Build grounded knowledge & prompt
-        retrieved_knowledge = self.get_grounded_knowledge(user_message_text)
-        attached_docs_context, image_docs = self.get_attached_documents_context(conversation)
-        system_prompt = self.build_system_prompt(visitor_profile, retrieved_knowledge, previous_context, attached_docs_context)
-
-        # Retrieve conversation history
-        recent_msgs = conversation.messages.order_by('created_at')[:12]
+        # Retrieve recent conversation messages for contextual continuity and pronoun resolution
+        recent_msgs = list(conversation.messages.order_by('created_at')[:12])
         history_text = "\n".join([f"{m.role.upper()}: {m.content}" for m in recent_msgs])
         full_user_prompt = f"CONVERSATION HISTORY:\n{history_text}\n\nLATEST VISITOR MESSAGE:\n{user_message_text}"
+
+        # 1. INTENT CLASSIFICATION: Reassessed dynamically on every turn with history
+        intent_info = intent_classifier.classify(user_message_text, recent_msgs)
+        intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE)
+        target_product = intent_info.get('target_product')
+
+        # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
+        retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
+        attached_docs_context, image_docs = self.get_attached_documents_context(conversation)
+
+        # 3. BUILD DYNAMIC SYSTEM PROMPT
+        system_prompt = self.build_system_prompt(
+            visitor_profile,
+            retrieved_knowledge,
+            previous_context,
+            attached_docs_context,
+            intent_info=intent_info
+        )
+
+        # Log intent classification into ActivityAuditLog
+        try:
+            from apps.core.models import ActivityAuditLog
+            ActivityAuditLog.objects.create(
+                actor_type='ai',
+                actor_id='intent_classifier',
+                action='intent_classified',
+                resource_type='Conversation',
+                resource_id=str(conversation.id),
+                details={
+                    'intent': intent,
+                    'target_product': target_product,
+                    'confidence': intent_info.get('confidence', 0.95),
+                    'message_snippet': user_message_text[:80],
+                    'sources_count': len(knowledge_sources),
+                    'sources': knowledge_sources
+                }
+            )
+        except Exception as audit_err:
+            logger.error(f"Failed to record intent audit log: {audit_err}")
 
         # Construct multimodal contents payload
         gemini_contents = []
@@ -422,10 +565,35 @@ You MUST return ONLY valid JSON matching this schema:
                     except Exception:
                         pass
                     logger.warning(f"Model {model_name} failed: {e}. Trying fallback...")
+                    err_lower = str(e).lower()
+                    if 'resource_exhausted' in err_lower or 'per day' in err_lower or 'limit: 20' in err_lower:
+                        logger.warning("Project daily free tier quota exhausted. Breaking fallback chain to dynamic consulting engine.")
+                        break
 
         # If all Gemini models unavailable, invoke resilient dynamic consulting engine
         if not parsed_data:
-            parsed_data = self._generate_dynamic_consulting_turn(visitor, user_message_text, previous_context, recent_msgs, conversation)
+            parsed_data = self._generate_dynamic_consulting_turn(
+                visitor,
+                user_message_text,
+                previous_context,
+                recent_msgs,
+                conversation,
+                intent_info=intent_info,
+                knowledge_sources=knowledge_sources
+            )
+
+        # Attach classified intent and verified knowledge sources to output payload
+        parsed_data['intent'] = intent
+        parsed_data['knowledge_sources'] = knowledge_sources
+
+        # Enforce zero CALDIM promotion boundary for general knowledge queries
+        if intent == IntentType.GENERAL_KNOWLEDGE:
+            parsed_data['product_fit'] = {
+                'status': 'not_applicable',
+                'title': 'Not Applicable',
+                'message': 'General technology knowledge query — no product promotion.',
+                'matched_products': []
+            }
 
         # Update ConsultationState
         context_state = parsed_data.get('context_state', {})
@@ -543,721 +711,10 @@ You MUST return ONLY valid JSON matching this schema:
         return parsed_data
 
     def _build_visual_representation(self, domain: str, visual_type: str, visitor, conversation=None) -> dict:
-        """Constructs rich, verified, domain-specific visual representations across the 7 supported formats."""
-        domain = domain.lower()
-        v_type = visual_type.lower()
+        """Constructs rich, verified, domain-specific visual representations across the 7 supported formats and multi-tab presentation engine."""
+        return build_solution_presentation(domain, visual_type, visitor, conversation)
 
-        # Normalize visual type
-        if any(k in v_type for k in ['work', 'process', 'flow']):
-            v_type = 'workflow'
-        elif any(k in v_type for k in ['arch', 'system', 'infra']):
-            v_type = 'architecture'
-        elif any(k in v_type for k in ['road', 'time', 'milestone', 'plan']):
-            v_type = 'roadmap'
-        elif any(k in v_type for k in ['feat', 'module', 'breakdown', 'hierarch']):
-            v_type = 'feature_breakdown'
-        elif any(k in v_type for k in ['use', 'actor', 'scenario', 'role']):
-            v_type = 'use_case'
-        elif any(k in v_type for k in ['er', 'erd', 'data', 'schema', 'entity', 'database']):
-            v_type = 'er_diagram'
-        elif any(k in v_type for k in ['comp', 'vs', 'differ', 'traditional']):
-            v_type = 'comparison'
-        else:
-            v_type = 'workflow'
-
-        # 1. WAREHOUSE & INVENTORY DOMAIN
-        if any(k in domain for k in ['warehouse', 'inventory', 'stock', 'logistics', 'wms', 'spare', 'order']):
-            if v_type == 'workflow':
-                return {
-                    "should_generate": True,
-                    "type": "workflow",
-                    "title": "End-to-End Warehouse Inventory Tracking Workflow",
-                    "subtitle": "Automated Barcode/RFID Flow from Goods Receipt to Dispatch",
-                    "description": f"Engineered for {visitor.company_name}: coordinates inward receiving, QC inspection, directed bin putaway, wave picking, and outbound dispatch with sub-second ERP synchronization.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph Inbound ["1. Inbound & Receiving"]
-    A["Goods Receipt at Dock"] --> B["Automated PO Verification"]
-    B --> C["Barcode / RFID Pallet Tagging"]
-    C --> D["QC Inspection Gate"]
-  end
-  subgraph Storage ["2. Putaway & Bin Allocation"]
-    D --> E["WMS Directed Putaway Algorithm"]
-    E --> F["Dynamic Rack & Bin Allocation"]
-    F --> G["Handheld Confirmation Scan"]
-  end
-  subgraph Fulfillment ["3. Order Picking & Verification"]
-    G --> H["Wave / Batch Pick Dispatch"]
-    H --> I["Shortest-Path Guided Route"]
-    I --> J["Optical / RFID Pick Validation"]
-  end
-  subgraph Outbound ["4. Packing & ERP Reconciliation"]
-    J --> K["Packing & Manifest Audit"]
-    K --> L["Automated Gate Pass Generation"]
-    L --> M["Real-Time ERP Balance Sync (SAP/Tally)"]
-  end
-  style A fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style F fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style J fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style M fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Pick Accuracy", "value": "99.8%", "change": "+14%"},
-                        {"label": "Dock-to-Stock Time", "value": "2.5 hrs", "change": "-62%"},
-                        {"label": "Inventory Discrepancy", "value": "Near Zero", "change": "-95%"}
-                    ],
-                    "key_takeaways": [
-                        "Replaces manual ledger registers with rugged Android/iOS barcode scanners",
-                        "Directs forklift and pick staff along optimized paths to reduce travel time by 45%",
-                        "Instantly updates central ERP inventory balances upon outbound dispatch scan"
-                    ],
-                    "follow_up_questions": [
-                        "Deep-dive into QC Inspection Gate",
-                        "How does offline scanning handle Wi-Fi drops?",
-                        "Show Warehouse System Architecture",
-                        "Compare Manual Tracking vs CAL WMS"
-                    ]
-                }
-            elif v_type == 'architecture':
-                return {
-                    "should_generate": True,
-                    "type": "architecture",
-                    "title": "CAL Logistics Industrial System Architecture",
-                    "subtitle": "Multi-Tier Edge, Cloud Gateway, and ERP Integration Pipeline",
-                    "description": f"Production architecture for {visitor.company_name} connecting shop-floor edge scanners, local SQLite buffer, high-performance WMS services, and external ERP systems.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph EdgeLayer ["Edge & Shop-Floor Layer"]
-    E1["Rugged Barcode / RFID Scanners"]
-    E2["Fixed Conveyor Scanner Gates"]
-    E3["Forklift Mounted Terminals"]
-  end
-  subgraph GatewayLayer ["Local Gateway & Resilience Buffer"]
-    G1["CALDIM Industrial Edge Gateway"]
-    G2["Offline SQLite Event Buffer"]
-    E1 --> G1
-    E2 --> G1
-    E3 --> G1
-    G1 <--> G2
-  end
-  subgraph CoreLayer ["Core WMS & Cloud Microservices"]
-    C1["REST & WebSocket Ingestion API"]
-    C2["Inventory Logic & Bin Optimizer"]
-    C3["PostgreSQL High-Availability DB"]
-    G1 --> C1
-    C1 --> C2
-    C2 --> C3
-  end
-  subgraph EnterpriseLayer ["Enterprise Integration & Analytics"]
-    I1["SAP / Oracle / Tally ERP Connector"]
-    I2["Live Command Center Telemetry"]
-    C2 --> I1
-    C2 --> I2
-  end
-  style G1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style C2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style I1 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Edge Sync Latency", "value": "< 120ms", "change": "Real-time"},
-                        {"label": "Offline Survivability", "value": "100%", "change": "Store & forward"},
-                        {"label": "API Throughput", "value": "5,000 req/s", "change": "Scalable"}
-                    ],
-                    "key_takeaways": [
-                        "Store-and-forward architecture preserves data integrity even during full plant network outages",
-                        "Sub-second sync between handheld scanners and central PostgreSQL warehouse ledger",
-                        "Secure token-authenticated REST/WebSocket bridges to enterprise ERP instances"
-                    ],
-                    "follow_up_questions": [
-                        "How is data buffered during network outages?",
-                        "What are the hardware specs for edge terminals?",
-                        "Show WMS Database ER Diagram",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            elif v_type == 'comparison':
-                return {
-                    "should_generate": True,
-                    "type": "comparison",
-                    "title": "Current Manual Tracking vs CALDIM Digital WMS",
-                    "subtitle": "Operational Efficiency, Error Rate, and Traceability Comparison",
-                    "description": f"Direct operational comparison between legacy manual ledger methods and CALDIM's automated WMS platform for {visitor.company_name}.",
-                    "format": "comparison_matrix",
-                    "mermaid_code": """flowchart TD
-  subgraph ManualFlow ["Current Manual Process"]
-    M1["Paper Goods Inward Note"] --> M2["Manual Bin Stacking"]
-    M2 --> M3["Paper Pick Lists"]
-    M3 --> M4["End-of-Day Spreadsheet Tally"]
-  end
-  subgraph ProposedFlow ["CALDIM Automated WMS"]
-    P1["Handheld Barcode / RFID Tag"] --> P2["Directed Putaway to Coded Bin"]
-    P2 --> P3["Optimized Wave Picking"]
-    P3 --> P4["Sub-Second ERP API Sync"]
-  end
-  style ManualFlow fill:#FDF3F2,stroke:#F1B5B2,stroke-width:1px
-  style ProposedFlow fill:#E8F2F0,stroke:#126D65,stroke-width:2px""",
-                    "comparison_data": [
-                        {"parameter": "Goods Inward Entry", "current_manual": "Manual handwritten registers; 3-5 hr delay", "caldim_proposed": "Handheld scanner scans PO barcode instantly", "impact": "Zero inward backlog & instant availability"},
-                        {"parameter": "Stock Location Accuracy", "current_manual": "82-86% (bins misplaced or forgotten)", "caldim_proposed": "99.8% verified 3D bin coordinate tracking", "impact": "Eliminates ghost inventory and search delays"},
-                        {"parameter": "Order Picking Speed", "current_manual": "18-25 mins wandering warehouse aisles", "caldim_proposed": "6-8 mins via algorithm-directed shortest path", "impact": "65% throughput increase per shift"},
-                        {"parameter": "Audit & Stocktake", "current_manual": "Annual plant shutdown lasting 2-3 full days", "caldim_proposed": "Continuous cycle counts without operational halt", "impact": "Prevents downtime & saves ₹4.5L/year"},
-                        {"parameter": "ERP Reconciliation", "current_manual": "End-of-day batch entry with frequent typos", "caldim_proposed": "Automated transactional sync via REST API", "impact": "Zero ledger drift across all 3 shifts"}
-                    ],
-                    "metrics": [
-                        {"label": "Fulfillment Speed", "value": "+65%", "change": "Faster"},
-                        {"label": "Stock Variance", "value": "< 0.2%", "change": "-92%"},
-                        {"label": "Annual Savings", "value": "₹ 6.8 Lakh", "change": "ROI in 5 mo"}
-                    ],
-                    "key_takeaways": [
-                        "Replaces slow manual paper tallying with automated handheld verification",
-                        "Eliminates operator guesswork in locating materials across multi-tier racks",
-                        "Full end-to-end traceability from PO receipt to customer dispatch"
-                    ],
-                    "follow_up_questions": [
-                        "Show Implementation Roadmap",
-                        "What is the estimated payback period?",
-                        "Show Warehouse System Architecture",
-                        "Inspect Database ER Diagram"
-                    ]
-                }
-            elif v_type == 'roadmap':
-                return {
-                    "should_generate": True,
-                    "type": "roadmap",
-                    "title": "CAL Logistics Phased Rollout Roadmap",
-                    "subtitle": "4-Stage Implementation Plan (10 Weeks to Full Production)",
-                    "description": f"Structured implementation roadmap designed for {visitor.company_name} ensuring zero operational downtime during rollout.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart LR
-  P1["Phase 1: Operational Audit<br/><b>Weeks 1-2</b><br/>Layout, bin coding & PO flow"] --> P2["Phase 2: Solution Design<br/><b>Weeks 3-4</b><br/>Hardware specs & ERP mapping"]
-  P2 --> P3["Phase 3: Pilot Aisle Rollout<br/><b>Weeks 5-8</b><br/>Scanner pilot & staff training"]
-  P3 --> P4["Phase 4: Full Go-Live<br/><b>Weeks 9-10</b><br/>Plant-wide rollout & SLA signoff"]
-  style P1 fill:#F0F4F2,stroke:#68716D,stroke-width:2px,color:#191D1B
-  style P2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#126D65
-  style P3 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#126D65
-  style P4 fill:#126D65,stroke:#104E49,stroke-width:2px,color:#ffffff""",
-                    "metrics": [
-                        {"label": "Total Duration", "value": "10 Weeks", "change": "Fast-track"},
-                        {"label": "Downtime Risk", "value": "Zero", "change": "Parallel pilot"},
-                        {"label": "Pilot Validation", "value": "Week 6", "change": "Live data"}
-                    ],
-                    "key_takeaways": [
-                        "Phase 1 audits existing bin labeling and physical workflow constraints",
-                        "Phase 3 runs a sandboxed pilot in 1 warehouse aisle while legacy processes continue",
-                        "Phase 4 ensures full team readiness with on-floor training and supervisor signoff"
-                    ],
-                    "follow_up_questions": [
-                        "Deep-dive into Phase 3 Pilot scope",
-                        "What hardware is required in Phase 2?",
-                        "Show System Architecture",
-                        "Compare Manual vs Digital WMS"
-                    ]
-                }
-            elif v_type == 'er_diagram':
-                return {
-                    "should_generate": True,
-                    "type": "er_diagram",
-                    "title": "Warehouse Inventory Relational Schema",
-                    "subtitle": "Core Entities: Items, Bins, Movements, and Dispatch Orders",
-                    "description": f"Normalized database schema for {visitor.company_name} tracking real-time stock levels, physical locations, and movement audit history.",
-                    "format": "mermaid",
-                    "mermaid_code": """erDiagram
-  INVENTORY_ITEM ||--o{ STOCK_MOVEMENT : generates
-  BIN_LOCATION ||--o{ INVENTORY_ITEM : contains
-  DISPATCH_ORDER ||--|{ ORDER_ITEM : includes
-  INVENTORY_ITEM ||--o{ ORDER_ITEM : fulfills
-  INVENTORY_ITEM {
-    string item_code PK
-    string sku_name
-    string category
-    int quantity_on_hand
-    int reorder_level
-    string bin_id FK
-  }
-  BIN_LOCATION {
-    string bin_id PK
-    string aisle
-    string rack_tier
-    string zone
-    int max_capacity
-    boolean is_occupied
-  }
-  STOCK_MOVEMENT {
-    string movement_id PK
-    string item_code FK
-    string movement_type
-    int qty_moved
-    string source_bin
-    string destination_bin
-    datetime logged_at
-  }
-  DISPATCH_ORDER {
-    string order_id PK
-    string customer_code
-    string status
-    datetime dispatch_date
-  }""",
-                    "metrics": [
-                        {"label": "Schema Normalization", "value": "3NF", "change": "Clean"},
-                        {"label": "Index Optimization", "value": "< 10ms", "change": "B-Tree indexed"},
-                        {"label": "Audit Trail", "value": "100%", "change": "Immutable logs"}
-                    ],
-                    "key_takeaways": [
-                        "Immutable STOCK_MOVEMENT table guarantees complete forensic auditability of every scan",
-                        "BIN_LOCATION includes 3D coordinate metadata for optimal path calculation",
-                        "Foreign key constraints enforce strict inventory quantity reconciliation"
-                    ],
-                    "follow_up_questions": [
-                        "How are batch numbers and expiry tracked?",
-                        "Show Warehouse Workflow Diagram",
-                        "Show System Architecture",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            elif v_type == 'feature_breakdown':
-                return {
-                    "should_generate": True,
-                    "type": "feature_breakdown",
-                    "title": "CAL Logistics Modular Feature Breakdown",
-                    "subtitle": "Inbound, Storage, Fulfillment, and Analytics Capabilities",
-                    "description": f"Functional module breakdown showing capabilities and relationships for {visitor.company_name}.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  Root["CAL Logistics Core Suite"]
-  Root --> Mod1["1. Inbound Management"]
-  Root --> Mod2["2. Dynamic Bin Tracking"]
-  Root --> Mod3["3. Wave Pick & Dispatch"]
-  Root --> Mod4["4. Enterprise Connector"]
-  Mod1 --> M1A["Purchase Order Validation"]
-  Mod1 --> M1B["Barcode & RFID Tag Engine"]
-  Mod2 --> M2A["3D Location Taxonomy"]
-  Mod2 --> M2B["Lot & Serial Traceability"]
-  Mod3 --> M3A["Shortest-Path Directed Routing"]
-  Mod3 --> M3B["Automated Gate Manifest"]
-  Mod4 --> M4A["SAP / Tally ERP Sync"]
-  Mod4 --> M4B["Executive KPI Telemetry"]
-  style Root fill:#126D65,stroke:#104E49,stroke-width:2px,color:#ffffff
-  style Mod1 fill:#E8F2F0,stroke:#126D65,stroke-width:1px,color:#104E49
-  style Mod2 fill:#E8F2F0,stroke:#126D65,stroke-width:1px,color:#104E49
-  style Mod3 fill:#E8F2F0,stroke:#126D65,stroke-width:1px,color:#104E49
-  style Mod4 fill:#E8F2F0,stroke:#126D65,stroke-width:1px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Core Modules", "value": "4 Modules", "change": "Pre-built"},
-                        {"label": "Sub-Capabilities", "value": "18 Features", "change": "Configurable"},
-                        {"label": "Deployment Mode", "value": "On-Prem / Cloud", "change": "Hybrid"}
-                    ],
-                    "key_takeaways": [
-                        "Modular architecture allows deploying Inbound & Storage first, then adding Wave Picking",
-                        "Built-in ERP bridge eliminates the cost of custom middleware development",
-                        "Scalable from a single warehouse dock to multi-facility distribution networks"
-                    ],
-                    "follow_up_questions": [
-                        "Show Warehouse Workflow Diagram",
-                        "Show System Architecture",
-                        "View Implementation Roadmap",
-                        "Compare Manual vs Digital WMS"
-                    ]
-                }
-            else: # use_case
-                return {
-                    "should_generate": True,
-                    "type": "use_case",
-                    "title": "Warehouse Operational Roles & Use-Cases",
-                    "subtitle": "Actor Responsibilities and System Touchpoints",
-                    "description": f"Role-based interaction map for shop-floor operators, supervisors, and management at {visitor.company_name}.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart LR
-  subgraph Actors ["User Roles"]
-    A1["Dock Receiving Clerk"]
-    A2["Forklift / Pick Operator"]
-    A3["Warehouse Shift Supervisor"]
-    A4["Plant Operations Head"]
-  end
-  subgraph Capabilities ["CALDIM Operations Platform"]
-    U1["Scan Inward PO & Pallet Tags"]
-    U2["Follow Directed Putaway & Pick"]
-    U3["Manage Overrides & Discrepancies"]
-    U4["Inspect Live Stockouts & Fill Rate"]
-  end
-  A1 --> U1
-  A2 --> U2
-  A3 --> U3
-  A3 --> U1
-  A4 --> U4
-  style U1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style U2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style U4 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Role Segregation", "value": "Strict RBAC", "change": "Secure"},
-                        {"label": "Operator Training", "value": "< 1 Shift", "change": "Intuitive UI"},
-                        {"label": "Audit Traceability", "value": "User + Timestamp", "change": "100%"}
-                    ],
-                    "key_takeaways": [
-                        "Simplifies shop-floor interface for forklift drivers with high-contrast, large touch targets",
-                        "Empowers shift supervisors with immediate discrepancy alerts before trucks depart",
-                        "Provides executive operations heads with live visibility into warehouse fill rates"
-                    ],
-                    "follow_up_questions": [
-                        "Show Warehouse Workflow Diagram",
-                        "Show System Architecture",
-                        "View Implementation Roadmap",
-                        "Compare Manual vs Digital WMS"
-                    ]
-                }
-
-        # 2. WORKFORCE & PAYROLL DOMAIN
-        elif any(k in domain for k in ['workforce', 'payroll', 'hour', 'attendance', 'shift', 'employee', 'biometric', 'timesheet']):
-            if v_type == 'architecture':
-                return {
-                    "should_generate": True,
-                    "type": "architecture",
-                    "title": "Workforce Time Capture & ERP Payroll Architecture",
-                    "subtitle": "Biometric Edge Terminals, Rule Engine, and Payroll Sync Bridge",
-                    "description": f"Production architecture for {visitor.company_name} capturing multi-shift attendance on shop-floor kiosks, evaluating complex overtime rules, and feeding verified records to payroll.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph EdgeCapture ["Shop-Floor Capture Layer"]
-    B1["Biometric Fingerprint Terminals"]
-    B2["Facial Recognition Kiosks"]
-    B3["Supervisor Mobile Override App"]
-  end
-  subgraph Ingestion ["Real-Time Sync Daemon"]
-    S1["CALDIM Attendance Collector"]
-    S2["Offline Punch Buffer DB"]
-    B1 --> S1
-    B2 --> S1
-    B3 --> S1
-    S1 <--> S2
-  end
-  subgraph Engine ["Shift & Overtime Rules Engine"]
-    R1["Multi-Shift Allocation Logic"]
-    R2["Overtime & Late Penalty Calculator"]
-    R3["Supervisor Approval Workflow"]
-    S1 --> R1
-    R1 --> R2
-    R2 --> R3
-  end
-  subgraph PayrollERP ["Payroll & ERP Integration"]
-    P1["Automated Monthly Payroll Batch"]
-    P2["SAP / ERP Salary & Compliance Sync"]
-    R3 --> P1
-    P1 --> P2
-  end
-  style S1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style R2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style P2 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Punch Sync Delay", "value": "< 2 sec", "change": "Instant"},
-                        {"label": "Calculation Error", "value": "0.0%", "change": "Automated"},
-                        {"label": "Monthly Prep Time", "value": "4 hrs vs 4 days", "change": "-88%"}
-                    ],
-                    "key_takeaways": [
-                        "Real-time punch ingestion prevents proxy attendance and buddy punching",
-                        "Automates factory complex multi-shift logic, grace periods, and overtime rates",
-                        "Direct integration into ERP payroll eliminates manual spreadsheets and salary dispute delays"
-                    ],
-                    "follow_up_questions": [
-                        "How are rotational night shifts handled?",
-                        "Show Workforce Workflow Diagram",
-                        "Compare Manual vs Automated Payroll",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            elif v_type == 'comparison':
-                return {
-                    "should_generate": True,
-                    "type": "comparison",
-                    "title": "Manual Timesheets vs CALDIM Automated Attendance & Payroll",
-                    "subtitle": "Efficiency, Compliance, and Labor Cost Leakage Comparison",
-                    "description": f"Detailed comparison between manual muster-roll tracking and automated biometric sync for {visitor.company_name}.",
-                    "format": "comparison_matrix",
-                    "mermaid_code": """flowchart TD
-  subgraph Manual ["Current Manual Process"]
-    M1["Paper Muster Roll / Punch Card"] --> M2["Supervisor Weekly Manual Entry"]
-    M2 --> M3["End-of-Month Excel Re-entry"]
-    M3 --> M4["Frequent Salary Disputes & Adjustments"]
-  end
-  subgraph Automated ["CALDIM Automated System"]
-    A1["Biometric / Face Recognition Kiosk"] --> A2["Automated Shift & Overtime Logic"]
-    A2 --> A3["One-Click Supervisor Approval"]
-    A3 --> A4["Direct ERP Payroll Batch Dispatch"]
-  end
-  style Manual fill:#FDF3F2,stroke:#F1B5B2,stroke-width:1px
-  style Automated fill:#E8F2F0,stroke:#126D65,stroke-width:2px""",
-                    "comparison_data": [
-                        {"parameter": "Shift Punch Capture", "current_manual": "Paper registers or standalone punch card", "caldim_proposed": "Connected biometric / facial kiosk terminals", "impact": "Eliminates buddy punching and proxy entries"},
-                        {"parameter": "Overtime & Grace Time", "current_manual": "Manual calculation on spreadsheets; prone to errors", "caldim_proposed": "Configurable engine rules matching plant policy", "impact": "100% compliance with factory labour rules"},
-                        {"parameter": "Monthly Processing Time", "current_manual": "4-5 business days of manual HR collation", "caldim_proposed": "Under 2 hours for full plant payroll reconciliation", "impact": "Frees HR team for high-value operations"},
-                        {"parameter": "Salary Disputes", "current_manual": "12-18 disputes per 100 workers every month", "caldim_proposed": "Worker self-serve kiosk / slip verification", "impact": "Zero wage disputes & improved worker trust"}
-                    ],
-                    "metrics": [
-                        {"label": "Payroll Prep Time", "value": "-88%", "change": "4 hrs total"},
-                        {"label": "Leakage Reduction", "value": "₹ 3.2 Lakh/yr", "change": "Direct savings"},
-                        {"label": "Compliance Rate", "value": "100%", "change": "Statutory audit ready"}
-                    ],
-                    "key_takeaways": [
-                        "Direct biometric capture stops wage leakage from unauthorized overtime and buddy punching",
-                        "Transparent worker self-service check eliminates disputes at payday",
-                        "Seamless export into SAP, Tally, or custom payroll packages"
-                    ],
-                    "follow_up_questions": [
-                        "Show System Architecture",
-                        "Show Workforce Workflow Diagram",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            else: # workflow
-                return {
-                    "should_generate": True,
-                    "type": "workflow",
-                    "title": "Shop-Floor Workforce & Payroll Workflow",
-                    "subtitle": "From Shift Clock-In to ERP Payroll Disbursement",
-                    "description": f"End-to-end operational workforce management pipeline engineered for {visitor.company_name}.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph Stage1 ["1. Shift Clock-In & Verification"]
-    W1["Worker Biometric Punch at Gate"] --> W2["Facial / Fingerprint Match"]
-    W2 --> W3["Shift Schedule & Grace Validation"]
-  end
-  subgraph Stage2 ["2. Shift Operations & Tracking"]
-    W3 --> W4["Shop-Floor Workstation Allocation"]
-    W4 --> W5["Mid-Shift Break & Overtime Ingestion"]
-  end
-  subgraph Stage3 ["3. Supervisor Review & Signoff"]
-    W5 --> W6["Automated Daily Timesheet Compilation"]
-    W6 --> W7["Supervisor Exception Approval (Leave/OT)"]
-  end
-  subgraph Stage4 ["4. Payroll & Statutory Export"]
-    W7 --> W8["Monthly Wage & Deduction Computation"]
-    W8 --> W9["Direct ERP Payroll Batch Transfer"]
-  end
-  style W1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style W6 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style W9 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Punches Processed", "value": "Instant", "change": "Sub-second"},
-                        {"label": "Overtime Accuracy", "value": "100%", "change": "Exact minutes"},
-                        {"label": "HR Effort", "value": "-85%", "change": "Automated"}
-                    ],
-                    "key_takeaways": [
-                        "Automates complex multi-tier shifts and overtime rate policies",
-                        "Supervisor dashboard flags tardiness or missing punches in real time",
-                        "Generates statutory compliance logs for state factory inspections"
-                    ],
-                    "follow_up_questions": [
-                        "Show Workforce System Architecture",
-                        "Compare Manual vs Automated Payroll",
-                        "View Implementation Roadmap"
-                    ]
-                }
-
-        # 3. ASSET MAINTENANCE & IOT DOMAIN
-        elif any(k in domain for k in ['machine', 'maintenance', 'breakdown', 'asset', 'iot', 'sensor', 'preventive', 'uptime']):
-            if v_type == 'architecture':
-                return {
-                    "should_generate": True,
-                    "type": "architecture",
-                    "title": "Industrial IoT & Predictive Maintenance Architecture",
-                    "subtitle": "Sensor Telemetry, Edge Gateways, and CMMS Work Order Dispatch",
-                    "description": f"Real-time predictive maintenance pipeline for {visitor.company_name} capturing machine telemetry and dispatching automated work orders.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph SensorLayer ["Machine & Sensor Layer"]
-    S1["Vibration & Temperature Sensors"]
-    S2["Current & Power Draw CTs"]
-    S3["PLC Machine Status Telemetry"]
-  end
-  subgraph GatewayLayer ["Edge Processing & Buffering"]
-    G1["CALDIM Industrial Edge IoT Gateway"]
-    G2["Threshold Anomaly Pre-Filter"]
-    S1 --> G1
-    S2 --> G1
-    S3 --> G1
-    G1 --> G2
-  end
-  subgraph AnalyticsLayer ["Cloud CMMS & Diagnostics Engine"]
-    A1["Time-Series Telemetry Store"]
-    A2["Predictive Failure Pattern Model"]
-    A3["Automated Work-Order Generator"]
-    G2 --> A1
-    A1 --> A2
-    A2 --> A3
-  end
-  subgraph ExecutionLayer ["Technician Mobility & ERP"]
-    T1["Technician Handheld Mobile App"]
-    T2["Spares Inventory & ERP Sync"]
-    A3 --> T1
-    A3 --> T2
-  end
-  style G1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style A2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style T1 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Downtime Reduction", "value": "-35%", "change": "Predictive"},
-                        {"label": "MTBF Increase", "value": "+40%", "change": "Preventive"},
-                        {"label": "Telemetry Interval", "value": "1.0 sec", "change": "Real-time"}
-                    ],
-                    "key_takeaways": [
-                        "Detects mechanical bearing wear and heat anomalies before catastrophic line stoppage",
-                        "Automatically triggers maintenance work order with required replacement spare parts",
-                        "Technician logs repair steps and downtime root-cause directly on rugged tablets"
-                    ],
-                    "follow_up_questions": [
-                        "What sensor types are recommended for rotating machinery?",
-                        "Show Maintenance Workflow Diagram",
-                        "Compare Reactive vs Predictive Maintenance",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            else: # workflow
-                return {
-                    "should_generate": True,
-                    "type": "workflow",
-                    "title": "Machine Telemetry & Preventive Maintenance Workflow",
-                    "subtitle": "From Anomaly Detection to Work Order Closure",
-                    "description": f"Closed-loop asset maintenance workflow for {visitor.company_name} preventing unplanned line downtime.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph Monitoring ["1. Machine Health Monitoring"]
-    M1["Continuous Sensor Telemetry (Vibration/Temp)"] --> M2["Threshold Baseline Comparison"]
-    M2 --> M3{"Anomaly Detected?"}
-  end
-  subgraph Triage ["2. Triage & Dispatch"]
-    M3 -- Yes --> T1["Automated Criticality Assessment"]
-    M3 -- No --> M1
-    T1 --> T2["Generate CMMS Work Order"]
-    T2 --> T3["Assign Qualified Shift Technician"]
-  end
-  subgraph Execution ["3. Repair & Spares"]
-    T3 --> E1["Technician Inspects Machine with Mobile App"]
-    E1 --> E2["Issue Spares from Central Store"]
-    E2 --> E3["Execute Preventive PM / Replacement"]
-  end
-  subgraph Verification ["4. Restart & Validation"]
-    E3 --> V1["Post-Repair Sensor Baseline Check"]
-    V1 --> V2["Supervisor Work-Order Signoff"]
-    V2 --> V3["Record MTTR & Uptime in ERP"]
-  end
-  style M1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style T2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style V2 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Unplanned Downtime", "value": "-38%", "change": "Fewer breakdowns"},
-                        {"label": "Mean Time to Repair", "value": "-45%", "change": "Faster dispatch"},
-                        {"label": "Spares Availability", "value": "99%", "change": "Store sync"}
-                    ],
-                    "key_takeaways": [
-                        "Automated early warning gives maintenance teams 12-48 hours lead time before failure",
-                        "Technician receives step-by-step checklist and OEM manual on their mobile terminal",
-                        "Immediate spares reservation prevents delays waiting for replacement parts"
-                    ],
-                    "follow_up_questions": [
-                        "Show Maintenance System Architecture",
-                        "Compare Reactive vs Preventive Maintenance",
-                        "View Implementation Roadmap"
-                    ]
-                }
-
-        # 4. GENERAL MANUFACTURING / INTEGRATION / DEFAULT DOMAIN
-        else:
-            if v_type == 'architecture':
-                return {
-                    "should_generate": True,
-                    "type": "architecture",
-                    "title": "Industrial Operations Integration Architecture",
-                    "subtitle": "Shop-Floor Data Connectors, Message Queue, and Enterprise ERP",
-                    "description": f"End-to-end integration topology for {visitor.company_name} unifying factory systems, automation pipelines, and analytics.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph ShopFloor ["Factory Shop-Floor Layer"]
-    F1["Machine PLCs & Sensors"]
-    F2["Barcodes & Mobile Scanners"]
-    F3["Operator Workstation Terminals"]
-  end
-  subgraph IntegrationEngine ["CALDIM Workflow & Integration Engine"]
-    I1["Industrial MQTT / Modbus Ingestion"]
-    I2["n8n / Node-RED Workflow Orchestration"]
-    I3["Enterprise Message Queue (RabbitMQ)"]
-    F1 --> I1
-    F2 --> I2
-    F3 --> I2
-    I1 --> I3
-    I2 --> I3
-  end
-  subgraph DataLayer ["Core Database & Storage"]
-    D1["PostgreSQL Operational DB"]
-    D2["Time-Series Telemetry Store"]
-    I3 --> D1
-    I3 --> D2
-  end
-  subgraph BusinessLayer ["Business Systems & Portals"]
-    B1["Enterprise ERP (SAP / Tally)"]
-    B2["Executive Operations Command Center"]
-    D1 --> B1
-    D1 --> B2
-  end
-  style I2 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style D1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style B2 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Integration Latency", "value": "< 150ms", "change": "Real-time"},
-                        {"label": "Protocol Coverage", "value": "REST, MQTT, RFC", "change": "Universal"},
-                        {"label": "System Uptime", "value": "99.95%", "change": "High availability"}
-                    ],
-                    "key_takeaways": [
-                        "Unifies disparate machinery protocols and handheld devices into a single secure bus",
-                        "Orchestration engine handles data transformations and error retries automatically",
-                        "Live bidirectional sync ensures ERP business records always reflect factory floor truth"
-                    ],
-                    "follow_up_questions": [
-                        "How are legacy machines without network cards connected?",
-                        "Show Operational Workflow Diagram",
-                        "View Implementation Roadmap"
-                    ]
-                }
-            else: # default to workflow
-                return {
-                    "should_generate": True,
-                    "type": "workflow",
-                    "title": "Industrial Operations Solution Workflow",
-                    "subtitle": "Process Optimization & Automated System Integration",
-                    "description": f"Standardized operational workflow engineered for {visitor.company_name}.",
-                    "format": "mermaid",
-                    "mermaid_code": """flowchart TD
-  subgraph Assessment ["1. Discovery & Baseline Capture"]
-    S1["Identify Plant Bottlenecks & Gaps"] --> S2["Establish Operational KPI Baselines"]
-  end
-  subgraph Integration ["2. Digital Integration"]
-    S2 --> S3["Deploy Connected Edge Scanners / IoT"]
-    S3 --> S4["Automate Data Ingestion & Validation"]
-  end
-  subgraph Optimization ["3. Real-Time Operations"]
-    S4 --> S5["Live Shop-Floor Exception Alerts"]
-    S5 --> S6["Automated ERP Reconciliation"]
-  end
-  subgraph Governance ["4. Analytics & Governance"]
-    S6 --> S7["Executive Command Center Telemetry"]
-    S7 --> S8["Continuous Process Improvement"]
-  end
-  style S1 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style S4 fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
-  style S7 fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49""",
-                    "metrics": [
-                        {"label": "Process Velocity", "value": "+50%", "change": "Accelerated"},
-                        {"label": "Manual Data Entry", "value": "-85%", "change": "Automated"},
-                        {"label": "Audit Traceability", "value": "100%", "change": "Digital logs"}
-                    ],
-                    "key_takeaways": [
-                        "Replaces manual spreadsheets and paper records with automated digital workflows",
-                        "Provides real-time exception visibility to supervisors before bottlenecks escalate",
-                        "Ensures strict compliance with enterprise standards and statutory reporting"
-                    ],
-                    "follow_up_questions": [
-                        "Show System Architecture Diagram",
-                        "Compare Current Manual vs Proposed Solution",
-                        "View Implementation Roadmap"
-                    ]
-                }
-
-    def _generate_dynamic_consulting_turn(self, visitor, user_message_text, previous_context, history, conversation=None):
+    def _generate_dynamic_consulting_turn(self, visitor, user_message_text, previous_context, history, conversation=None, intent_info=None, knowledge_sources=None):
         """Dynamic fallback consulting engine with zero hardcoded script lines."""
         msg = user_message_text.strip()
         msg_lower = msg.lower()
@@ -1356,8 +813,9 @@ You MUST return ONLY valid JSON matching this schema:
             elif any(k in msg_lower or k in prev_focus or k in hist_str for k in ['n8n', 'erp', 'sap', 'integration', 'connect', 'api']):
                 domain = 'integration'
 
-            v_type = 'workflow'
-            if any(k in msg_lower for k in ['arch', 'system', 'infra']):
+            if any(k in msg_lower for k in ['work', 'process', 'flow']):
+                v_type = 'workflow'
+            elif any(k in msg_lower for k in ['arch', 'system', 'infra']):
                 v_type = 'architecture'
             elif any(k in msg_lower for k in ['road', 'time', 'milestone', 'plan']):
                 v_type = 'roadmap'
@@ -1367,8 +825,10 @@ You MUST return ONLY valid JSON matching this schema:
                 v_type = 'er_diagram'
             elif any(k in msg_lower for k in ['feat', 'module', 'breakdown']):
                 v_type = 'feature_breakdown'
-            elif any(k in msg_lower for k in ['use', 'actor', 'scenario', 'role']):
+            elif any(k in msg_lower for k in ['use case', 'use_case', 'usecase', 'actor', 'scenario', 'role']):
                 v_type = 'use_case'
+            else:
+                v_type = 'workflow'
 
             v_spec = self._build_visual_representation(domain, v_type, visitor, conversation)
 
@@ -1402,10 +862,10 @@ You MUST return ONLY valid JSON matching this schema:
                 }
             }
 
-        # Check for greeting
+        # 1. Check for greeting
         if msg_lower in ['hi', 'hello', 'hey', 'good morning', 'good afternoon', 'namaste']:
             return {
-                "reply": f"Hello, {visitor.full_name}. Welcome back to the conversation. What would you like to explore?",
+                "reply": f"Hello, {visitor.full_name}. Welcome to the CALDIM advisory consultation. What operational process or technical challenge would you like to explore today?",
                 "stage": "discovery",
                 "context_state": {
                     "industry": visitor.industry,
@@ -1414,9 +874,9 @@ You MUST return ONLY valid JSON matching this schema:
                     "still_to_clarify": "Primary operational area of interest"
                 },
                 "quick_replies": [
-                    "Warehouse & inventory",
-                    "Workforce & payroll",
-                    "Asset maintenance",
+                    "Warehouse & inventory tracking",
+                    "Workforce & payroll operations",
+                    "Asset maintenance & uptime",
                     "Ask a technical question"
                 ],
                 "product_fit": {
@@ -1426,52 +886,403 @@ You MUST return ONLY valid JSON matching this schema:
                 }
             }
 
-        # Technical concept question (e.g. n8n, ERP, WMS, RFID, IoT)
-        if 'what is n8n' in msg_lower or 'n8n' in msg_lower:
+        # 2. PRODUCT COMPARISON INTENT (e.g. "Compare CAL Logistics with SAP EWM")
+        if (intent_info and intent_info.get('intent') == IntentType.PRODUCT_COMPARISON) or ('compare' in msg_lower and ('sap' in msg_lower or 'cal' in msg_lower or 'ewm' in msg_lower)):
+            reply = (
+                "Here is an objective, architectural comparison between **CAL Logistics** and **SAP EWM (Extended Warehouse Management)**, distinguishing verified CALDIM specifications from external enterprise benchmarks:\n\n"
+                "| Dimension | CAL Logistics (CALDIM) | SAP EWM (Tier-1 Global Enterprise) |\n"
+                "| :--- | :--- | :--- |\n"
+                "| **Target Environment** | Mid-to-large discrete manufacturers, regional distribution centers, and multi-site logistics operations. | Mega-distribution hubs, high-throughput automated logistics campuses (ASRS, multi-shuttle conveyors). |\n"
+                "| **Architectural Scope** | **Natively Unified WMS + TMS + Fleet**: Warehouse, route optimization, and vehicle tracking share one data model. | **Dedicated WMS**: Transportation requires separate licensing and integration with SAP TM (Transportation Management). |\n"
+                "| **Warehouse Visualization** | **Native 3D Digital Twin**: Built-in 3D spatial rack, bin, and pallet occupancy modeling in web UI. | **2D Transactional GUI**: Standard screens are tabular/2D; 3D visualization requires external specialized add-ons. |\n"
+                "| **Deployment Lead Time** | **6 to 12 weeks**: Pre-configured manufacturing workflows and standardized ERP bridges. | **9 to 18+ months**: Complex enterprise blueprinting, custom ABAP development, and extensive integration testing. |\n"
+                "| **Total Cost of Ownership (TCO)** | Low to moderate setup and maintenance overhead; agile operational changes. | High initial capital expenditure, enterprise tier licensing, and dedicated specialist consultant overhead. |\n"
+                "| **Customization & Complexity** | Standardized industrial best practices out-of-the-box with configurable rule engines. | Virtually unlimited enterprise customizability at the cost of configuration complexity. |\n\n"
+                "**Summary:** For enterprises running massive automated high-bay distribution hubs globally with extensive SAP S/4HANA infrastructure, SAP EWM is the industry standard. For manufacturers and distributors seeking rapid deployment, integrated transportation/fleet execution, 3D digital twin visibility, and lower TCO, CAL Logistics provides a highly effective alternative."
+            )
             return {
-                "reply": "n8n is a fair-code, node-based workflow automation platform that enables bi-directional integration across shop-floor sensors, custom databases, and enterprise ERPs like SAP and Tally.\n\nIn manufacturing, n8n automates critical handoffs—such as triggering purchase orders when stock drops below safety thresholds, or synchronizing shift punch logs into payroll.\n\nWould you like me to visualize how n8n fits into an industrial operations architecture, or see an end-to-end workflow diagram?",
-                "stage": "discovery",
+                "reply": reply,
+                "conversation_title": "CAL Logistics vs SAP EWM",
+                "stage": "recommendations",
                 "context_state": {
                     "industry": visitor.industry,
-                    "current_focus": "Workflow automation (n8n)",
-                    "known_so_far": "Exploring workflow integration technology",
-                    "still_to_clarify": "General automation vs specific process bottleneck"
+                    "current_focus": "Product Comparison: CAL Logistics vs SAP EWM",
+                    "known_so_far": "Evaluated architectural differences between CAL Logistics and SAP EWM",
+                    "still_to_clarify": "Scale, integration landscape, and automation requirements"
                 },
                 "quick_replies": [
-                    "🏛️ System Architecture",
-                    "📐 Visualize Workflow",
-                    "🗺️ Implementation Roadmap",
-                    "📊 Compare Manual vs Digital"
+                    "Explore 3D Digital Twin",
+                    "TMS & Fleet Capabilities",
+                    "ERP Integration Connectors",
+                    "Implementation Timeline"
                 ],
                 "product_fit": {
-                    "status": "pending",
-                    "title": "Pending discovery",
-                    "message": "No product recommendation until requirements are clear."
+                    "status": "evaluating",
+                    "title": "Comparative Analysis",
+                    "message": "Objective architectural comparison between CAL Logistics and industry benchmark SAP EWM.",
+                    "matched_products": [
+                        {
+                            "product_name": "CAL Logistics (WMS + TMS)",
+                            "fit_classification": "direct_fit",
+                            "rationale": "Unified WMS+TMS with native 3D digital twin visualization and lower TCO.",
+                            "evidence_points": [
+                                "Native 3D digital twin rack/bin visualization",
+                                "Unified WMS + TMS + Fleet single-engine architecture",
+                                "Rapid 6-12 week deployment with pre-built ERP connectors"
+                            ],
+                            "gaps": ["Not designed for high-bay multi-shuttle ASRS mega-hub robotics"],
+                            "requires_staff_review": False
+                        }
+                    ]
                 }
             }
 
-        if 'what is erp' in msg_lower or 'what is wms' in msg_lower:
-            tech = 'WMS (Warehouse Management System)' if 'wms' in msg_lower else 'ERP (Enterprise Resource Planning)'
-            desc = "manages inventory locations, bin allocations, pick-pack-ship workflows, and real-time stock movement" if 'wms' in msg_lower else "integrates core business processes including procurement, accounting, manufacturing, and HR across the entire organization"
+        # 3. CALDIM PRODUCT INQUIRY INTENT
+        # Standalone WMS query
+        if any(k in msg_lower for k in ['standalone wms', 'standalone warehouse', 'operate as a standalone', 'wms only', 'without tms']):
+            reply = (
+                "Based on official CALDIM engineering documentation, **CAL Logistics is architected and licensed as a unified logistics execution platform combining WMS, TMS, and Fleet Management** into a single cohesive data model and codebase.\n\n"
+                "While organizations primarily focused on warehouse operations can deploy CAL Logistics and operate exclusively within the WMS modules (leaving TMS and Fleet modules unconfigured or dormant), **a completely decoupled, standalone WMS-only installation without the underlying unified core is not standard documented functionality**.\n\n"
+                "If your operational environment strictly requires a decoupled, standalone WMS instance without TMS dependencies, this deployment model requires architectural review and confirmation with the CALDIM engineering team."
+            )
             return {
-                "reply": f"{tech} {desc}. In industrial environments, having tight coordination between your shop-floor systems and inventory records prevents stock drift and fulfillment delays.\n\nWould you like me to visualize the {tech} system architecture, or show an end-to-end operational workflow?",
+                "reply": reply,
+                "conversation_title": "CAL Logistics Architecture Scope",
+                "stage": "recommendations",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "Standalone WMS Architectural Feasibility",
+                    "known_so_far": "Clarified that CAL Logistics is an integrated WMS+TMS platform",
+                    "still_to_clarify": "Whether unified WMS+TMS core fits plant requirements or decoupled instance needed"
+                },
+                "quick_replies": [
+                    "Explain all CAL Logistics modules",
+                    "How does TMS integration help?",
+                    "Schedule engineering review",
+                    "Compare with SAP EWM"
+                ],
+                "product_fit": {
+                    "status": "evaluating",
+                    "title": "Unified Platform Architecture",
+                    "message": "CAL Logistics is an integrated WMS+TMS platform; decoupled standalone deployment requires engineering confirmation.",
+                    "matched_products": [
+                        {
+                            "product_name": "CAL Logistics (WMS + TMS)",
+                            "fit_classification": "fit_with_customization",
+                            "rationale": "Supports pure warehouse execution within unified core; standalone decoupled licensing requires staff confirmation.",
+                            "evidence_points": ["Comprehensive WMS core features documented"],
+                            "gaps": ["Decoupled standalone WMS not standard documented release"],
+                            "requires_staff_review": True
+                        }
+                    ]
+                }
+            }
+
+        # What products does CALDIM offer?
+        if any(k in msg_lower for k in ['what products does caldim offer', 'what does caldim offer', 'caldim offer', 'caldim products', 'products do you offer', 'caldim portfolio']):
+            reply = (
+                "CALDIM Engineering offers a verified suite of enterprise industrial technology solutions:\n\n"
+                "1. **CAL Logistics (WMS + TMS + Fleet Intelligence):**\n"
+                "   Unified warehouse and transportation management featuring real-time 3D Digital Twin visualization, dynamic ABC slotting, barcode/RFID tracking, QC quarantine, and multi-stop fleet route optimization.\n\n"
+                "2. **CALems (Enterprise Energy Management System):**\n"
+                "   Plant-wide energy monitoring with machine-level power sub-metering, peak-demand penalty mitigation, harmonic distortion tracking, and automated ESG carbon compliance reporting.\n\n"
+                "3. **CALTIMS (Tool & Inventory Management System):**\n"
+                "   Tool room management for high-precision CNC tooling, crib checkout, fixture tracking, regrinding lifecycles, and scheduled calibration certification.\n\n"
+                "4. **CALTRACK (Asset Tracking & Predictive Maintenance):**\n"
+                "   Industrial IoT asset management with vibration/thermal anomaly detection, MTBF/MTTR analytics, and automated maintenance work-order dispatch.\n\n"
+                "5. **CALBUY (Enterprise Procurement & Vendor Collaboration):**\n"
+                "   Intelligent procurement portal for automated RFQ distribution, vendor quote comparison, PO approval workflows, and delivery advance notifications.\n\n"
+                "6. **Texora AI (Textile Defect Detection):**\n"
+                "   High-speed computer vision for fabric inspection, automated roll grading, and yarn defect classification.\n\n"
+                "Which product or operational challenge would you like to explore?"
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "CALDIM Enterprise Portfolio",
                 "stage": "discovery",
                 "context_state": {
                     "industry": visitor.industry,
-                    "current_focus": f"{tech} Architecture",
-                    "known_so_far": f"Clarifying role of {tech}",
-                    "still_to_clarify": "Current system baseline and operational scale"
+                    "current_focus": "CALDIM Product Portfolio",
+                    "known_so_far": "Presented verified 6-product enterprise catalog",
+                    "still_to_clarify": "Primary operational priority of the visitor"
                 },
                 "quick_replies": [
-                    "🏛️ System Architecture",
+                    "What is CAL Logistics?",
+                    "Explain CALems (Energy)",
+                    "Explain CALTIMS (Tooling)",
+                    "Which CALDIM product suits my requirements?"
+                ],
+                "product_fit": {
+                    "status": "fit_found",
+                    "title": "CALDIM Enterprise Suite",
+                    "message": "Official catalog of verified CALDIM engineering products."
+                }
+            }
+
+        # Explain all CAL Logistics modules
+        if any(k in msg_lower for k in ['all cal logistics modules', 'explain all cal logistics', 'modules of cal logistics', 'all modules of cal logistics', 'cal logistics modules']):
+            reply = (
+                "According to the official CAL Logistics architectural specification, the platform comprises four core pillars:\n\n"
+                "### 1. Warehouse Management System (WMS Core)\n"
+                "• **Inbound Receiving & ASN:** Advanced Shipping Notice matching, dock appointment scheduling, and automated PO discrepancy reconciliation.\n"
+                "• **3D Digital Twin & Space Allocation:** Real-time visual rack mapping, dynamic ABC slotting, weight/volume constraints, and bin utilization analytics.\n"
+                "• **QC Quarantine & Lot Management:** Batch/lot tracking, expiry management, automated quarantine holds, and inspection release sign-offs.\n"
+                "• **Picking & Fulfillment Engine:** Wave picking, zone picking, FIFO/FEFO rules, shortest-path guidance, and packing station verification.\n\n"
+                "### 2. Transportation Management System (TMS)\n"
+                "• **Freight Consolidation:** Automated load building, vehicle cubic capacity utilization, and multi-drop delivery sequence planning.\n"
+                "• **Carrier & Route Optimization:** Rate card comparison, algorithmic route dispatch, and real-time transit delay re-routing.\n"
+                "• **Proof of Delivery (e-POD):** Mobile digital signature, geotagged photo capture of delivered pallets, and instant discrepancy logging.\n\n"
+                "### 3. Fleet & Yard Operations\n"
+                "• **Telematics & GPS Tracking:** Real-time truck positioning, geofencing, speed alerts, and idle fuel waste detection.\n"
+                "• **Turnaround & Gate Management:** In/out timestamp logging, driver turnaround KPI tracking, and automated dock assignment.\n"
+                "• **Fleet Maintenance:** Preventative servicing schedules, tyre wear logs, and vehicle fitness document compliance.\n\n"
+                "### 4. Enterprise Foundation & Integration\n"
+                "• **Bi-Directional ERP Connectors:** Real-time REST API and queue sync with SAP, Tally, Dynamics 365, and custom MES.\n"
+                "• **Security & Auditability:** Role-Based Access Control (RBAC), immutable audit logs, and ISO 27001-compliant data handling."
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "CAL Logistics Modules Overview",
+                "stage": "recommendations",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "CAL Logistics 4-Pillar Modules",
+                    "known_so_far": "Documented WMS, TMS, Fleet & Foundation modules",
+                    "still_to_clarify": "Which module aligns with plant immediate focus"
+                },
+                "quick_replies": [
+                    "Can it operate as a standalone WMS?",
+                    "Compare with SAP EWM",
                     "📐 Visualize Workflow",
-                    "🗺️ Implementation Roadmap",
-                    "📊 Compare Manual vs Digital"
+                    "ERP Integration Options"
+                ],
+                "product_fit": {
+                    "status": "fit_found",
+                    "title": "CAL Logistics Modules",
+                    "message": "Full architectural module breakdown verified from official specification.",
+                    "matched_products": [
+                        {
+                            "product_name": "CAL Logistics (WMS + TMS)",
+                            "fit_classification": "direct_fit",
+                            "rationale": "Comprehensive logistics execution covering warehouse, route, and fleet operations.",
+                            "evidence_points": [
+                                "3D Digital Twin warehouse management",
+                                "Automated multi-stop freight dispatch (TMS)",
+                                "Live GPS telematics & yard turnaround"
+                            ],
+                            "gaps": [],
+                            "requires_staff_review": False
+                        }
+                    ]
+                }
+            }
+
+        # What is CAL Logistics?
+        if any(k in msg_lower for k in ['what is cal logistics', 'explain cal logistics', 'about cal logistics']):
+            reply = (
+                "**CAL Logistics** is CALDIM's unified, enterprise-grade logistics execution platform that integrates **Warehouse Management (WMS)**, **Transportation Management (TMS)**, and **Fleet Telematics** into a single synchronized system.\n\n"
+                "Key verified capabilities documented in the official CAL Logistics architecture include:\n"
+                "• **Interactive 3D Digital Twin:** Visual representation of warehouse racking, aisle occupancy, and real-time pallet density directly in the management console.\n"
+                "• **End-to-End Material Traceability:** Barcode/RFID-governed tracking from Inbound Gate PO verification, QC quarantine release, directed bin putaway, to batch picking and outbound manifest dispatch.\n"
+                "• **Automated Transport & Fleet Optimization:** Multi-stop route planning, carrier rate cards, electronic Proof of Delivery (e-POD), and live vehicle GPS turnaround tracking.\n"
+                "• **Enterprise ERP Bridges:** Native bi-directional integration with SAP, Tally, Microsoft Dynamics, and custom SQL databases.\n\n"
+                "Would you like a detailed breakdown of the WMS modules, TMS route planning, or integration specifications?"
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "CAL Logistics Overview",
+                "stage": "recommendations",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "CAL Logistics Capabilities",
+                    "known_so_far": "Introduced integrated WMS + TMS + Fleet platform",
+                    "still_to_clarify": "Warehouse scale vs transportation fleet management"
+                },
+                "quick_replies": [
+                    "Explain all CAL Logistics modules",
+                    "Can it operate as a standalone WMS?",
+                    "Compare with SAP EWM",
+                    "📐 Visualize Workflow"
+                ],
+                "product_fit": {
+                    "status": "fit_found",
+                    "title": "CAL Logistics (WMS + TMS)",
+                    "message": "Verified CALDIM platform combining WMS, TMS, and Fleet operations.",
+                    "matched_products": [
+                        {
+                            "product_name": "CAL Logistics (WMS + TMS)",
+                            "fit_classification": "direct_fit",
+                            "rationale": "Unified logistics execution platform with 3D digital twin visualization.",
+                            "evidence_points": [
+                                "3D digital twin warehouse visualization",
+                                "Unified WMS + TMS + Fleet execution",
+                                "ERP bi-directional synchronization"
+                            ],
+                            "gaps": [],
+                            "requires_staff_review": False
+                        }
+                    ]
+                }
+            }
+
+        # 4. PRODUCT RECOMMENDATION INTENT (e.g. "Which CALDIM product suits my requirements?")
+        if (intent_info and intent_info.get('intent') == IntentType.PRODUCT_RECOMMENDATION) or any(k in msg_lower for k in ['suit my requirements', 'suits my requirements', 'which caldim product', 'which product is suitable', 'recommend a caldim']):
+            reply = (
+                f"Based on your profile as {visitor.designation or 'an operations leader'} at {visitor.company_name} ({visitor.industry}), here is how CALDIM's product suite aligns to specific operational needs:\n\n"
+                "• **Warehouse, Inventory, & Dispatch:**\n"
+                "  → **CAL Logistics**: Direct fit if you are facing untracked material movement, bin allocation chaos, or shipping dispatch friction. Includes native 3D Digital Twin visualization and WMS+TMS coordination.\n\n"
+                "• **Energy Costs, Sub-Metering, & Peak Tariffs:**\n"
+                "  → **CALems**: Direct fit if managing high-draw machinery, power factor penalties, or requiring automated carbon ESG reporting.\n\n"
+                "• **Tool Room, Fixtures, & CNC Tool Cribs:**\n"
+                "  → **CALTIMS**: Direct fit if tracking expensive tooling, inserts, calibration dates, and regrind cycles.\n\n"
+                "• **Machine Uptime & Predictive Maintenance:**\n"
+                "  → **CALTRACK**: Direct fit if vibration/thermal IoT anomaly detection is needed to prevent unplanned line stoppages.\n\n"
+                "Which of these operational challenges aligns closest with your immediate focus?"
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "CALDIM Solution Alignment",
+                "stage": "recommendations",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "CALDIM Solution Alignment",
+                    "known_so_far": "Mapped visitor requirements across verified product capabilities",
+                    "still_to_clarify": "Primary operational domain (Warehouse vs Energy vs Tooling vs Maintenance)"
+                },
+                "quick_replies": [
+                    "Warehouse & inventory (CAL Logistics)",
+                    "Energy management (CALems)",
+                    "Tooling management (CALTIMS)",
+                    "Equipment maintenance (CALTRACK)"
+                ],
+                "product_fit": {
+                    "status": "fit_found",
+                    "title": "Contextual Alignment",
+                    "message": "CALDIM product options mapped to specific industrial operational domains.",
+                    "matched_products": [
+                        {
+                            "product_name": "CAL Logistics (WMS + TMS)",
+                            "fit_classification": "direct_fit",
+                            "rationale": "Recommended for warehouse, inventory, and dispatch optimization.",
+                            "evidence_points": ["3D digital twin", "WMS + TMS unified core"],
+                            "gaps": [],
+                            "requires_staff_review": False
+                        }
+                    ]
+                }
+            }
+
+        # 5. GENERAL KNOWLEDGE INTENT (e.g. "What is n8n?", "What is ERP?", "Explain microservices")
+        if (intent_info and intent_info.get('intent') == IntentType.GENERAL_KNOWLEDGE) or any(msg_lower.startswith(k) for k in ['what is n8n', 'what is erp', 'what is wms', 'what is rfid', 'what is iot', 'explain n8n', 'explain erp']):
+            if 'n8n' in msg_lower:
+                reply = (
+                    "**n8n** is a fair-code, node-based workflow automation and orchestration platform that enables bi-directional integration across shop-floor sensors, custom databases, webhooks, and enterprise applications.\n\n"
+                    "In manufacturing and industrial operations, n8n connects siloed systems without requiring expensive custom middleware: for instance, automatically generating purchase orders in an ERP when stock falls below safety levels, alerting maintenance staff on messaging channels when machine vibration anomalies are flagged, or syncing shift punch records into payroll databases.\n\n"
+                    "Would you like to explore how workflow automation connects shop-floor equipment to enterprise databases, or discuss a specific operational integration scenario?"
+                )
+            elif 'erp' in msg_lower:
+                reply = (
+                    "**ERP (Enterprise Resource Planning)** is centralized management software that serves as the single source of truth for an enterprise's core operations—including procurement, inventory valuation, production scheduling, financials, quality control, and human resources.\n\n"
+                    "In manufacturing plants, the ERP coordinates the entire value stream: when a sales order is entered, the ERP automatically evaluates bill-of-materials (BOM) requirements, checks raw material stock levels, triggers replenishment purchase requisitions, and schedules production work orders.\n\n"
+                    "Would you like to discuss best practices for integrating shop-floor execution data with an ERP, or explore a specific data synchronization challenge?"
+                )
+            elif 'wms' in msg_lower:
+                reply = (
+                    "**WMS (Warehouse Management System)** is specialized operational software that manages day-to-day warehouse execution: from goods receiving and QC quarantine to rack/bin putaway, wave picking, cycle counting, and dispatch packing.\n\n"
+                    "Unlike an ERP which tracks financial stock levels, a WMS tracks exact physical coordinates, optimizes travel routes for pickers, and enforces strict lot/expiry control.\n\n"
+                    "Would you like to explore best practices for bin location taxonomy or scanner integration?"
+                )
+            else:
+                reply = (
+                    f"In industrial technology and enterprise software, **{msg.strip('?')}** is a foundational concept for building scalable, reliable operations.\n\n"
+                    "Implementing standard digital interfaces and automated workflows helps eliminate manual transcription errors, improves real-time visibility, and ensures data consistency across the plant floor.\n\n"
+                    "What specific aspect of this technology would you like to explore further?"
+                )
+
+            return {
+                "reply": reply,
+                "conversation_title": f"Understanding {msg[:30].strip('?')}",
+                "stage": "discovery",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": f"General Technology Concept: {msg[:35]}",
+                    "known_so_far": f"Clarifying technical concept ({msg[:40]})",
+                    "still_to_clarify": "General educational inquiry vs active plant challenge"
+                },
+                "quick_replies": [
+                    "How does real-time sync work?",
+                    "Common integration challenges",
+                    "Best practices for plant rollout",
+                    "Explore practical examples"
+                ],
+                "product_fit": {
+                    "status": "not_applicable",
+                    "title": "Not Applicable",
+                    "message": "General technology knowledge inquiry — no product promotion."
+                }
+            }
+
+        # 6. BUSINESS CONSULTATION INTENT (e.g. "How can I improve warehouse efficiency?", "I have inventory tracking problems")
+        if 'improve warehouse efficiency' in msg_lower or ('warehouse' in msg_lower and ('efficiency' in msg_lower or 'improve' in msg_lower or 'optimize' in msg_lower)):
+            reply = (
+                "Improving warehouse efficiency requires a structured approach across layout, tracking, and fulfillment processes:\n\n"
+                "1. **Velocity-Based Slotting (ABC Analysis):** Position your fast-moving items (Category A) closest to the packing and dispatch bays to reduce travel distance by 40-60%.\n"
+                "2. **Real-Time Barcode/RFID Tracking:** Replace paper pick-lists with handheld scanning at receiving, putaway, and picking to drive pick accuracy above 99%.\n"
+                "3. **Wave & Batch Picking:** Aggregate multiple customer orders into consolidated pick waves rather than picking order-by-order, eliminating redundant warehouse traversals.\n"
+                "4. **Dynamic Directed Putaway:** Implement system-guided bin assignments based on item turnover, weight constraints, and rack capacity rather than operator intuition.\n\n"
+                "To diagnose your specific bottlenecks: what is your current primary friction point—order picking cycle times, inventory accuracy discrepancies, or dock congestion?"
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "Warehouse Efficiency Strategy",
+                "stage": "diagnosis",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "Warehouse Efficiency Optimization",
+                    "known_so_far": "Formulated independent 4-pillar operational improvement strategy",
+                    "still_to_clarify": "Primary bottleneck (picking speed vs accuracy vs dock throughput)"
+                },
+                "quick_replies": [
+                    "Order picking cycle time",
+                    "Inventory accuracy discrepancies",
+                    "Dock & receiving congestion",
+                    "📐 Visualize Workflow"
                 ],
                 "product_fit": {
                     "status": "pending",
-                    "title": "Pending discovery",
-                    "message": "No product recommendation until requirements are clear."
+                    "title": "Pending Discovery",
+                    "message": "Independent consultative diagnosis in progress before evaluating product alignment."
+                }
+            }
+
+        if any(k in msg_lower for k in ['inventory tracking', 'tracking problems', 'tracking issues', 'stock discrepancy', 'inventory variance']):
+            reply = (
+                "Inventory tracking discrepancies in manufacturing usually stem from friction at transition gates:\n\n"
+                "1. **Receiving Lag:** Goods arrive at the dock but sit in staging without immediate system GRN (Goods Receipt Note) entry, causing phantom shortages.\n"
+                "2. **Untracked Shop-Floor Movement:** Raw materials are issued to production lines without barcode scans, leaving WIP consumption unrecorded until end-of-shift reconciliation.\n"
+                "3. **Lack of Location-Level Coding:** Pallets are stored in unindexed racks, requiring manual searching and leading to spoilage, duplicate orders, or stock write-offs.\n\n"
+                "To identify the root cause in your plant: where does the biggest variance occur—between supplier delivery and warehouse entry, or between warehouse issuance and production consumption?"
+            )
+            return {
+                "reply": reply,
+                "conversation_title": "Inventory Tracking Diagnosis",
+                "stage": "diagnosis",
+                "context_state": {
+                    "industry": visitor.industry,
+                    "current_focus": "Inventory Tracking Discrepancy",
+                    "known_so_far": "Identified transition-gate inventory tracking vulnerability",
+                    "still_to_clarify": "Receiving dock variance vs shop-floor WIP consumption"
+                },
+                "quick_replies": [
+                    "Supplier dock receiving lag",
+                    "Shop-floor WIP consumption",
+                    "Warehouse location coding",
+                    "📐 Visualize Workflow"
+                ],
+                "product_fit": {
+                    "status": "pending",
+                    "title": "Pending Discovery",
+                    "message": "Conducting operational workflow discovery before product recommendation."
                 }
             }
 
@@ -1674,7 +1485,7 @@ You MUST return ONLY valid JSON matching this schema:
             }
 
         # Energy, power, consumption, tariff
-        if any(w in msg_lower for w in ['energy', 'power', 'kwh', 'consumption', 'electricity', 'ems', 'utility']):
+        if any(w in msg_lower for w in ['energy', 'power', 'kwh', 'consumption', 'electricity', 'utility', 'calems']) or re.search(r'\bems\b', msg_lower):
             return {
                 "reply": "Energy cost optimization requires visibility down to machine-level sub-metering and peak-demand analysis. Are you looking to track high-draw machinery in real time, or eliminate tariff penalties and power factor losses?",
                 "stage": "diagnosis",

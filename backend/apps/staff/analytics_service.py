@@ -248,6 +248,22 @@ class CommandCenterAnalyticsService:
             .values_list('diagram_type', 'cnt')
         )
 
+        # 15. Intent Distribution Telemetry (Intent-based routing & knowledge segregation)
+        from apps.core.models import ActivityAuditLog
+        intent_audit_qs = ActivityAuditLog.objects.filter(action='intent_classified')
+        intent_counts = {
+            'general_knowledge': 0,
+            'business_consultation': 0,
+            'caldim_product_inquiry': 0,
+            'product_comparison': 0,
+            'product_recommendation': 0,
+        }
+        for log in intent_audit_qs:
+            det = log.details or {}
+            it = det.get('intent')
+            if it in intent_counts:
+                intent_counts[it] += 1
+
         return {
             'expo_name': event.name if event else 'PSG Alumni Expo 2026',
             'current_day_number': target_day or 1,
@@ -299,6 +315,17 @@ class CommandCenterAnalyticsService:
             'visual_representations': {
                 'total_generated': total_diagrams,
                 'by_type': diagram_types_counts,
+            },
+            'intent_distribution': {
+                'total_classified': sum(intent_counts.values()),
+                'counts': intent_counts,
+                'labels': {
+                    'general_knowledge': 'General Technology',
+                    'business_consultation': 'Business Consultation',
+                    'caldim_product_inquiry': 'CALDIM Product Inquiry',
+                    'product_comparison': 'Product Comparison',
+                    'product_recommendation': 'Solution Recommendation',
+                }
             },
             'recent_emails': recent_emails,
             'live_activity': live_activity,
