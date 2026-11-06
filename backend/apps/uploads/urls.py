@@ -18,6 +18,7 @@ urlpatterns = [
     path('sessions/<uuid:session_id>/upload/', UploadFilesView.as_view(), name='upload-files'),
     path('sessions/<uuid:session_id>/documents/<uuid:document_id>/', DeleteDocumentView.as_view(), name='upload-delete-document'),
     path('sessions/<uuid:session_id>/revoke/', RevokeSessionView.as_view(), name='upload-session-revoke'),
+    path('documents/<uuid:document_id>/', DirectDeleteDocumentView.as_view(), name='upload-direct-document'),
     path('documents/<uuid:document_id>/download/', DownloadDocumentView.as_view(), name='upload-download-document'),
     path('documents/<uuid:document_id>/delete/', DirectDeleteDocumentView.as_view(), name='upload-direct-delete-document'),
     path('conversations/<uuid:conversation_id>/documents/', ConversationDocumentsView.as_view(), name='conversation-documents'),

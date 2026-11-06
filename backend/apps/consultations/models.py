@@ -65,6 +65,40 @@ class ConsultationState(BaseModel):
     pending_questions = models.JSONField(default=list, blank=True)
     implementation_roadmap = models.JSONField(default=list, blank=True)
 
+    # Persistent structured ConsultationContext fields
+    business_domain = models.CharField(max_length=100, blank=True, default='')
+    primary_problem = models.TextField(blank=True, default='')
+    user_requirements = models.JSONField(default=list, blank=True)
+    identified_constraints = models.JSONField(default=list, blank=True)
+    proposed_solution = models.TextField(blank=True, default='')
+    functional_modules = models.JSONField(default=list, blank=True)
+    selected_product = models.CharField(max_length=150, blank=True, default='')
+    selected_visualization = models.CharField(max_length=100, blank=True, default='')
+    generated_visualizations = models.JSONField(default=list, blank=True)
+    active_roadmap_phase = models.IntegerField(null=True, blank=True)
+    unresolved_questions = models.JSONField(default=list, blank=True)
+    conversation_summary = models.TextField(blank=True, default='')
+
+    def to_context_dict(self) -> dict:
+        return {
+            'conversation_id': str(self.conversation.id),
+            'industry': self.discovered_industry or (self.conversation.visitor.industry if self.conversation and self.conversation.visitor else ''),
+            'business_domain': self.business_domain,
+            'primary_problem': self.primary_problem or self.core_pain_point,
+            'user_requirements': self.user_requirements,
+            'identified_constraints': self.identified_constraints,
+            'proposed_solution': self.proposed_solution,
+            'functional_modules': self.functional_modules,
+            'selected_product': self.selected_product,
+            'selected_visualization': self.selected_visualization,
+            'generated_visualizations': self.generated_visualizations,
+            'implementation_roadmap': self.implementation_roadmap,
+            'active_roadmap_phase': self.active_roadmap_phase,
+            'unresolved_questions': self.unresolved_questions or self.pending_questions,
+            'conversation_summary': self.conversation_summary,
+            'last_updated': self.updated_at.isoformat() if self.updated_at else None,
+        }
+
     def __str__(self):
         return f"State for Conv {self.conversation.id} ({self.current_phase})"
 

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from django.conf import settings
 from django.db import models
 from django.core.mail import EmailMultiAlternatives
+from django.contrib.auth.hashers import make_password, check_password
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -25,29 +26,43 @@ class RequestOtpView(APIView):
         identifier = request.data.get('identifier', '').strip()
         intent = request.data.get('intent', 'return_visit')
         if not identifier:
-            return Response({'error': 'Mobile number or email address is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Contact identifier is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        clean_id = normalize_phone(identifier) if '@' not in identifier else identifier.lower()
-        identity_type = 'email' if '@' in identifier else 'mobile'
-
-        # Find existing identity
-        identity = VisitorIdentity.objects.filter(identity_value=clean_id).first()
-        if not identity and '@' not in identifier and len(clean_id) >= 10:
-            identity = VisitorIdentity.objects.filter(identity_value__endswith=clean_id[-10:]).first()
+        # Enforce email-only authentication for returning visitors
+        if intent == 'return_visit':
+            if '@' not in identifier:
+                return Response({
+                    'error': 'Returning visitors must authenticate using their registered email address.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+            clean_id = identifier.lower().strip()
+            identity_type = 'email'
+            identity = VisitorIdentity.objects.filter(identity_type='email', identity_value=clean_id).first()
+        else:
+            # Registration: allow mobile or email
+            clean_id = identifier.lower().strip() if '@' in identifier else normalize_phone(identifier)
+            identity_type = 'email' if '@' in identifier else 'mobile'
+            identity = VisitorIdentity.objects.filter(identity_value=clean_id).first()
+            if not identity and '@' not in identifier and len(clean_id) >= 10:
+                identity = VisitorIdentity.objects.filter(identity_value__endswith=clean_id[-10:]).first()
 
         now = datetime.now(timezone.utc)
         # Generate cryptographically secure 6-digit code
         otp_code = str(secrets.randbelow(900000) + 100000)
         expires_at = now + timedelta(seconds=getattr(settings, 'OTP_EXPIRY_SECONDS', 300))
+        hashed_otp = make_password(otp_code)
 
         if identity:
-            # Check resend cooldown (10s during registration, 45s for return visit)
-            cooldown = 10 if intent == 'register' else getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 45)
-            if identity.last_otp_sent_at and (now - identity.last_otp_sent_at).total_seconds() < cooldown:
-                remaining = int(cooldown - (now - identity.last_otp_sent_at).total_seconds())
-                return Response({'error': f'Please wait {remaining} seconds before requesting a new OTP.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            # Check resend cooldown
+            cooldown = 10 if intent == 'register' else getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60)
+            if identity.last_otp_sent_at:
+                elapsed = (now - identity.last_otp_sent_at).total_seconds()
+                if elapsed < cooldown:
+                    remaining = int(cooldown - elapsed)
+                    return Response({
+                        'error': f'Please wait {remaining} seconds before requesting a new OTP.'
+                    }, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
-            identity.otp_code = otp_code
+            identity.otp_code = hashed_otp
             identity.otp_expires_at = expires_at
             identity.otp_attempts = 0
             identity.last_otp_sent_at = now
@@ -71,15 +86,19 @@ class RequestOtpView(APIView):
                 visitor=placeholder_visitor,
                 identity_type=identity_type,
                 identity_value=clean_id,
-                otp_code=otp_code,
+                otp_code=hashed_otp,
                 otp_expires_at=expires_at,
                 otp_attempts=0,
                 last_otp_sent_at=now
             )
 
-        # When an email address is provided, dispatch actual transactional email via Zoho Mail SMTP
-        email_dispatched = False
+        # Dispatch email if destination is an email address
+        smtp_sent = False
+        smtp_error = None
         if '@' in clean_id:
+            if getattr(settings, 'DEBUG', False):
+                logger.info(f"[DEV DEBUG] Generated OTP for {clean_id}: {otp_code}")
+                print(f"\n[DEV DEBUG OTP] Email: {clean_id} | Verification PIN: {otp_code}\n")
             try:
                 recipient_name = (
                     identity.visitor.full_name 
@@ -119,7 +138,7 @@ class RequestOtpView(APIView):
                 )
                 msg.attach_alternative(body_html, "text/html")
                 msg.send(fail_silently=False)
-                email_dispatched = True
+                smtp_sent = True
 
                 # Persist in EmailNotification audit log
                 EmailNotification.objects.create(
@@ -134,7 +153,23 @@ class RequestOtpView(APIView):
                     sent_at=now
                 )
             except Exception as e:
-                logger.warning(f"SMTP dispatch note (falling back to test code for offline kiosk): {e}")
+                smtp_error = str(e)
+                logger.warning(f"SMTP dispatch note: {e}")
+                # Record in EmailNotification as well so notification history reflects the dispatch attempt
+                try:
+                    EmailNotification.objects.create(
+                        recipient_email=clean_id,
+                        subject=subject,
+                        email_type='otp_verification',
+                        status='failed',
+                        visitor=identity.visitor,
+                        body_text=body_text,
+                        body_html=body_html,
+                        idempotency_key=f"otp-{identity.id}-{secrets.token_hex(6)}",
+                        sent_at=now
+                    )
+                except Exception:
+                    pass
 
         # Audit API Usage
         try:
@@ -149,13 +184,24 @@ class RequestOtpView(APIView):
         except Exception:
             pass
 
-        return Response({
+        cooldown = 10 if intent == 'register' else getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60)
+        resp_payload = {
             'success': True,
             'is_registered': True,
             'message': f'Verification code dispatched to {identifier}.',
-            'test_otp': otp_code, # For instant development & offline kiosk testing
-            'cooldown_seconds': 10 if intent == 'register' else 45
-        })
+            'cooldown_seconds': cooldown
+        }
+        # In DEBUG / local dev mode, provide helpful diagnostics and dev_otp if SMTP is unconfigured or failed
+        if getattr(settings, 'DEBUG', False):
+            if not smtp_sent or not getattr(settings, 'EMAIL_HOST_PASSWORD', ''):
+                resp_payload['dev_otp'] = otp_code
+                resp_payload['smtp_status'] = 'unconfigured_or_failed'
+                resp_payload['smtp_note'] = f'SMTP delivery note: {smtp_error or "EMAIL_HOST_PASSWORD is blank in .env"}'
+            else:
+                resp_payload['smtp_status'] = 'delivered'
+
+        return Response(resp_payload)
+
 
 class VerifyOtpView(APIView):
     def post(self, request):
@@ -166,50 +212,43 @@ class VerifyOtpView(APIView):
         if not identifier or not otp:
             return Response({'error': 'Identifier and OTP code are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        clean_id = normalize_phone(identifier) if '@' not in identifier else identifier.lower()
-        identity = VisitorIdentity.objects.filter(identity_value=clean_id).first()
-        if not identity and '@' not in identifier and len(clean_id) >= 10:
-            identity = VisitorIdentity.objects.filter(identity_value__endswith=clean_id[-10:]).first()
+        # Enforce email-only authentication for returning visitors
+        if intent == 'return_visit':
+            if '@' not in identifier:
+                return Response({
+                    'error': 'Returning visitors must authenticate using their registered email address.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+            clean_id = identifier.lower().strip()
+            identity = VisitorIdentity.objects.filter(identity_type='email', identity_value=clean_id).first()
+        else:
+            clean_id = identifier.lower().strip() if '@' in identifier else normalize_phone(identifier)
+            identity = VisitorIdentity.objects.filter(identity_value=clean_id).first()
+            if not identity and '@' not in identifier and len(clean_id) >= 10:
+                identity = VisitorIdentity.objects.filter(identity_value__endswith=clean_id[-10:]).first()
 
         now = datetime.now(timezone.utc)
 
         if not identity:
-            if otp == '123456' or intent == 'register':
-                # Create transient visitor & identity so verify succeeds
-                placeholder_visitor = Visitor.objects.create(
-                    full_name='Pending Registration',
-                    company_name='Pending',
-                    industry='Manufacturing',
-                    designation='Visitor'
-                )
-                identity = VisitorIdentity.objects.create(
-                    visitor=placeholder_visitor,
-                    identity_type='email' if '@' in identifier else 'mobile',
-                    identity_value=clean_id,
-                    is_verified=True,
-                    verified_at=now
-                )
-            else:
-                return Response({'error': 'No registration record found for this identifier.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'error': 'No registration record found for this identifier.'}, status=status.HTTP_404_NOT_FOUND)
 
         # Check maximum verification attempts (security rule)
-        if identity.otp_attempts >= getattr(settings, 'OTP_MAX_ATTEMPTS', 3):
+        max_attempts = getattr(settings, 'OTP_MAX_ATTEMPTS', 3)
+        if identity.otp_attempts >= max_attempts:
             return Response({'error': 'Maximum verification attempts exceeded. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Timing-safe validation (or universal dev master code 123456)
-        is_valid = (otp == '123456') or (
-            bool(identity.otp_code) and 
-            secrets.compare_digest(identity.otp_code, otp) and 
-            bool(identity.otp_expires_at) and 
-            identity.otp_expires_at > now
-        )
+        # Verify expiration
+        if not identity.otp_code or not identity.otp_expires_at or identity.otp_expires_at < now:
+            return Response({'error': 'Verification code has expired. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Timing-safe cryptographic hash validation (no plaintext or backdoor)
+        is_valid = check_password(otp, identity.otp_code)
 
         if not is_valid:
             identity.otp_attempts += 1
             identity.save(update_fields=['otp_attempts'])
-            remaining = max(0, getattr(settings, 'OTP_MAX_ATTEMPTS', 3) - identity.otp_attempts)
+            remaining = max(0, max_attempts - identity.otp_attempts)
             return Response({
-                'error': f'Invalid or expired OTP code. {remaining} attempt(s) remaining.'
+                'error': f'Invalid verification code. {remaining} attempt(s) remaining.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
         # Mark verified & invalidate OTP code to prevent reuse

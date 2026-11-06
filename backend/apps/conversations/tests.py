@@ -92,7 +92,10 @@ class FifoQueueTests(TestCase):
     def test_queue_status_api(self):
         item1 = queue_service.enqueue_message(self.conversation, "Hello queue")
         
-        response = self.client.get(f"/api/v1/conversations/{self.conversation.id}/queue/")
+        response = self.client.get(
+            f"/api/v1/conversations/{self.conversation.id}/queue/",
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
         self.assertEqual(response.status_code, 200)
         data = response.json()
 
@@ -182,19 +185,29 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertEqual(greeting.role, 'assistant')
         self.assertIn("Manikandan", greeting.content)
         self.assertIn('quick_replies', greeting.metadata)
-        self.assertTrue(len(greeting.metadata['quick_replies']) > 0)
+        self.assertEqual(len(greeting.metadata['quick_replies']), 0)
 
     def test_new_conversation_idempotency_guard(self):
-        """Verify rapid repeated clicks to create conversation do not generate spam empty duplicates."""
+        """Verify explicit New Chat creates distinct conversations unless explicit idempotency_key is reused."""
+        # 1. Distinct new conversations without idempotency key
         resp1 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id)})
         self.assertEqual(resp1.status_code, 201)
         conv1_id = resp1.json()['conversation_id']
 
-        # Rapid second click within 5 seconds without user messages returns the same conversation
         resp2 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id)})
-        self.assertEqual(resp2.status_code, 200)
+        self.assertEqual(resp2.status_code, 201)
         conv2_id = resp2.json()['conversation_id']
-        self.assertEqual(conv1_id, conv2_id)
+        self.assertNotEqual(conv1_id, conv2_id)
+
+        # 2. Reusing idempotency key returns existing conversation safely
+        key = "idemp-client-key-123"
+        resp3 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id), 'idempotency_key': key})
+        self.assertEqual(resp3.status_code, 201)
+        conv3_id = resp3.json()['conversation_id']
+
+        resp4 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id), 'idempotency_key': key})
+        self.assertEqual(resp4.status_code, 200)
+        self.assertEqual(resp4.json()['conversation_id'], conv3_id)
 
     def test_conversation_switching_and_message_isolation(self):
         """Verify conversation messages are strictly isolated per conversation."""
@@ -204,8 +217,14 @@ class ConversationAndContextLifecycleTests(TestCase):
         ConversationMessage.objects.create(conversation=conv_a, role='user', content="Warehouse layout question")
         ConversationMessage.objects.create(conversation=conv_b, role='user', content="Overtime calculation question")
 
-        resp_a = self.client.get(f'/api/v1/conversations/{conv_a.id}/messages/')
-        resp_b = self.client.get(f'/api/v1/conversations/{conv_b.id}/messages/')
+        resp_a = self.client.get(
+            f'/api/v1/conversations/{conv_a.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
+        resp_b = self.client.get(
+            f'/api/v1/conversations/{conv_b.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
 
         msgs_a = [m['content'] for m in resp_a.json()]
         msgs_b = [m['content'] for m in resp_b.json()]
@@ -233,7 +252,10 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertTrue(any('Assessment' in p for p in phase_names))
 
     def test_otp_registration_flow_for_new_and_existing_visitors(self):
-        """Verify OTP request, OTP verify, and registration flow works without 500 or JSON errors."""
+        """Verify OTP request, OTP verify, and registration flow works with hashed OTP in DB."""
+        from django.contrib.auth.hashers import make_password
+        from apps.visitors.models import VisitorIdentity
+
         # 1. Request OTP for brand new number
         req_resp = self.client.post('/api/v1/auth/otp/request/', {
             'identifier': '+919876543210',
@@ -242,13 +264,19 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertEqual(req_resp.status_code, 200)
         req_data = req_resp.json()
         self.assertTrue(req_data['success'])
-        test_otp = req_data.get('test_otp')
-        self.assertIsNotNone(test_otp)
+        # test_otp is NOT returned in production API response for security
+        self.assertNotIn('test_otp', req_data)
 
-        # 2. Verify OTP
+        # Set known OTP hash in identity record to test verification
+        identity = VisitorIdentity.objects.filter(identity_value='+919876543210').first()
+        self.assertIsNotNone(identity)
+        identity.otp_code = make_password('654321')
+        identity.save(update_fields=['otp_code'])
+
+        # 2. Verify OTP with correct code
         ver_resp = self.client.post('/api/v1/auth/otp/verify/', {
             'identifier': '+919876543210',
-            'otp': test_otp,
+            'otp': '654321',
             'intent': 'register'
         })
         self.assertEqual(ver_resp.status_code, 200)
@@ -272,6 +300,51 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertIn('conversation_id', reg_data)
         self.assertIn('greeting', reg_data)
 
+    def test_attachment_association_and_persistence(self):
+        """Verify uploaded documents attach directly to message and restore when reading conversation messages."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.uploads.models import UploadedDocument
+
+        conv = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Documented Analysis")
+        doc = UploadedDocument.objects.create(
+            visitor=self.visitor,
+            conversation=conv,
+            original_filename='warehouse_manifest.csv',
+            file=SimpleUploadedFile("warehouse_manifest.csv", b"SKU,Qty\nA101,500\n", content_type="text/csv"),
+            file_type='text/csv',
+            file_extension='.csv',
+            file_size=20,
+            checksum='chk-manifest-999',
+            processing_status='ready',
+            validation_status='valid',
+            extracted_text='SKU: A101, Qty: 500'
+        )
+
+        # Enqueue message referencing this attachment
+        queue_item = queue_service.enqueue_message(
+            conv,
+            "Please analyze our manifest",
+            attachments=[{'id': str(doc.id), 'name': 'warehouse_manifest.csv'}],
+            trigger_worker=False
+        )
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.message_id, queue_item.user_message.id)
+
+        # Fetch messages endpoint
+        resp = self.client.get(
+            f'/api/v1/conversations/{conv.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
+        self.assertEqual(resp.status_code, 200)
+        msgs = resp.json()
+        self.assertEqual(len(msgs), 1)
+        user_msg = msgs[0]
+        self.assertEqual(len(user_msg['attachments']), 1)
+        att = user_msg['attachments'][0]
+        self.assertEqual(att['original_filename'], 'warehouse_manifest.csv')
+        self.assertIn('download_url', att)
+
     def test_multi_tab_solution_presentation_persistence_and_isolation(self):
         """Verify visual solution presentation persists in metadata and remains isolated per conversation."""
         from apps.ai.service import ai_orchestrator
@@ -285,7 +358,10 @@ class ConversationAndContextLifecycleTests(TestCase):
             queue_service.process_conversation_queue(str(conv_a.id))
 
         # Conv A should have an assistant message with visual_representation
-        resp_a = self.client.get(f'/api/v1/conversations/{conv_a.id}/messages/')
+        resp_a = self.client.get(
+            f'/api/v1/conversations/{conv_a.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
         self.assertEqual(resp_a.status_code, 200)
         msgs_a = resp_a.json()
         assistant_msgs_a = [m for m in msgs_a if m['role'] == 'assistant' and m.get('visual_representation')]
@@ -302,7 +378,10 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertIn('roadmap', v_rep['tabs_data'])
 
         # Conv B should have no messages or visuals from Conv A
-        resp_b = self.client.get(f'/api/v1/conversations/{conv_b.id}/messages/')
+        resp_b = self.client.get(
+            f'/api/v1/conversations/{conv_b.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
         self.assertEqual(resp_b.status_code, 200)
         msgs_b = resp_b.json()
         self.assertEqual(len(msgs_b), 0, "Conv B must not receive Conv A messages or visuals")

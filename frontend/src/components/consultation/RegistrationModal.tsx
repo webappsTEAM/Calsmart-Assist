@@ -38,9 +38,17 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   }, [initialEmail]);
 
   const [otpCode, setOtpCode] = useState('');
-  const [testOtpHide, setTestOtpHide] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [devOtp, setDevOtp] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (resendCooldown > 0) {
+      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [resendCooldown]);
 
   if (!isOpen) return null;
 
@@ -59,8 +67,14 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    if (!formData.full_name || !formData.company_name || !formData.mobile || !formData.email) {
-      setError('Please provide all mandatory contact details to begin your consultation.');
+    const cleanEmail = formData.email.trim().toLowerCase();
+    if (!formData.full_name.trim() || !formData.company_name.trim() || !cleanEmail) {
+      setError('Please provide your name, company, and email address to begin your consultation.');
+      return;
+    }
+
+    if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      setError('Please provide a valid corporate or professional email address.');
       return;
     }
 
@@ -71,9 +85,14 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 
     try {
       setLoading(true);
-      const res = await api.requestOtp(formData.mobile, 'register');
+      const res = await api.requestOtp(cleanEmail, 'register');
       if (res.success) {
-        setTestOtpHide(res.test_otp || '123456');
+        setResendCooldown(res.cooldown_seconds || 45);
+        if ((res as any).dev_otp) {
+          setDevOtp((res as any).dev_otp);
+        } else {
+          setDevOtp(null);
+        }
         setStep('otp');
       } else {
         setError(res.message || 'Failed to dispatch verification code.');
@@ -89,21 +108,26 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    if (!otpCode) {
+    if (!otpCode || otpCode.trim().length !== 6) {
       setError('Please enter the 6-digit verification code.');
       return;
     }
 
+    const cleanEmail = formData.email.trim().toLowerCase();
+
     try {
       setLoading(true);
-      const verifyRes = await api.verifyOtp(formData.mobile, otpCode, 'register');
-      if (!verifyRes.success && otpCode !== '123456') {
+      const verifyRes = await api.verifyOtp(cleanEmail, otpCode.trim(), 'register');
+      if (!verifyRes.success) {
         setError(verifyRes.error || 'Invalid or expired OTP code.');
         setLoading(false);
         return;
       }
 
-      const regRes = await api.registerVisitor(formData);
+      const regRes = await api.registerVisitor({
+        ...formData,
+        email: cleanEmail
+      });
       if (regRes.success) {
         onSuccess(regRes.visitor, regRes.session, (regRes as any).conversation_id, (regRes as any).greeting);
         onClose();
@@ -202,25 +226,30 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">Mobile Number (for OTP) *</label>
-                <input
-                  type="tel"
-                  required
-                  value={formData.mobile}
-                  onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
-                  placeholder="+91 98421 00000"
-                  className="w-full bg-white border border-[#DDE2DE] rounded-lg px-3.5 py-2 text-xs text-[#191D1B] placeholder-[#939D98] focus:outline-none focus:border-[#126D65]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">Email (for Proposal Delivery) *</label>
+                <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">
+                  Work Email Address <span className="text-[#126D65] font-bold">*</span>
+                  <span className="block text-[10px] text-[#126D65] font-normal">PIN will be sent to this email</span>
+                </label>
                 <input
                   type="email"
                   required
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   placeholder="name@company.com"
+                  className="w-full bg-white border border-[#DDE2DE] rounded-lg px-3.5 py-2 text-xs text-[#191D1B] placeholder-[#939D98] focus:outline-none focus:border-[#126D65]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#68716D] mb-1">
+                  Mobile Number <span className="text-[#8E9893] font-normal">(Optional)</span>
+                  <span className="block text-[10px] text-[#8E9893] font-normal">For direct WhatsApp/SMS updates</span>
+                </label>
+                <input
+                  type="tel"
+                  value={formData.mobile}
+                  onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
+                  placeholder="+91 98421 00000"
                   className="w-full bg-white border border-[#DDE2DE] rounded-lg px-3.5 py-2 text-xs text-[#191D1B] placeholder-[#939D98] focus:outline-none focus:border-[#126D65]"
                 />
               </div>
@@ -269,10 +298,10 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               className="w-full py-2.5 rounded-lg font-semibold text-xs bg-[#126D65] hover:bg-[#104E49] text-white shadow-subtle flex items-center justify-center gap-2 transition-all mt-4"
             >
               {loading ? (
-                <span>Dispatching OTP...</span>
+                <span>Dispatching Email PIN...</span>
               ) : (
                 <>
-                  <span>Request Verification Code</span>
+                  <span>Send Verification Code to Email</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
@@ -299,14 +328,30 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               <KeyRound className="w-7 h-7 text-[#126D65] mx-auto" />
               <div className="text-xs text-[#191D1B] font-bold">Verification PIN Dispatched</div>
               <p className="text-[11px] text-[#68716D]">
-                Enter the 6-digit code sent to <strong className="text-[#191D1B]">{formData.mobile}</strong>.
+                Enter the 6-digit verification code sent to <strong className="text-[#191D1B] font-semibold">{formData.email}</strong>.
               </p>
-              {testOtpHide && (
-                <div className="inline-block mt-1 px-2.5 py-0.5 rounded bg-white text-[11px] text-[#126D65] border border-[#DDE2DE] font-mono">
-                  Test OTP: <strong>{testOtpHide}</strong> (or 123456)
-                </div>
-              )}
+              <p className="text-[10px] text-[#8E9893]">
+                Please check your email inbox and spam folder.
+              </p>
             </div>
+
+            {devOtp && (
+              <div className="p-3 rounded-xl bg-[#FEF9EE] border border-[#F6DE95] text-xs text-[#7A4B04] space-y-1">
+                <div className="font-semibold flex items-center justify-between">
+                  <span>Development Mode PIN Available:</span>
+                  <button
+                    type="button"
+                    onClick={() => setOtpCode(devOtp)}
+                    className="text-[#126D65] font-bold underline hover:opacity-80"
+                  >
+                    Auto-fill PIN
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#8C5D07]">
+                  Backend SMTP password not configured in <code>.env</code>. Test PIN: <strong className="font-mono text-xs tracking-widest text-[#191D1B] bg-white px-2 py-0.5 rounded border border-[#F6DE95]">{devOtp}</strong>
+                </p>
+              </div>
+            )}
 
             <div>
               <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">6-Digit Code</label>
@@ -321,7 +366,37 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               />
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-between text-[11px] px-1 text-[#68716D]">
+              <span>Didn't receive email PIN?</span>
+              <button
+                type="button"
+                disabled={resendCooldown > 0 || loading}
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    setLoading(true);
+                    const res = await api.requestOtp(formData.email.trim().toLowerCase(), 'register');
+                    if (res.success) {
+                      setResendCooldown(res.cooldown_seconds || 45);
+                      if ((res as any).dev_otp) {
+                        setDevOtp((res as any).dev_otp);
+                      }
+                    } else {
+                      setError(res.message || 'Failed to resend code');
+                    }
+                  } catch (err: any) {
+                    setError(err.message || 'Failed to resend code');
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="text-[#126D65] font-semibold hover:underline disabled:text-[#8E9893] disabled:no-underline"
+              >
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => setStep('info')}

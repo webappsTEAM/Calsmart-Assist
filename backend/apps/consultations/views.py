@@ -30,6 +30,19 @@ class ConsultationStateView(APIView):
             'unknowns': state.unknowns,
             'pending_questions': state.pending_questions,
             'implementation_roadmap': state.implementation_roadmap or [],
+            'business_domain': state.business_domain,
+            'primary_problem': state.primary_problem,
+            'user_requirements': state.user_requirements or [],
+            'identified_constraints': state.identified_constraints or [],
+            'proposed_solution': state.proposed_solution,
+            'functional_modules': state.functional_modules or [],
+            'selected_product': state.selected_product,
+            'selected_visualization': state.selected_visualization,
+            'generated_visualizations': state.generated_visualizations or [],
+            'active_roadmap_phase': state.active_roadmap_phase,
+            'unresolved_questions': state.unresolved_questions or [],
+            'conversation_summary': state.conversation_summary,
+            'consultation_context': state.to_context_dict(),
             'findings': [{
                 'id': str(f.id),
                 'finding_type': f.finding_type,
@@ -53,7 +66,11 @@ class ConsultationStateView(APIView):
         editable_fields = [
             'discovered_industry', 'current_focus', 'known_so_far', 
             'still_to_clarify', 'current_phase', 'product_fit_status', 
-            'product_fit_title', 'product_fit_message', 'implementation_roadmap'
+            'product_fit_title', 'product_fit_message', 'implementation_roadmap',
+            'business_domain', 'primary_problem', 'user_requirements',
+            'identified_constraints', 'proposed_solution', 'functional_modules',
+            'selected_product', 'selected_visualization', 'generated_visualizations',
+            'active_roadmap_phase', 'unresolved_questions', 'conversation_summary'
         ]
 
         for field in editable_fields:

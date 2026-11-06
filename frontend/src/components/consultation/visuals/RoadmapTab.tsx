@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Calendar, CheckCircle2, Clock, FileText, Link2, ArrowRight, ChevronDown, ChevronRight } from 'lucide-react';
+import { Calendar, CheckCircle2, Clock, FileText, Link2, ArrowRight, ChevronDown, ChevronRight, AlertTriangle, ShieldCheck } from 'lucide-react';
 import type { SolutionPresentationTabSpec, RoadmapPhase } from '../../../types';
 
 interface RoadmapTabProps {
@@ -24,20 +24,14 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
 
   const getStatusBadge = (status?: string) => {
     switch (status) {
-      case 'completed':
-        return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#16A34A] bg-[#E8F8F0] px-2 py-0.5 rounded-full border border-[#BBF7D0]">
-            <CheckCircle2 className="w-3 h-3" />
-            <span>Completed</span>
-          </span>
-        );
       case 'in_progress':
         return (
           <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#D97706] bg-[#FFFBEB] px-2 py-0.5 rounded-full border border-[#FDE68A]">
             <Clock className="w-3 h-3" />
-            <span>In Progress</span>
+            <span>Active Implementation</span>
           </span>
         );
+      case 'planned':
       case 'upcoming':
       default:
         return (
@@ -51,6 +45,15 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Scope & Grounding Notice Banner */}
+      <div className="p-3 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl flex items-start gap-2.5 text-xs text-[#68716D]">
+        <ShieldCheck className="w-4 h-4 text-[#126D65] shrink-0 mt-0.5" />
+        <div>
+          <span className="font-bold text-[#191D1B]">Estimated Engineering Roadmap:</span>{' '}
+          Durations and phase boundaries represent consultative implementation estimates tailored to your enterprise scale. Formal delivery schedules are finalized during technical onboarding.
+        </div>
+      </div>
+
       {/* Phased Roadmap Cards */}
       <div className="space-y-3">
         {phases.map((phase) => {
@@ -84,81 +87,85 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[#68716D] shrink-0 pl-2">
-                  {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                <div className="flex items-center gap-1 text-[#68716D]">
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4" />
+                  )}
                 </div>
               </button>
 
               {/* Expanded Phase Content */}
               {isExpanded && (
                 <div className="p-4 bg-white border-t border-[#EAEFED] space-y-3 text-xs">
-                  {/* Activities Checklist */}
-                  {phase.activities && phase.activities.length > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] font-bold text-[#104E49] uppercase tracking-wider block">
-                        Core Activities & Milestones:
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {phase.activities.map((act, aIdx) => (
-                          <div key={aIdx} className="flex items-start gap-2 p-2 rounded-lg bg-[#FBFBFA] border border-[#EAEFED] text-[11px] text-[#323B36]">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#126D65] shrink-0 mt-1.5" />
-                            <span className="leading-snug">{act}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Deliverables & Dependencies */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#F0F2EF]">
-                    {/* Deliverables */}
-                    {phase.deliverables && phase.deliverables.length > 0 && (
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-bold text-[#68716D] uppercase flex items-center gap-1">
-                          <FileText className="w-3 h-3 text-[#126D65]" />
-                          Deliverables & Signoffs:
+                  {/* Activities & Deliverables Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {/* Key Activities */}
+                    {phase.activities && phase.activities.length > 0 && (
+                      <div className="space-y-2 bg-[#FBFBFA] p-3 rounded-lg border border-[#EAEFED]">
+                        <span className="font-bold text-[11px] text-[#191D1B] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#126D65]" />
+                          Key Operational Activities:
                         </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {phase.deliverables.map((deliv, dIdx) => (
-                            <span key={dIdx} className="px-2 py-0.5 rounded-md bg-[#E8F2F0] text-[#104E49] text-[10px] font-medium border border-[#C2DCD7]">
-                              {deliv}
-                            </span>
+                        <div className="space-y-1">
+                          {phase.activities.map((act, idx) => (
+                            <div key={idx} className="flex items-start gap-1.5 text-[11px] text-[#4A5550]">
+                              <span className="w-1 h-1 rounded-full bg-[#126D65] shrink-0 mt-1.5" />
+                              <span>{act}</span>
+                            </div>
                           ))}
                         </div>
                       </div>
                     )}
 
-                    {/* Dependencies */}
-                    {phase.dependencies && phase.dependencies.length > 0 && (
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-bold text-[#68716D] uppercase flex items-center gap-1">
-                          <Link2 className="w-3 h-3 text-[#D97706]" />
-                          Prerequisites & Dependencies:
+                    {/* Deliverables */}
+                    {phase.deliverables && phase.deliverables.length > 0 && (
+                      <div className="space-y-2 bg-[#E8F2F0]/40 p-3 rounded-lg border border-[#C2DCD7]">
+                        <span className="font-bold text-[11px] text-[#104E49] flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-[#126D65]" />
+                          Milestone Deliverables:
                         </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {phase.dependencies.map((dep, depIdx) => (
-                            <span key={depIdx} className="px-2 py-0.5 rounded-md bg-[#FFFBEB] text-[#B45309] text-[10px] font-medium border border-[#FDE68A]">
-                              {dep}
-                            </span>
+                        <div className="space-y-1">
+                          {phase.deliverables.map((del, idx) => (
+                            <div key={idx} className="flex items-start gap-1.5 text-[11px] text-[#134E48]">
+                              <span className="w-1 h-1 rounded-full bg-[#16A34A] shrink-0 mt-1.5" />
+                              <span>{del}</span>
+                            </div>
                           ))}
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Drill-down prompt */}
-                  {onSelectPrompt && (
-                    <div className="pt-2 border-t border-[#F0F2EF] flex justify-end">
+                  {/* Dependencies & Risks */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[#F0F2EF] text-[10px]">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      {phase.dependencies && phase.dependencies.length > 0 && (
+                        <div className="flex items-center gap-1 text-[#68716D]">
+                          <Link2 className="w-3 h-3 text-[#126D65]" />
+                          <span>Prerequisites: <strong>{phase.dependencies.join(', ')}</strong></span>
+                        </div>
+                      )}
+                      {phase.risks && phase.risks.length > 0 && (
+                        <div className="flex items-center gap-1 text-[#B45309]">
+                          <AlertTriangle className="w-3 h-3 text-[#D97706]" />
+                          <span>Risk Mitigation: <strong>{phase.risks.join(', ')}</strong></span>
+                        </div>
+                      )}
+                    </div>
+
+                    {onSelectPrompt && (
                       <button
                         type="button"
-                        onClick={() => onSelectPrompt(`Deep-dive into Phase ${phase.phase_number} (${phase.name}): activities and schedule details`)}
-                        className="text-[10px] font-semibold text-[#126D65] hover:underline flex items-center gap-1 cursor-pointer"
+                        onClick={() => onSelectPrompt(`What are the prerequisites, deliverables, and team requirements for ${phase.name}?`)}
+                        className="text-[11px] font-semibold text-[#126D65] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
                       >
-                        <span>Drill down into Phase {phase.phase_number} scope</span>
+                        <span>Drill down phase</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -166,12 +173,12 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
         })}
       </div>
 
-      {/* Key Takeaways */}
+      {/* Key Architectural Takeaways */}
       {spec.key_takeaways && spec.key_takeaways.length > 0 && (
-        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3">
+        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3.5">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#191D1B] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#126D65]" />
-            Rollout Governance & Best Practices
+            Rollout Strategy Highlights
           </div>
           <div className="space-y-1">
             {spec.key_takeaways.map((point, idx) => (
@@ -186,4 +193,3 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
     </div>
   );
 };
-

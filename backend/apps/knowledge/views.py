@@ -2,6 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from apps.knowledge.models import KnowledgeDocument, KnowledgeChunk
+from apps.core.permissions import IsStaffOrSuperAdmin
 
 def chunk_text(text, chunk_size=800, overlap=100):
     chunks = []
@@ -14,6 +15,8 @@ def chunk_text(text, chunk_size=800, overlap=100):
     return chunks
 
 class KnowledgeDocumentListView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
     def get(self, request):
         docs = KnowledgeDocument.objects.all().order_by('-created_at')
         return Response([{
@@ -28,6 +31,7 @@ class KnowledgeDocumentListView(APIView):
         } for d in docs])
 
 class KnowledgeUploadView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
     def post(self, request):
         title = request.data.get('title', 'Ingested Document')
         raw_text = request.data.get('text', '')
@@ -57,7 +61,7 @@ class KnowledgeUploadView(APIView):
             title=title,
             source_type=source_type,
             raw_text=raw_text,
-            status='published'
+            status='draft'
         )
 
         # Chunk and index
@@ -74,6 +78,58 @@ class KnowledgeUploadView(APIView):
             'success': True,
             'document_id': str(doc.id),
             'chunks_created': len(chunks),
-            'title': doc.title
+            'title': doc.title,
+            'status': doc.status
         }, status=status.HTTP_201_CREATED)
+
+
+class KnowledgeDocumentDetailView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
+
+    def get(self, request, doc_id):
+        try:
+            doc = KnowledgeDocument.objects.get(id=doc_id)
+        except KnowledgeDocument.DoesNotExist:
+            return Response({'error': 'Knowledge document not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({
+            'id': str(doc.id),
+            'title': doc.title,
+            'source_type': doc.source_type,
+            'status': doc.status,
+            'chunks_count': doc.chunks.count(),
+            'uploaded_by': doc.uploaded_by,
+            'approved_by': doc.approved_by,
+            'created_at': doc.created_at.strftime('%Y-%m-%d %H:%M')
+        })
+
+    def patch(self, request, doc_id):
+        try:
+            doc = KnowledgeDocument.objects.get(id=doc_id)
+        except KnowledgeDocument.DoesNotExist:
+            return Response({'error': 'Knowledge document not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        new_status = request.data.get('status')
+        if new_status and new_status in dict(KnowledgeDocument.STATUS_CHOICES):
+            doc.status = new_status
+            if new_status in ('approved', 'published'):
+                doc.approved_by = getattr(request.user, 'username', 'staff_admin')
+            doc.save()
+
+        return Response({
+            'success': True,
+            'id': str(doc.id),
+            'status': doc.status,
+            'approved_by': doc.approved_by
+        })
+
+    def delete(self, request, doc_id):
+        try:
+            doc = KnowledgeDocument.objects.get(id=doc_id)
+        except KnowledgeDocument.DoesNotExist:
+            return Response({'error': 'Knowledge document not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        doc.delete()
+        return Response({'success': True, 'message': 'Document deleted'}, status=status.HTTP_204_NO_CONTENT)
+
 

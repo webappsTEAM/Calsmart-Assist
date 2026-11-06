@@ -6,13 +6,12 @@ import type {
   ConsultationState, 
   GeneratedProposal, 
   UploadedDocument,
-  RoadmapPhase,
   QueuedMessageItem
 } from '../../types';
 import { api, formatLocalTimestamp } from '../../services/api';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
-import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { EditContextModal } from './EditContextModal';
 import { ImplementationPlanModal } from './ImplementationPlanModal';
 import { ArchitectureModal } from './ArchitectureModal';
@@ -27,26 +26,25 @@ import {
   Paperclip,
   Upload,
   QrCode,
-  Target,
-  Edit2,
-  Calendar,
   FileText,
-  FileSpreadsheet,
-  Image as ImageIcon,
   Sparkles,
-  Download,
   Eye,
   Trash2,
   Mic,
-  ArrowRight,
-  CheckCircle2,
-  Box,
-  Layers,
-  Settings,
-  Rocket,
   Clock,
-  RotateCw,
-  AlertCircle
+  AlertCircle,
+  Bell,
+  ChevronDown,
+  ExternalLink,
+  Target,
+  Layers,
+  FileSpreadsheet,
+  X,
+  Compass,
+  LayoutGrid,
+  TrendingUp,
+  BookOpen,
+  LogOut
 } from 'lucide-react';
 
 interface ConsultationChatProps {
@@ -58,6 +56,27 @@ interface ConsultationChatProps {
   onSelectTab?: (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => void;
   onConversationChange?: (newConversationId: string) => void;
 }
+
+const deduplicateMessages = (msgList: ConversationMessage[]): ConversationMessage[] => {
+  const seenIds = new Set<string>();
+  const result: ConversationMessage[] = [];
+
+  for (const msg of msgList) {
+    if (!msg || !msg.id) continue;
+    if (seenIds.has(msg.id)) continue;
+    seenIds.add(msg.id);
+
+    // Guard against identical duplicate assistant response right after
+    if (msg.role === 'assistant' && result.length > 0) {
+      const prev = result[result.length - 1];
+      if (prev.role === 'assistant' && prev.content.trim() === msg.content.trim()) {
+        continue;
+      }
+    }
+    result.push(msg);
+  }
+  return result;
+};
 
 export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   visitor,
@@ -80,7 +99,10 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const [isMobileUploadOpen, setIsMobileUploadOpen] = useState(false);
   const desktopFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Modals
+  // Modals & Profile Dropdown
+  const [isProfileDropdownOpen, setIsProfileDropdownOpen] = useState(false);
+  const profileDropdownRef = useRef<HTMLDivElement>(null);
+
   const [isEditContextOpen, setIsEditContextOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const [isArchitectureOpen, setIsArchitectureOpen] = useState(false);
@@ -99,8 +121,19 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const queuePollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const currentConvIdRef = useRef(activeConversationId);
+
+  // Close profile dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (profileDropdownRef.current && !profileDropdownRef.current.contains(e.target as Node)) {
+        setIsProfileDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   useEffect(() => {
     setActiveConversationId(initialConversationId);
@@ -110,6 +143,11 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     currentConvIdRef.current = activeConversationId;
     loadConversationData(activeConversationId);
   }, [activeConversationId]);
+
+  // Auto-scroll on new message
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, loading]);
 
   const pollQueueStatus = async (convId: string) => {
     if (convId !== currentConvIdRef.current) return;
@@ -124,7 +162,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           // Sync messages periodically while queue is working
           const updatedMsgs = await api.getConversationMessages(convId).catch(() => []);
           if (convId === currentConvIdRef.current && updatedMsgs && updatedMsgs.length > 0) {
-            setMessages(updatedMsgs);
+            setMessages(deduplicateMessages(updatedMsgs));
           }
 
           if (!queuePollingRef.current) {
@@ -144,7 +182,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           ]);
           if (convId === currentConvIdRef.current) {
             if (updatedMsgs && updatedMsgs.length > 0) {
-              setMessages(updatedMsgs);
+              setMessages(deduplicateMessages(updatedMsgs));
             }
             if (updatedSt) {
               setConsultationState(updatedSt);
@@ -180,14 +218,25 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         api.getConversationDocuments(convId).catch(() => [])
       ]);
 
-      // Guard against race conditions if conversation was changed while requests were in flight
       if (convId !== currentConvIdRef.current) return;
 
-      setMessages(msgs || []);
+      let combinedMsgs = deduplicateMessages(msgs || []);
+      // If conversation is brand new and has no messages, synthesize greeting matching screenshot
+      if (combinedMsgs.length === 0 && (initialGreeting || visitor.full_name)) {
+        const greetingText = initialGreeting || `Hello ${visitor.full_name}. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?`;
+        const initialBotMsg: ConversationMessage = {
+          id: `initial-${convId}`,
+          role: 'assistant',
+          content: greetingText,
+          created_at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        };
+        combinedMsgs = [initialBotMsg];
+      }
+
+      setMessages(combinedMsgs);
       setConsultationState(st || null);
       setAttachedDocuments(docs || []);
 
-      // Poll queue status on load to restore any in-flight turns
       pollQueueStatus(convId);
     } catch (e) {
       console.error('Failed to load conversation:', e);
@@ -200,7 +249,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleSelectConversation = (newId: string) => {
     if (newId === activeConversationId) return;
-    // Clear previous conversation data immediately to prevent data leakage
     setMessages([]);
     setConsultationState(null);
     setAttachedDocuments([]);
@@ -214,7 +262,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const handleNewChat = async () => {
     try {
       setLoading(true);
-      // Clear active workspace immediately
       setMessages([]);
       setConsultationState(null);
       setAttachedDocuments([]);
@@ -239,10 +286,11 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     const text = (textToSend || inputText).trim();
     if (!text) return;
 
-    // Immediately clear input so the composer remains active for rapid successive inputs
     setInputText('');
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
 
-    // Compute monotonic sequence number
     const currentMaxSeq = Math.max(
       ...messages.map(m => m.sequence_number || 0),
       ...queueItems.map(q => q.sequence_number || 0),
@@ -251,7 +299,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     const nextSeq = currentMaxSeq + 1;
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    // Queue status
     const hasActiveQueue = queueItems.some(it => it.status === 'queued' || it.status === 'processing');
     const initialStatus = hasActiveQueue ? 'queued' : 'processing';
 
@@ -270,11 +317,10 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
       const res = await api.sendMessage(activeConversationId, text, [], undefined, 6.0);
 
       if (res.status === 201 && res.data?.id) {
-        // Immediate synchronous AI response
         const assistantReply: ConversationMessage = res.data;
         setMessages(prev => {
-          const updated = prev.map(m => m.id === tempId ? { ...m, queue_status: 'completed' as const } : m);
-          return [...updated, assistantReply];
+          const updated = prev.map(m => m.id === tempId ? { ...m, id: assistantReply.user_message_id || m.id, queue_status: 'completed' as const } : m);
+          return deduplicateMessages([...updated, assistantReply]);
         });
 
         const updatedState = await api.getConsultationState(activeConversationId).catch(() => null);
@@ -282,7 +328,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
         pollQueueStatus(activeConversationId);
       } else if (res.status === 202) {
-        // Queued turn in FIFO queue!
         const queuedInfo = res.data;
         setMessages(prev => prev.map(m => {
           if (m.id === tempId) {
@@ -299,7 +344,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
         pollQueueStatus(activeConversationId);
       } else {
-        // Status neither 201 nor 202 (e.g. rate limit or error)
         setMessages(prev => prev.map(m => m.id === tempId ? { ...m, queue_status: 'failed' as const } : m));
       }
     } catch (err) {
@@ -318,7 +362,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         const uploadRes = await api.uploadFiles(sessionRes.session_id, sessionRes.raw_token, Array.from(files));
         if (uploadRes.success && uploadRes.documents) {
           setAttachedDocuments(prev => [...prev, ...uploadRes.documents]);
-          // Notify AI with the uploaded file
           for (const doc of uploadRes.documents) {
             await handleSendMessage(`I've uploaded ${doc.original_filename} for consultation analysis.`);
           }
@@ -382,674 +425,554 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     }
   };
 
-  // Stepper calculations (1 Discovery, 2 Analysis, 3 Solution, 4 Roadmap)
-  const getPhaseStep = (phase?: string) => {
-    switch (phase) {
-      case 'discovery': return 1;
-      case 'diagnosis': return 2;
-      case 'recommendation':
-      case 'recommendations': return 3;
-      case 'proposal':
-      case 'proposal_ready': return 4;
-      default: return 2; // Default to step 2 as in reference screenshot
-    }
-  };
-
-  const currentStep = getPhaseStep(consultationState?.current_phase);
-
-  // Dynamic field display values
-  const displayIndustry = consultationState?.discovered_industry || visitor.industry || 'Not specified';
-  const displayFocus = consultationState?.current_focus || 'Discovery & Assessment';
-  const displayKnown = consultationState?.known_so_far || 'Initial operational requirements gathering';
-  const displayStatus = consultationState?.status_label || (consultationState?.current_phase ? consultationState.current_phase.toUpperCase() : 'Discovery');
-
   return (
-    <div className="flex h-[calc(100vh-120px)] w-full bg-white border border-[#DDE2DE] rounded-2xl overflow-hidden shadow-xs">
+    <div className="flex flex-col h-screen w-screen bg-white overflow-hidden select-text font-sans antialiased text-[#191D1B]">
       {/* ========================================================= */}
-      {/* 1. LEFT REGION: Chat History Sidebar & Global Icon Rail  */}
+      {/* FULL-SCREEN APPLICATION TOP HEADER (Matching Reference UI) */}
       {/* ========================================================= */}
-      <ChatHistorySidebar
-        currentConversationId={activeConversationId}
-        onSelectConversation={handleSelectConversation}
-        onNewChat={handleNewChat}
-        onSelectTab={onSelectTab}
-      />
-
-      {/* ========================================================= */}
-      {/* 2. CENTER REGION: Active AI Consultation Workspace        */}
-      {/* ========================================================= */}
-      <div className="flex-1 flex flex-col min-w-0 bg-white border-r border-[#DDE2DE] h-full overflow-hidden">
-        {/* Header Card matching reference image */}
-        <div className="bg-white border-b border-[#DDE2DE] px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0">
-          {/* Visitor & Session Identity */}
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#E8F2F0] text-[#126D65] flex items-center justify-center border border-[#126D65]/20">
-              <Bot className="w-5 h-5 text-[#126D65]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-[#191D1B] tracking-tight">{visitor.full_name}</span>
-                <span className="text-xs text-[#68716D]">• {visitor.company_name}</span>
-                <span className="text-[11px] px-2 py-0.5 rounded bg-[#E8F2F0] text-[#126D65] font-semibold border border-[#126D65]/20">
-                  {displayIndustry}
-                </span>
-              </div>
-              <div className="text-xs text-[#68716D] mt-0.5">
-                Session Day {session.expo_day_number || 1} • Enterprise Consultation
-              </div>
-            </div>
+      <header className="h-14 sm:h-16 w-full border-b border-[#DDE2DE] bg-white px-4 sm:px-6 flex items-center justify-between shrink-0 z-30 select-none">
+        {/* Left: CALDIM Brand & Identity */}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center">
+            <span className="text-[#126D65] font-black text-xl tracking-tighter mr-1.5 select-none">//</span>
+            <span className="font-extrabold text-base sm:text-lg text-[#191D1B] tracking-tight">CALDIM</span>
           </div>
 
-          {/* Stepper matching reference screenshot (1 Discovery, 2 Analysis, 3 Solution, 4 Roadmap) */}
-          <div className="flex items-center gap-2 md:gap-3">
-            {/* Step 1: Discovery */}
-            <div className="flex items-center gap-1.5">
-              <div className="w-5 h-5 rounded-full bg-[#126D65] text-white flex items-center justify-center text-[10px] font-bold">
-                ✓
-              </div>
-              <span className="text-xs font-semibold text-[#126D65]">Discovery</span>
-            </div>
+          <div className="h-5 w-[1.5px] bg-[#DDE2DE] mx-1 sm:mx-2 hidden sm:block" />
 
-            <div className="w-6 h-[1px] bg-[#DDE2DE]"></div>
-
-            {/* Step 2: Analysis */}
-            <div className="flex items-center gap-1.5">
-              <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                currentStep >= 2 ? 'bg-[#104E49] text-white' : 'bg-[#F0F2EF] text-[#68716D]'
-              }`}>
-                2
-              </div>
-              <span className={`text-xs ${currentStep >= 2 ? 'font-bold text-[#104E49]' : 'text-[#68716D]'}`}>
-                Analysis
-              </span>
-            </div>
-
-            <div className="w-6 h-[1px] bg-[#DDE2DE]"></div>
-
-            {/* Step 3: Solution */}
-            <div className="flex items-center gap-1.5">
-              <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                currentStep >= 3 ? 'bg-[#104E49] text-white' : 'bg-[#F0F2EF] text-[#8E9893]'
-              }`}>
-                3
-              </div>
-              <span className={`text-xs ${currentStep >= 3 ? 'font-bold text-[#104E49]' : 'text-[#8E9893]'}`}>
-                Solution
-              </span>
-            </div>
-
-            <div className="w-6 h-[1px] bg-[#DDE2DE]"></div>
-
-            {/* Step 4: Roadmap */}
-            <div className="flex items-center gap-1.5">
-              <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                currentStep >= 4 ? 'bg-[#104E49] text-white' : 'bg-[#F0F2EF] text-[#8E9893]'
-              }`}>
-                4
-              </div>
-              <span className={`text-xs ${currentStep >= 4 ? 'font-bold text-[#104E49]' : 'text-[#8E9893]'}`}>
-                Roadmap
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Message Stream */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {messages.map((m) => {
-            const isUser = m.role === 'user';
-
-            return (
-              <div key={m.id} className="space-y-2">
-                {/* Speech Bubble Container */}
-                <div className={`flex items-start gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
-                  {/* Left avatar for Assistant */}
-                  {!isUser && (
-                    <div className="w-8 h-8 rounded-xl bg-[#126D65] text-white flex items-center justify-center shrink-0 shadow-xs">
-                      <Sparkles className="w-4 h-4 text-white" />
-                    </div>
-                  )}
-
-                  <div className={`max-w-2xl space-y-2 ${isUser ? 'items-end' : 'items-start'}`}>
-                    {/* Message Bubble */}
-                    <div className={`px-4 py-3 rounded-2xl text-xs md:text-sm leading-relaxed whitespace-pre-line ${
-                      isUser
-                        ? 'bg-[#F0F4F4] text-[#191D1B] border border-[#DDE2DE] rounded-tr-xs'
-                        : 'bg-white text-[#191D1B] border border-[#DDE2DE] rounded-tl-xs shadow-xs'
-                    }`}>
-                      {!isUser && m.intent && (
-                        <div className="flex flex-wrap items-center gap-2 mb-2 pb-1.5 border-b border-[#F0F2F0]">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            m.intent === 'general_knowledge'
-                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                              : m.intent === 'business_consultation'
-                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                              : m.intent === 'caldim_product_inquiry'
-                              ? 'bg-teal-50 text-teal-800 border border-teal-200'
-                              : m.intent === 'product_comparison'
-                              ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
-                              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          }`}>
-                            <Sparkles className="w-2.5 h-2.5" />
-                            {m.intent === 'general_knowledge' && 'General Technology Knowledge'}
-                            {m.intent === 'business_consultation' && 'Independent Consultative Advisory'}
-                            {m.intent === 'caldim_product_inquiry' && 'Verified CALDIM Product Knowledge'}
-                            {m.intent === 'product_comparison' && 'Objective Product Comparison'}
-                            {m.intent === 'product_recommendation' && 'CALDIM Solution Alignment'}
-                          </span>
-                          {m.knowledge_sources && m.knowledge_sources.length > 0 && (
-                            <span className="text-[10px] text-[#8C9490] truncate max-w-xs" title={m.knowledge_sources.join(', ')}>
-                              Source: {m.knowledge_sources[0]}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {m.content}
-                    </div>
-
-                    {/* Queue Status Pill for User Turns */}
-                    {isUser && (() => {
-                      const qItem = queueItems.find(q => 
-                        (m.queued_id && q.id === m.queued_id) || 
-                        (m.sequence_number && q.sequence_number === m.sequence_number) ||
-                        (m.id && q.user_message_id === m.id)
-                      );
-                      const currentStatus = qItem ? qItem.status : m.queue_status;
-
-                      if (currentStatus === 'queued') {
-                        const pos = queueItems.filter(q => q.status === 'queued' && q.sequence_number <= (qItem?.sequence_number || m.sequence_number || 1)).length;
-                        return (
-                          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[11px] font-medium w-fit ml-auto shadow-xs">
-                            <Clock className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
-                            <span>Queued (Position #{pos || 1})</span>
-                          </div>
-                        );
-                      }
-
-                      if (currentStatus === 'processing') {
-                        return (
-                          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-700 text-[11px] font-medium w-fit ml-auto shadow-xs">
-                            <Sparkles className="w-3.5 h-3.5 text-teal-600 animate-spin" />
-                            <span>Processing with AI...</span>
-                          </div>
-                        );
-                      }
-
-                      if (currentStatus === 'failed') {
-                        return (
-                          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium w-fit ml-auto shadow-xs">
-                            <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
-                            <span>Delivery interrupted</span>
-                            <button
-                              onClick={() => {
-                                if (qItem) {
-                                  handleRetryQueuedMessage(qItem.id);
-                                } else {
-                                  handleSendMessage(m.content);
-                                }
-                              }}
-                              disabled={retryingId === qItem?.id}
-                              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[10px] shadow-xs cursor-pointer"
-                            >
-                              <RotateCw className={`w-3 h-3 ${retryingId === qItem?.id ? 'animate-spin' : ''}`} />
-                              Retry
-                            </button>
-                          </div>
-                        );
-                      }
-
-                      return null;
-                    })()}
-
-                    {/* User Attachment Thumbnail Card if present */}
-                    {m.user_attachments && m.user_attachments.length > 0 && (
-                      <div className="flex items-center justify-end">
-                        {m.user_attachments.map((att) => (
-                          <div 
-                            key={att.id} 
-                            className="flex items-center gap-3 p-2 bg-white border border-[#DDE2DE] rounded-xl shadow-xs"
-                          >
-                            <img
-                              src={att.download_url}
-                              alt={att.original_filename}
-                              className="w-14 h-10 object-cover rounded-lg border border-[#DDE2DE]"
-                              onError={(e) => {
-                                e.currentTarget.src = "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80";
-                              }}
-                            />
-                            <div>
-                              <span className="text-xs font-bold text-[#191D1B] block truncate max-w-[140px]">
-                                {att.original_filename}
-                              </span>
-                              <span className="text-[11px] text-[#68716D]">
-                                {att.file_size_formatted}
-                              </span>
-                            </div>
-                            <a
-                              href={att.download_url}
-                              download={att.original_filename}
-                              className="p-1.5 text-[#68716D] hover:text-[#126D65] hover:bg-[#F0F2EF] rounded-lg transition-colors"
-                              title="Download"
-                            >
-                              <Download className="w-4 h-4" />
-                            </a>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Visual Inspection Card rendered for assistant image findings */}
-                    {m.visual_inspection && (
-                      <div className="pt-2">
-                        <VisualInspectionCard
-                          inspection={m.visual_inspection}
-                          onOpenArchitecture={() => setIsArchitectureOpen(true)}
-                          onOpenRoadmap={() => setIsPlanModalOpen(true)}
-                          onOpenBenefits={() => setIsBenefitsModalOpen(true)}
-                        />
-                      </div>
-                    )}
-
-                    {/* Visual Representation Card (Part 2: 7 formats with interactive expand & follow-ups) */}
-                    {m.visual_representation && (
-                      <div className="pt-2">
-                        <VisualRepresentationCard
-                          visual={m.visual_representation}
-                          onSelectPrompt={(promptText) => handleSendMessage(promptText)}
-                        />
-                      </div>
-                    )}
-
-                    {/* Interactive Question Chips */}
-                    {m.quick_replies && m.quick_replies.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                        {m.quick_replies.map((reply, rIdx) => (
-                          <button
-                            key={rIdx}
-                            onClick={() => handleSendMessage(reply)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-[#F7F7F4] hover:bg-white hover:border-[#126D65] text-xs font-semibold text-[#191D1B] shadow-xs transition-all"
-                          >
-                            <FileText className="w-3.5 h-3.5 text-[#126D65]" />
-                            <span>{reply}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Human-readable local timestamp */}
-                    <div className={`text-[10px] text-[#8E9893] px-1 ${isUser ? 'text-right' : 'text-left'}`}>
-                      {formatLocalTimestamp(m.created_at)}
-                    </div>
-                  </div>
-
-                  {/* Right avatar for User */}
-                  {isUser && (
-                    <div className="w-8 h-8 rounded-xl bg-[#F0F2EF] text-[#68716D] flex items-center justify-center shrink-0 border border-[#DDE2DE]">
-                      <User className="w-4 h-4" />
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          {loading && (
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-xl bg-[#126D65] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Sparkles className="w-4 h-4 animate-spin text-white" />
-              </div>
-              <div className="bg-white border border-[#DDE2DE] rounded-2xl rounded-tl-xs px-4 py-3 shadow-xs">
-                <div className="flex items-center gap-1.5 text-xs text-[#68716D]">
-                  <span className="w-2 h-2 rounded-full bg-[#126D65] animate-pulse"></span>
-                  <span>CALDIM Intelligence synthesizing recommendations...</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Active FIFO Queue Banner */}
-        {queueItems.some(it => it.status === 'queued' || it.status === 'processing') && (
-          <div className="px-4 py-2 bg-[#F0F4F4] border-t border-[#DDE2DE] flex items-center justify-between text-xs text-[#191D1B] shrink-0">
+          <div className="hidden sm:flex flex-col">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#126D65] animate-ping" />
-              <span className="font-semibold text-[#104E49]">FIFO Queue Active:</span>
-              <span className="text-[#68716D]">
-                {queueItems.some(i => i.status === 'processing') ? 'AI analyzing current turn in sequence...' : 'Preparing next turn...'}
-                {queueItems.filter(i => i.status === 'queued').length > 0 && ` (${queueItems.filter(i => i.status === 'queued').length} more queued)`}
-              </span>
+              <h1 className="text-xs sm:text-sm font-bold text-[#191D1B] leading-none">IntelliSolve AI</h1>
             </div>
-            <div className="text-[11px] text-[#126D65] font-semibold bg-white px-2 py-0.5 rounded-md border border-[#DDE2DE] shadow-xs">
-              Sequential Turn Control
-            </div>
+            <p className="text-[10px] sm:text-[11px] text-[#68716D] mt-0.5 leading-none">
+              Industrial Technology & Operations Advisor
+            </p>
           </div>
-        )}
+        </div>
 
-        {/* Bottom Input Composer */}
-        <div className="p-4 border-t border-[#DDE2DE] bg-white shrink-0">
-          <div className="relative flex items-center gap-2">
-            {/* Attachment Button */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setIsAttachmentMenuOpen(!isAttachmentMenuOpen)}
-                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
-                  isAttachmentMenuOpen 
-                    ? 'bg-[#126D65] text-white' 
-                    : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-                }`}
-                title="Attach document or image"
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
+        {/* Right: Expo Badge, Live Pill, Bell, Visitor Profile Dropdown */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* Expo Identification Pill */}
+          <div className="hidden lg:flex items-center px-3 py-1 rounded-full bg-[#F0F2EF] text-[#3E4844] text-xs font-semibold">
+            <span>PSG Alumni Expo 2026</span>
+          </div>
 
-              {/* Attachment Choice Popup Menu */}
-              {isAttachmentMenuOpen && (
-                <div className="absolute left-0 bottom-12 w-64 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-2 z-30 animate-in fade-in zoom-in-95 duration-100">
-                  <div className="text-[11px] font-bold text-[#68716D] px-2 py-1 uppercase tracking-wider">
-                    Add File
-                  </div>
+          {/* Live Consultation Status Pill */}
+          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E8F2F0] border border-[#126D65]/20 text-[#126D65] text-xs font-semibold">
+            <span className="w-2 h-2 rounded-full bg-[#126D65] animate-pulse" />
+            <span className="hidden xs:inline">Live Consultation</span>
+          </div>
+
+          {/* Notification Bell */}
+          <button 
+            onClick={() => alert("All industrial AI advisory channels operational. Connected to PSG Alumni Expo 2026 Session.")}
+            className="p-2 rounded-full text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF] transition-colors relative cursor-pointer"
+            title="Notifications"
+          >
+            <Bell className="w-4 h-4" />
+          </button>
+
+          {/* Current Visitor Profile & Action Menu */}
+          <div className="relative" ref={profileDropdownRef}>
+            <button
+              onClick={() => setIsProfileDropdownOpen(!isProfileDropdownOpen)}
+              className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full hover:bg-[#F0F2EF] transition-colors cursor-pointer border border-transparent hover:border-[#DDE2DE]"
+            >
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#126D65] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
+                {visitor.full_name?.charAt(0).toUpperCase() || 'V'}
+              </div>
+              <span className="text-xs font-semibold text-[#191D1B] max-w-[120px] sm:max-w-[180px] truncate hidden sm:inline">
+                {visitor.full_name} ({visitor.company_name})
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#68716D]" />
+            </button>
+
+            {/* Dropdown Menu */}
+            {isProfileDropdownOpen && (
+              <div className="absolute right-0 top-11 w-72 bg-white border border-[#DDE2DE] rounded-2xl shadow-xl p-2 z-40 animate-in fade-in zoom-in-95 duration-100">
+                <div className="p-3 border-b border-[#DDE2DE] bg-[#F7F7F4]/60 rounded-xl mb-1">
+                  <div className="font-bold text-xs text-[#191D1B]">{visitor.full_name}</div>
+                  <div className="text-[11px] text-[#68716D] truncate">{visitor.company_name} • {visitor.industry || 'Industrial'}</div>
+                  <div className="text-[10px] text-[#8E9893] mt-1">Session Day {session.expo_day_number || 1} • {visitor.designation || 'Visitor'}</div>
+                </div>
+
+                {/* Consultation Shortcuts */}
+                <div className="space-y-0.5 py-1">
                   <button
                     onClick={() => {
-                      setIsAttachmentMenuOpen(false);
-                      desktopFileInputRef.current?.click();
+                      setIsProfileDropdownOpen(false);
+                      setIsPlanModalOpen(true);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg transition-colors text-left"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
                   >
-                    <Upload className="w-4 h-4 text-[#126D65]" />
-                    <div>
-                      <div>Upload from this device</div>
-                      <div className="text-[10px] text-[#68716D] font-normal">PDF, Word, Excel, JPG, PNG</div>
-                    </div>
+                    <Compass className="w-3.5 h-3.5 text-[#126D65]" />
+                    <span>View Implementation Plan</span>
                   </button>
+
                   <button
                     onClick={() => {
-                      setIsAttachmentMenuOpen(false);
-                      setIsMobileUploadOpen(true);
+                      setIsProfileDropdownOpen(false);
+                      setIsArchitectureOpen(true);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg transition-colors text-left mt-1"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
                   >
-                    <QrCode className="w-4 h-4 text-[#126D65]" />
-                    <div>
-                      <div>Upload from mobile using QR code</div>
-                      <div className="text-[10px] text-[#68716D] font-normal">Instant camera or file sync</div>
-                    </div>
+                    <Layers className="w-3.5 h-3.5 text-[#126D65]" />
+                    <span>View Architecture Blueprint</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setIsProfileDropdownOpen(false);
+                      handleGenerateProposal();
+                    }}
+                    disabled={generatingProposal}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#126D65]" />
+                    <span>{generatingProposal ? 'Generating Proposal...' : 'Executive Solution Proposal'}</span>
                   </button>
                 </div>
-              )}
-            </div>
 
-            {/* Hidden File Input */}
-            <input
-              type="file"
-              ref={desktopFileInputRef}
-              onChange={handleDesktopFileUpload}
-              className="hidden"
-              multiple
-              accept=".pdf,.docx,.xlsx,.csv,.png,.jpg,.jpeg,.webp"
-            />
+                <div className="h-[1px] bg-[#DDE2DE] my-1" />
 
-            {/* Textarea Input */}
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendMessage();
-                }
-              }}
-              placeholder="Ask a question, upload a document or image, or describe your challenge..."
-              className="flex-1 bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl px-4 py-2.5 text-xs md:text-sm text-[#191D1B] placeholder-[#8E9893] focus:outline-none focus:border-[#126D65] transition-colors"
-            />
+                {/* Switch Views (Showcase, Staff Dashboard, Knowledge) */}
+                <div className="space-y-0.5 py-1">
+                  {onSelectTab && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setIsProfileDropdownOpen(false);
+                          onSelectTab('showcase');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#68716D] hover:text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5 text-[#126D65]" />
+                        <span>Product Showcase</span>
+                      </button>
 
-            {/* Mic Button */}
-            <button
-              type="button"
-              onClick={handleVoiceToggle}
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
-                isListening 
-                  ? 'bg-rose-500 text-white animate-pulse' 
-                  : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
-              }`}
-              title={isListening ? 'Listening...' : 'Voice input'}
-            >
-              <Mic className="w-4 h-4" />
-            </button>
+                      <button
+                        onClick={() => {
+                          setIsProfileDropdownOpen(false);
+                          onSelectTab('dashboard');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#68716D] hover:text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
+                      >
+                        <TrendingUp className="w-3.5 h-3.5 text-[#126D65]" />
+                        <span>Staff Command Center</span>
+                      </button>
 
-            {/* Send Button */}
-            <button
-              type="button"
-              onClick={() => handleSendMessage()}
-              disabled={!inputText.trim()}
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${
-                inputText.trim()
-                  ? 'bg-[#126D65] hover:bg-[#104E49] text-white shadow-xs cursor-pointer'
-                  : 'bg-[#F0F2EF] text-[#8E9893] cursor-not-allowed'
-              }`}
-              title="Send Message"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 3. RIGHT REGION: Context, Roadmap & Attached Files (width ~320px)          */}
-      {/* ========================================================================= */}
-      <div className="w-80 bg-[#F7F7F4]/40 flex flex-col h-full overflow-y-auto p-4 space-y-4 shrink-0">
-        {/* Card 1: Consultation Context */}
-        <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between pb-2 border-b border-[#DDE2DE]">
-            <div className="flex items-center gap-2">
-              <Target className="w-4 h-4 text-[#126D65]" />
-              <h3 className="text-xs font-bold text-[#191D1B]">Consultation Context</h3>
-            </div>
-            <button
-              onClick={() => setIsEditContextOpen(true)}
-              className="flex items-center gap-1 text-[11px] font-semibold text-[#126D65] hover:text-[#104E49] transition-colors"
-            >
-              <Edit2 className="w-3 h-3" />
-              <span>Edit</span>
-            </button>
-          </div>
-
-          <div className="space-y-2.5 text-xs">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-[#68716D] font-medium">Industry</span>
-              <span className="font-bold text-[#191D1B] text-right">{displayIndustry}</span>
-            </div>
-
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-[#68716D] font-medium">Focus</span>
-              <span className="font-bold text-[#191D1B] text-right">{displayFocus}</span>
-            </div>
-
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-[#68716D] font-medium shrink-0">Known Details</span>
-              <span className="font-medium text-[#191D1B] text-right leading-tight">
-                {displayKnown}
-              </span>
-            </div>
-
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-[#68716D] font-medium">Status</span>
-              <span className="font-bold text-[#126D65] text-right">{displayStatus}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: Implementation Roadmap with Industrial Road Graphic */}
-        <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between pb-2 border-b border-[#DDE2DE]">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-[#126D65]" />
-              <h3 className="text-xs font-bold text-[#191D1B]">Implementation Roadmap</h3>
-            </div>
-            <button
-              onClick={() => setIsPlanModalOpen(true)}
-              className="text-[11px] font-semibold text-[#126D65] hover:text-[#104E49] flex items-center gap-1"
-            >
-              <span>View Full Plan</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          {/* Road graphic leading to industrial facility matching reference image */}
-          <div className="relative rounded-xl overflow-hidden bg-gradient-to-b from-[#E8F2F0] to-[#F7F7F4] border border-[#DDE2DE] p-2 flex items-center justify-between">
-            {/* Road graphic on right */}
-            <svg className="w-full h-16 text-[#126D65]" viewBox="0 0 200 60" fill="none">
-              {/* Sky and distant factory */}
-              <path d="M140 30L160 22V30H175V15L185 20V30H195V45H140V30Z" fill="#126D65" opacity="0.3" />
-              {/* Green landscape curve */}
-              <path d="M0 45C50 35 120 40 200 35V60H0V45Z" fill="#E8F8F0" />
-              {/* Winding perspective road */}
-              <path d="M70 60C90 50 140 45 165 30H175C155 45 110 52 90 60Z" fill="#68716D" opacity="0.4" />
-              {/* Centerline dashes */}
-              <path d="M80 60L95 55M105 52L120 48M130 45L145 40" stroke="#FFFFFF" strokeWidth="1.5" strokeDasharray="3 3" />
-            </svg>
-          </div>
-
-          {/* Dynamic Roadmap Phases from consultationState.implementation_roadmap */}
-          <div className="space-y-3 pt-1">
-            {consultationState?.implementation_roadmap && consultationState.implementation_roadmap.length > 0 ? (
-              consultationState.implementation_roadmap.map((phase: any, idx: number) => {
-                const isCompleted = phase.status === 'completed' || (idx === 0 && currentStep >= 3);
-                const IconComponent = idx === 0 ? CheckCircle2 : idx === 1 ? Box : idx === 2 ? Settings : Rocket;
-                return (
-                  <div key={idx} className="flex items-start gap-2.5">
-                    <div className={`w-5 h-5 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                      isCompleted ? 'bg-[#E8F8F0] text-[#16A34A]' : 'bg-[#E8F2F0] text-[#126D65]'
-                    }`}>
-                      <IconComponent className="w-3.5 h-3.5" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-[#191D1B]">
-                        {phase.title || `Phase ${phase.phase_number || idx + 1} — ${phase.name || 'Assessment'}`}{' '}
-                        {phase.duration && <span className="text-[#68716D] font-normal">({phase.duration})</span>}
-                      </div>
-                      <div className="text-[11px] text-[#68716D] leading-tight mt-0.5">
-                        {phase.description}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="p-3 rounded-xl bg-[#F7F7F4] border border-[#DDE2DE] text-center space-y-1">
-                <Clock className="w-4 h-4 text-[#8E9893] mx-auto" />
-                <div className="text-xs font-semibold text-[#191D1B]">Roadmap Formulation Pending</div>
-                <div className="text-[11px] text-[#68716D] leading-tight">
-                  A tailored 4-phase rollout roadmap will be automatically generated as requirements and technical integration points are diagnosed.
+                      <button
+                        onClick={() => {
+                          setIsProfileDropdownOpen(false);
+                          onSelectTab('knowledge');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#68716D] hover:text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg text-left cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-[#126D65]" />
+                        <span>Knowledge Base Admin</span>
+                      </button>
+                    </>
+                  )}
                 </div>
+
+                <div className="h-[1px] bg-[#DDE2DE] my-1" />
+
+                <button
+                  onClick={() => {
+                    setIsProfileDropdownOpen(false);
+                    onResetSession();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg text-left cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-rose-500" />
+                  <span>End Session & Reset Kiosk</span>
+                </button>
               </div>
             )}
           </div>
         </div>
+      </header>
 
-        {/* Card 3: Attached Files (N) */}
-        <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between pb-2 border-b border-[#DDE2DE]">
-            <div className="flex items-center gap-2">
-              <Paperclip className="w-4 h-4 text-[#126D65]" />
-              <h3 className="text-xs font-bold text-[#191D1B]">
-                Attached Files ({attachedDocuments.length})
-              </h3>
-            </div>
-            <button
-              onClick={() => desktopFileInputRef.current?.click()}
-              className="text-[11px] font-semibold text-[#126D65] hover:text-[#104E49]"
-            >
-              + Add
-            </button>
-          </div>
+      {/* ========================================================= */}
+      {/* MAIN WORKSPACE BODY: Sidebar + Full-Width Central Chat     */}
+      {/* ========================================================= */}
+      <div className="flex-1 flex w-full overflow-hidden min-h-0 relative">
+        {/* 1. LEFT REGION: Collapsible Chat History Sidebar */}
+        <ChatHistorySidebar
+          currentConversationId={activeConversationId}
+          onSelectConversation={handleSelectConversation}
+          onNewChat={handleNewChat}
+          onSelectTab={onSelectTab}
+        />
 
-          <div className="space-y-2">
-            {attachedDocuments.length === 0 ? (
-              <div className="py-4 text-center text-xs text-[#8E9893]">
-                No files attached yet. Click + Add or use the composer paperclip to attach files.
-              </div>
-            ) : (
-              attachedDocuments.map((doc) => {
-              const isImg = doc.is_image || ['.jpg', '.jpeg', '.png', '.webp'].includes(doc.file_extension?.toLowerCase());
+        {/* 2. CENTER REGION: Full-Screen Chat Workspace (No Right Panel) */}
+        <main className="flex-1 flex flex-col h-full overflow-hidden bg-white min-w-0 relative">
+          {/* Scrollable Conversation Messages Stream */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 md:px-8 py-6 space-y-6 scroll-smooth">
+            <div className="max-w-4xl lg:max-w-5xl mx-auto w-full space-y-6">
+              {messages.map((m, idx) => {
+                const isUser = m.role === 'user';
 
-              return (
-                <div
-                  key={doc.id}
-                  className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[#DDE2DE] bg-[#F7F7F4]/60 hover:bg-white transition-all group"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {/* Thumbnail preview */}
-                    {isImg ? (
-                      <img
-                        src={doc.download_url}
-                        alt={doc.original_filename}
-                        className="w-10 h-10 rounded-lg object-cover border border-[#DDE2DE] shrink-0"
-                        onError={(e) => {
-                          e.currentTarget.src = "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80";
-                        }}
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-lg bg-[#E8F2F0] text-[#126D65] flex items-center justify-center shrink-0">
-                        <FileText className="w-5 h-5" />
+                return (
+                  <div key={m.id} className="space-y-1">
+                    {/* Message Bubble Container */}
+                    <div className={`flex items-start gap-3.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                      {/* Assistant Avatar on Left */}
+                      {!isUser && (
+                        <div className="w-8 h-8 rounded-xl bg-[#126D65] text-white flex items-center justify-center shrink-0 shadow-xs border border-[#126D65]/20 mt-1">
+                          <Bot className="w-4 h-4 text-white" />
+                        </div>
+                      )}
+
+                      {/* Main Bubble Card */}
+                      <div className={`space-y-3 min-w-0 ${isUser ? 'max-w-[85%]' : 'flex-1 max-w-full'}`}>
+                        <div className={`rounded-2xl shadow-xs transition-all ${
+                          isUser 
+                            ? 'bg-white border border-[#DDE2DE] px-5 py-3 text-sm text-[#191D1B]' 
+                            : 'bg-white border border-[#DDE2DE] p-5 sm:p-6 text-sm text-[#191D1B]'
+                        }`}>
+                          {/* Assistant Advisory Source Badge (Matching Screenshot) */}
+                          {!isUser && (
+                            <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200/80 text-amber-800 font-semibold text-[11px] shadow-xs">
+                                <Sparkles className="w-3 h-3 text-amber-600" />
+                                Independent Consultative Advisory
+                              </span>
+                              <span className="text-[11px] text-[#8E9893]">
+                                Source: Independent Business Reasoning & Operational Consultation Context
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Render Content */}
+                          {isUser ? (
+                            <div className="whitespace-pre-wrap leading-relaxed">{m.content}</div>
+                          ) : (
+                            <>
+                              <MarkdownRenderer content={m.content} />
+                              {m.metadata?.is_error && (
+                                <div className="mt-4 pt-3 border-t border-rose-200 flex flex-wrap items-center justify-between gap-3 bg-rose-50/60 p-3 rounded-xl">
+                                  <div className="flex items-center gap-2 text-rose-700 text-xs font-medium">
+                                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                                    <span>{m.metadata?.error_details || 'AI reasoning service temporarily unavailable.'}</span>
+                                  </div>
+                                  <button
+                                    onClick={() => {
+                                      const queuedId = m.metadata?.queued_id;
+                                      if (queuedId) {
+                                        handleRetryQueuedMessage(queuedId);
+                                      } else {
+                                        const prevUserMsg = messages.slice(0, idx).reverse().find(msg => msg.role === 'user');
+                                        if (prevUserMsg) handleSendMessage(prevUserMsg.content);
+                                      }
+                                    }}
+                                    disabled={retryingId === m.metadata?.queued_id}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs shadow-xs cursor-pointer transition-colors ml-auto"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                    <span>{retryingId === m.metadata?.queued_id ? 'Retrying...' : 'Retry Generation'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+
+                          {/* Queue Status Pill for User Turns */}
+                          {isUser && (() => {
+                            const qItem = queueItems.find(q => 
+                              q.user_message_id === m.id || 
+                              (m.queued_id && q.id === m.queued_id)
+                            );
+                            const currentStatus = qItem?.status || m.queue_status;
+
+                            if (currentStatus === 'queued') {
+                              const pos = queueItems.filter(q => q.status === 'queued' && q.sequence_number <= (qItem?.sequence_number || m.sequence_number || 1)).length;
+                              return (
+                                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[11px] font-medium w-fit ml-auto mt-2 shadow-xs">
+                                  <Clock className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
+                                  <span>Queued (Position #{pos || 1})</span>
+                                </div>
+                              );
+                            }
+
+                            if (currentStatus === 'processing') {
+                              return (
+                                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-700 text-[11px] font-medium w-fit ml-auto mt-2 shadow-xs">
+                                  <Sparkles className="w-3.5 h-3.5 text-teal-600 animate-spin" />
+                                  <span>Processing with AI...</span>
+                                </div>
+                              );
+                            }
+
+                            if (currentStatus === 'failed') {
+                              return (
+                                <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium w-fit ml-auto mt-2 shadow-xs">
+                                  <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                                  <span>Delivery interrupted</span>
+                                  <button
+                                    onClick={() => {
+                                      if (qItem) {
+                                        handleRetryQueuedMessage(qItem.id);
+                                      } else {
+                                        handleSendMessage(m.content);
+                                      }
+                                    }}
+                                    disabled={retryingId === qItem?.id}
+                                    className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[10px] shadow-xs cursor-pointer"
+                                  >
+                                    <span>Retry</span>
+                                  </button>
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </div>
+
+                        {/* Inline Solution Presentation Card (Generated on-demand upon explicit visual request) */}
+                        {!isUser && m.visual_representation && (
+                          <div className="w-full pt-1">
+                            <VisualRepresentationCard
+                              visual={m.visual_representation}
+                              onSelectPrompt={(promptText) => handleSendMessage(promptText)}
+                            />
+                          </div>
+                        )}
+
+                        {/* Interactive Follow-up Question Chips */}
+                        {!isUser && m.quick_replies && m.quick_replies.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1 pl-1">
+                            {m.quick_replies.map((reply, rIdx) => (
+                              <button
+                                key={rIdx}
+                                onClick={() => handleSendMessage(reply)}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#DDE2DE] bg-[#F7F7F4] hover:bg-white hover:border-[#126D65] text-xs font-semibold text-[#191D1B] shadow-xs transition-all cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-[#126D65]" />
+                                <span>{reply}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Human-readable local timestamp */}
+                        <div className={`text-[10px] text-[#8E9893] px-2 ${isUser ? 'text-right' : 'text-left'}`}>
+                          {formatLocalTimestamp(m.created_at)}
+                        </div>
                       </div>
-                    )}
 
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#191D1B] truncate max-w-[130px]">
-                        {doc.original_filename}
-                      </div>
-                      <div className="text-[10px] text-[#68716D]">
-                        {doc.file_extension?.replace('.', '').toUpperCase()} • {doc.file_size_formatted || `${(doc.file_size / 1024).toFixed(0)} KB`}
-                      </div>
+                      {/* User Avatar on Right */}
+                      {isUser && (
+                        <div className="w-8 h-8 rounded-xl bg-gray-100 text-gray-700 flex items-center justify-center shrink-0 border border-[#DDE2DE] mt-1 shadow-xs">
+                          <User className="w-4 h-4 text-gray-600" />
+                        </div>
+                      )}
                     </div>
                   </div>
+                );
+              })}
 
-                  {/* Action Icons */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => setPreviewDocument(doc)}
-                      className="p-1 rounded text-[#68716D] hover:text-[#126D65] hover:bg-[#F0F2EF]"
-                      title="Preview"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                    </button>
-                    <a
-                      href={doc.download_url}
-                      download={doc.original_filename}
-                      className="p-1 rounded text-[#68716D] hover:text-[#126D65] hover:bg-[#F0F2EF]"
-                      title="Download"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </a>
-                    <button
-                      onClick={() => handleDeleteDocument(doc.id, doc.original_filename)}
-                      className="p-1 rounded text-[#68716D] hover:text-rose-600 hover:bg-rose-50"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+              {/* Real-time AI Synthesizing Status */}
+              {loading && (
+                <div className="flex items-center gap-3.5">
+                  <div className="w-8 h-8 rounded-xl bg-[#126D65] text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Sparkles className="w-4 h-4 animate-spin text-white" />
+                  </div>
+                  <div className="bg-white border border-[#DDE2DE] rounded-2xl px-5 py-3.5 shadow-xs">
+                    <div className="flex items-center gap-2 text-xs text-[#68716D]">
+                      <span className="w-2 h-2 rounded-full bg-[#126D65] animate-pulse" />
+                      <span className="font-medium text-[#191D1B]">CALDIM Intelligence synthesizing recommendations...</span>
+                    </div>
                   </div>
                 </div>
-              );
-            }))}
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
           </div>
-        </div>
+
+          {/* Active FIFO Queue Banner */}
+          {queueItems.some(it => it.status === 'queued' || it.status === 'processing') && (
+            <div className="px-6 py-2 bg-[#F0F4F4] border-t border-[#DDE2DE] flex items-center justify-between text-xs text-[#191D1B] shrink-0">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#126D65] animate-ping" />
+                <span className="font-semibold text-[#104E49]">FIFO Queue Active:</span>
+                <span className="text-[#68716D]">
+                  {queueItems.some(i => i.status === 'processing') ? 'AI analyzing current turn in sequence...' : 'Preparing next turn...'}
+                  {queueItems.filter(i => i.status === 'queued').length > 0 && ` (${queueItems.filter(i => i.status === 'queued').length} more queued)`}
+                </span>
+              </div>
+              <div className="text-[11px] text-[#126D65] font-semibold bg-white px-2.5 py-0.5 rounded-md border border-[#DDE2DE] shadow-xs">
+                Sequential Turn Control
+              </div>
+            </div>
+          )}
+
+          {/* Fixed-Bottom Message Composer (Matching Reference Screenshot) */}
+          <div className="border-t border-[#DDE2DE] bg-white px-4 sm:px-6 py-3.5 shrink-0 z-10">
+            <div className="max-w-4xl lg:max-w-5xl mx-auto w-full">
+              {/* Attachment Preview Chips Drawer */}
+              {attachedDocuments.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-2 no-scrollbar">
+                  {attachedDocuments.map((doc) => {
+                    const isImg = doc.is_image || ['.jpg', '.jpeg', '.png', '.webp'].includes(doc.file_extension?.toLowerCase());
+                    return (
+                      <div
+                        key={doc.id}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-[#DDE2DE] bg-[#F7F7F4] text-xs shrink-0"
+                      >
+                        {isImg ? (
+                          <span className="text-[#126D65] font-semibold">🖼️</span>
+                        ) : (
+                          <FileText className="w-3.5 h-3.5 text-[#126D65]" />
+                        )}
+                        <span className="text-xs font-medium text-[#191D1B] max-w-[140px] truncate">{doc.original_filename}</span>
+                        <button
+                          onClick={() => setPreviewDocument(doc)}
+                          className="text-[#68716D] hover:text-[#126D65]"
+                          title="Preview"
+                        >
+                          <Eye className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteDocument(doc.id, doc.original_filename)}
+                          className="text-[#8E9893] hover:text-rose-600"
+                          title="Remove"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Composer Input Box */}
+              <div className="relative rounded-2xl border border-[#DDE2DE] bg-[#F7F7F4]/90 focus-within:bg-white focus-within:border-[#126D65] focus-within:ring-1 focus-within:ring-[#126D65] transition-all p-2 flex items-center gap-2 shadow-xs">
+                {/* Attachment Button */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsAttachmentMenuOpen(!isAttachmentMenuOpen)}
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                      isAttachmentMenuOpen 
+                        ? 'bg-[#126D65] text-white' 
+                        : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
+                    }`}
+                    title="Attach document or image"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+
+                  {/* Attachment Choice Popup Menu */}
+                  {isAttachmentMenuOpen && (
+                    <div className="absolute left-0 bottom-12 w-64 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-2 z-30 animate-in fade-in zoom-in-95 duration-100">
+                      <div className="text-[11px] font-bold text-[#68716D] px-2 py-1 uppercase tracking-wider">
+                        Add File
+                      </div>
+                      <button
+                        onClick={() => {
+                          setIsAttachmentMenuOpen(false);
+                          desktopFileInputRef.current?.click();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg transition-colors text-left cursor-pointer"
+                      >
+                        <Upload className="w-4 h-4 text-[#126D65]" />
+                        <div>
+                          <div>Upload from this device</div>
+                          <div className="text-[10px] text-[#68716D] font-normal">PDF, Word, Excel, JPG, PNG</div>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setIsAttachmentMenuOpen(false);
+                          setIsMobileUploadOpen(true);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F7F7F4] rounded-lg transition-colors text-left mt-1 cursor-pointer"
+                      >
+                        <QrCode className="w-4 h-4 text-[#126D65]" />
+                        <div>
+                          <div>Upload from mobile using QR code</div>
+                          <div className="text-[10px] text-[#68716D] font-normal">Instant camera or file sync</div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Hidden File Input */}
+                <input
+                  type="file"
+                  ref={desktopFileInputRef}
+                  onChange={handleDesktopFileUpload}
+                  className="hidden"
+                  multiple
+                  accept=".pdf,.docx,.xlsx,.csv,.png,.jpg,.jpeg,.webp"
+                />
+
+                {/* Multiline auto-expanding textarea */}
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={inputText}
+                  onChange={(e) => {
+                    setInputText(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSendMessage();
+                    }
+                  }}
+                  placeholder="Ask a follow-up question, upload a document or image..."
+                  className="flex-1 bg-transparent text-xs sm:text-sm text-[#191D1B] placeholder-[#8E9893] outline-none resize-none max-h-32 leading-relaxed px-2 py-1"
+                />
+
+                {/* Voice Input Mic Button */}
+                <button
+                  type="button"
+                  onClick={handleVoiceToggle}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    isListening 
+                      ? 'bg-rose-500 text-white animate-pulse' 
+                      : 'text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF]'
+                  }`}
+                  title={isListening ? 'Listening...' : 'Voice input'}
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+
+                {/* Send Button (Solid Green Pill) */}
+                <button
+                  type="button"
+                  onClick={() => handleSendMessage()}
+                  disabled={!inputText.trim()}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${
+                    inputText.trim()
+                      ? 'bg-[#126D65] hover:bg-[#104E49] text-white shadow-xs cursor-pointer'
+                      : 'bg-[#F0F2EF] text-[#8E9893] cursor-not-allowed opacity-50'
+                  }`}
+                  title="Send Message (Enter)"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
       </div>
 
       {/* ========================================================= */}
-      {/* 4. MODALS & SLIDEOUT PANELS                               */}
+      {/* MODALS & OVERLAYS (Preserved Underlying Architecture)      */}
       {/* ========================================================= */}
       <EditContextModal
         isOpen={isEditContextOpen}
         onClose={() => setIsEditContextOpen(false)}
         conversationId={activeConversationId}
         currentState={consultationState}
-        onStateUpdated={(newState) => setConsultationState(newState)}
+        onStateUpdated={(newState: ConsultationState) => setConsultationState(newState)}
       />
 
       <ImplementationPlanModal
@@ -1077,7 +1000,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
               <h3 className="text-sm font-bold text-[#191D1B]">Estimated Benefits & Operational ROI</h3>
               <button
                 onClick={() => setIsBenefitsModalOpen(false)}
-                className="w-7 h-7 rounded-lg text-[#68716D] hover:bg-[#F0F2EF] flex items-center justify-center"
+                className="w-7 h-7 rounded-lg text-[#68716D] hover:bg-[#F0F2EF] flex items-center justify-center cursor-pointer"
               >
                 ✕
               </button>
@@ -1103,7 +1026,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
             <div className="mt-5 flex justify-end">
               <button
                 onClick={() => setIsBenefitsModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#126D65] hover:bg-[#104E49] rounded-lg"
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#126D65] hover:bg-[#104E49] rounded-lg cursor-pointer"
               >
                 Close
               </button>
@@ -1141,3 +1064,4 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   );
 };
 
+export default ConsultationChat;

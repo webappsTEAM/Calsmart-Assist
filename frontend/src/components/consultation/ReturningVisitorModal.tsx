@@ -19,11 +19,11 @@ export const ReturningVisitorModal: React.FC<ReturningVisitorModalProps> = ({
   const [step, setStep] = useState<'identifier' | 'otp'>('identifier');
   const [identifier, setIdentifier] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [testOtpHide, setTestOtpHide] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notRegistered, setNotRegistered] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+  const [devOtp, setDevOtp] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -32,18 +32,22 @@ export const ReturningVisitorModal: React.FC<ReturningVisitorModalProps> = ({
     setError(null);
     setNotRegistered(false);
 
-    const cleanEmailOrPhone = identifier.trim();
-    if (!cleanEmailOrPhone) {
-      setError('Please provide your registered email address or mobile number.');
+    const cleanEmail = identifier.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Please provide a valid registered email address.');
       return;
     }
 
     try {
       setLoading(true);
-      const res = await api.requestOtp(cleanEmailOrPhone, 'return_visit');
+      const res = await api.requestOtp(cleanEmail, 'return_visit');
       if (res.success) {
-        setTestOtpHide(res.test_otp || '123456');
         setCooldown(res.cooldown_seconds || 45);
+        if ((res as any).dev_otp) {
+          setDevOtp((res as any).dev_otp);
+        } else {
+          setDevOtp(null);
+        }
         setStep('otp');
       } else {
         if ((res as any).is_registered === false) {
@@ -135,12 +139,12 @@ export const ReturningVisitorModal: React.FC<ReturningVisitorModalProps> = ({
           <form onSubmit={handleRequestOtp} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#191D1B] mb-1.5">
-                Registered Email Address (or Mobile Number) *
+                Registered Email Address *
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#8E9893]" />
                 <input
-                  type="text"
+                  type="email"
                   required
                   value={identifier}
                   onChange={(e) => {
@@ -148,12 +152,12 @@ export const ReturningVisitorModal: React.FC<ReturningVisitorModalProps> = ({
                     setNotRegistered(false);
                     setError(null);
                   }}
-                  placeholder="e.g. name@company.com or +91 98421 00000"
+                  placeholder="e.g. name@company.com"
                   className="w-full pl-9 pr-3.5 py-2.5 bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl text-xs text-[#191D1B] placeholder-[#939D98] focus:outline-none focus:border-[#126D65] font-medium"
                 />
               </div>
               <p className="text-[11px] text-[#8E9893] mt-1">
-                We'll dispatch a secure one-time passcode to verify your identity.
+                We'll dispatch a secure one-time passcode to your email to verify your identity.
               </p>
             </div>
 
@@ -198,12 +202,25 @@ export const ReturningVisitorModal: React.FC<ReturningVisitorModalProps> = ({
               <p className="text-[11px] text-[#68716D]">
                 Enter the 6-digit code sent to <strong className="text-[#191D1B]">{identifier}</strong>.
               </p>
-              {testOtpHide && (
-                <div className="inline-block mt-1 px-2.5 py-0.5 rounded bg-white text-[11px] text-[#126D65] border border-[#DDE2DE] font-mono">
-                  Test OTP: <strong>{testOtpHide}</strong> (or 123456)
-                </div>
-              )}
             </div>
+
+            {devOtp && (
+              <div className="p-3 rounded-xl bg-[#FEF9EE] border border-[#F6DE95] text-xs text-[#7A4B04] space-y-1">
+                <div className="font-semibold flex items-center justify-between">
+                  <span>Development Mode PIN Available:</span>
+                  <button
+                    type="button"
+                    onClick={() => setOtpCode(devOtp)}
+                    className="text-[#126D65] font-bold underline hover:opacity-80"
+                  >
+                    Auto-fill PIN
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#8C5D07]">
+                  Backend SMTP password not configured in <code>.env</code>. Test PIN: <strong className="font-mono text-xs tracking-widest text-[#191D1B] bg-white px-2 py-0.5 rounded border border-[#F6DE95]">{devOtp}</strong>
+                </p>
+              </div>
+            )}
 
             <div>
               <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">6-Digit Verification Code</label>

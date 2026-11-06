@@ -10,6 +10,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Install python dependencies
@@ -19,10 +20,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend codebase
 COPY backend/ /app/
 
-# Create media and static folders
-RUN mkdir -p /app/media /app/staticfiles
+# Copy and set up entrypoint
+COPY docker/entrypoint.backend.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+# Create media, logs, and static folders
+RUN mkdir -p /app/media /app/private_media /app/staticfiles /app/logs
 
 EXPOSE 8000
 
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+ENTRYPOINT ["/app/entrypoint.sh"]
 
+# Production WSGI server with Gunicorn
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "--timeout", "120", "config.wsgi:application"]

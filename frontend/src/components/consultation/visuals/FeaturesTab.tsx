@@ -28,9 +28,9 @@ export const FeaturesTab: React.FC<FeaturesTabProps> = ({
             {group.features.map((feat, fIdx) => (
               <div
                 key={fIdx}
-                className="bg-white border border-[#DDE2DE] rounded-xl p-3.5 space-y-2.5 hover:border-[#126D65] transition-all shadow-2xs flex flex-col justify-between"
+                className="bg-white border border-[#DDE2DE] rounded-xl p-4 space-y-3 hover:border-[#126D65] transition-all shadow-2xs flex flex-col justify-between"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <h4 className="text-xs font-bold text-[#191D1B] leading-snug">{feat.name}</h4>
                     <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#E8F2F0] text-[#104E49] border border-[#C2DCD7] shrink-0">
@@ -44,7 +44,7 @@ export const FeaturesTab: React.FC<FeaturesTabProps> = ({
                 </div>
 
                 {/* Structured Metadata (Inputs, Outputs, Dependencies) */}
-                <div className="space-y-1.5 pt-2 border-t border-[#F0F2EF] text-[10px]">
+                <div className="space-y-2 pt-2.5 border-t border-[#F0F2EF] text-[10px]">
                   {feat.inputs && feat.inputs.length > 0 && (
                     <div className="flex items-start gap-1.5">
                       <Upload className="w-3 h-3 text-[#0284C7] shrink-0 mt-0.5" />
@@ -86,30 +86,32 @@ export const FeaturesTab: React.FC<FeaturesTabProps> = ({
                       </div>
                     </div>
                   )}
-                </div>
 
-                {onSelectPrompt && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectPrompt(`How does ${feat.name} integrate with existing workflows?`)}
-                    className="pt-2 border-t border-[#F0F2EF] text-[10px] font-semibold text-[#126D65] hover:underline flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Inspect Integration</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                )}
+                  {onSelectPrompt && (
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onSelectPrompt(`Explain technical implementation and integration for feature: ${feat.name}`)}
+                        className="text-[11px] font-semibold text-[#126D65] hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Ask AI about this feature</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         </div>
       ))}
 
-      {/* Key Takeaways */}
+      {/* Key Architectural Takeaways */}
       {spec.key_takeaways && spec.key_takeaways.length > 0 && (
-        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3">
+        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3.5">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#191D1B] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#126D65]" />
-            Feature Engineering Takeaways
+            Feature Matrix Highlights
           </div>
           <div className="space-y-1">
             {spec.key_takeaways.map((point, idx) => (
@@ -124,4 +126,3 @@ export const FeaturesTab: React.FC<FeaturesTabProps> = ({
     </div>
   );
 };
-

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ChevronDown, ChevronRight, Search, Boxes, Folder, FolderOpen, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search, Boxes, Folder, FolderOpen, ArrowRight, CheckCircle2, ShieldCheck, AlertCircle } from 'lucide-react';
 import type { SolutionPresentationTabSpec, ModulePillar } from '../../../types';
 
 interface ModulesTabProps {
@@ -107,9 +107,9 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-[#191D1B]">{pillar.name}</span>
+                      <h4 className="text-xs font-bold text-[#191D1B]">{pillar.name}</h4>
                       {pillar.badge && (
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#E8F2F0] text-[#104E49] border border-[#C2DCD7]">
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#E8F2F0] text-[#104E49] border border-[#C2DCD7]">
                           {pillar.badge}
                         </span>
                       )}
@@ -120,63 +120,84 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 text-[#68716D]">
-                  <span className="text-[11px] font-mono font-medium hidden sm:inline">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-[#8E9893] hidden sm:inline">
                     {pillar.submodules.length} submodules
                   </span>
-                  {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-[#68716D]" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-[#68716D]" />
+                  )}
                 </div>
               </button>
 
               {/* Submodules Grid */}
               {isExpanded && (
-                <div className="p-3 sm:p-4 bg-white grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 border-t border-[#EAEFED]">
-                  {pillar.submodules.map((sub, sIdx) => (
-                    <div
-                      key={sIdx}
-                      className="p-3 rounded-lg bg-[#FBFBFA] border border-[#EAEFED] hover:border-[#126D65] hover:bg-[#E8F2F0]/20 transition-all flex flex-col justify-between group"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#191D1B]">
-                          <Boxes className="w-3.5 h-3.5 text-[#126D65] shrink-0" />
-                          <span className="leading-tight">{sub.name}</span>
+                <div className="p-3.5 bg-white border-t border-[#EAEFED] space-y-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {pillar.submodules.map((sub, sIdx) => (
+                      <div
+                        key={sIdx}
+                        className="p-3 rounded-lg border border-[#EAEFED] bg-[#FBFBFA] hover:border-[#126D65] hover:bg-[#F9FBFA] transition-all space-y-2 flex flex-col justify-between"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-bold text-xs text-[#191D1B] flex items-center gap-1.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#126D65]" />
+                              {sub.name}
+                            </span>
+                            {sub.standalone !== undefined && (
+                              <span className={`text-[9px] font-medium px-1.5 py-0.5 rounded border shrink-0 ${
+                                sub.standalone
+                                  ? 'bg-[#E8F8F0] text-[#16A34A] border-[#BBF7D0]'
+                                  : 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
+                              }`}>
+                                {sub.standalone ? 'Verified Standalone' : 'Requires Suite'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#4A5550] leading-relaxed pl-3">
+                            {sub.details}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-[#4A5550] leading-relaxed">
-                          {sub.details}
-                        </p>
-                      </div>
 
-                      {onSelectPrompt && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectPrompt(`Explain functional details and architecture for module: ${sub.name}`)}
-                          className="mt-2.5 pt-1.5 border-t border-[#EAEFED] text-[10px] font-semibold text-[#126D65] hover:underline flex items-center justify-between opacity-80 group-hover:opacity-100 cursor-pointer"
-                        >
-                          <span>Explore Capability</span>
-                          <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                        <div className="pt-2 border-t border-[#EAEFED] flex items-center justify-between text-[10px]">
+                          {sub.dependencies && sub.dependencies.length > 0 ? (
+                            <span className="text-[#68716D] truncate max-w-[180px]">
+                              <strong>Dep:</strong> {sub.dependencies.join(', ')}
+                            </span>
+                          ) : (
+                            <span className="text-[#8E9893]">No hard prerequisites</span>
+                          )}
+
+                          {onSelectPrompt && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectPrompt(`Tell me more about the capabilities and deployment of module: ${sub.name}`)}
+                              className="text-[10px] font-semibold text-[#126D65] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <span>Explore</span>
+                              <ArrowRight className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           );
         })}
-
-        {filteredPillars.length === 0 && (
-          <div className="text-center py-8 text-xs text-[#8E9893] bg-[#FBFBFA] border border-[#DDE2DE] rounded-xl">
-            No modules match the filter &quot;{searchQuery}&quot;. Clear search to view all pillars.
-          </div>
-        )}
       </div>
 
-      {/* Key Takeaways */}
+      {/* Key Architectural Takeaways */}
       {spec.key_takeaways && spec.key_takeaways.length > 0 && (
-        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3">
+        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3.5">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#191D1B] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#126D65]" />
-            Enterprise Hierarchy Architecture
+            Module Architecture Takeaways
           </div>
           <div className="space-y-1">
             {spec.key_takeaways.map((point, idx) => (
@@ -191,4 +212,3 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     </div>
   );
 };
-

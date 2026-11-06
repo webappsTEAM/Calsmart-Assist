@@ -41,7 +41,7 @@ from apps.staff.views import (
     DashboardSystemDiagnosticsView,
     DashboardExpoConfigView
 )
-from apps.knowledge.views import KnowledgeDocumentListView, KnowledgeUploadView
+from apps.knowledge.views import KnowledgeDocumentListView, KnowledgeUploadView, KnowledgeDocumentDetailView
 
 def health_check(request):
     return JsonResponse({
@@ -137,6 +137,7 @@ urlpatterns = [
     # Admin Knowledge Base Ingestion
     path('api/v1/admin/knowledge/', KnowledgeDocumentListView.as_view(), name='knowledge_list'),
     path('api/v1/admin/knowledge/upload/', KnowledgeUploadView.as_view(), name='knowledge_upload'),
+    path('api/v1/admin/knowledge/<uuid:doc_id>/', KnowledgeDocumentDetailView.as_view(), name='knowledge_detail'),
 
     # Mobile QR & File Uploads
     path('api/v1/uploads/', include('apps.uploads.urls')),

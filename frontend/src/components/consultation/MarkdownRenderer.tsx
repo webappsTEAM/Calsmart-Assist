@@ -1,0 +1,237 @@
+import React, { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { 
+  Check, 
+  Copy, 
+  Layers, 
+  Target, 
+  Box, 
+  Workflow, 
+  Calendar, 
+  Code, 
+  ExternalLink,
+  ChevronRight
+} from 'lucide-react';
+import { MermaidDiagram } from './MermaidDiagram';
+
+interface MarkdownRendererProps {
+  content: string;
+}
+
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+  // Pre-process any weird characters or sanitize if needed
+  return (
+    <div className="markdown-content text-[#191D1B] text-sm leading-relaxed space-y-3 font-normal selection:bg-[#126D65]/20">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          // H1
+          h1: ({ children }) => (
+            <h1 className="text-xl font-bold text-[#191D1B] tracking-tight mt-6 mb-3 pb-1 border-b border-[#DDE2DE]">
+              {children}
+            </h1>
+          ),
+          // H2
+          h2: ({ children }) => (
+            <h2 className="text-lg font-bold text-[#104E49] tracking-tight mt-5 mb-2.5 flex items-center gap-2">
+              <ChevronRight className="w-4 h-4 text-[#126D65]" />
+              <span>{children}</span>
+            </h2>
+          ),
+          // H3 - Stylized Section Headers matching Reference Design
+          h3: ({ children }) => {
+            const headingText = String(children || '');
+            let IconComponent = Target;
+            if (headingText.includes('Architecture') || headingText.includes('2.')) {
+              IconComponent = Layers;
+            } else if (headingText.includes('Module') || headingText.includes('3.')) {
+              IconComponent = Box;
+            } else if (headingText.includes('Workflow') || headingText.includes('4.')) {
+              IconComponent = Workflow;
+            } else if (headingText.includes('Roadmap') || headingText.includes('Implementation') || headingText.includes('6.')) {
+              IconComponent = Calendar;
+            }
+
+            return (
+              <div className="mt-5 mb-2.5 pt-2">
+                <h3 className="text-base font-bold text-[#126D65] flex items-center gap-2 tracking-tight">
+                  <span className="w-6 h-6 rounded-md bg-[#E8F2F0] text-[#126D65] flex items-center justify-center shrink-0 border border-[#126D65]/20">
+                    <IconComponent className="w-3.5 h-3.5" />
+                  </span>
+                  <span>{children}</span>
+                </h3>
+                <div className="h-[1px] bg-[#DDE2DE] w-full mt-2 mb-3" />
+              </div>
+            );
+          },
+          // H4
+          h4: ({ children }) => (
+            <h4 className="text-sm font-bold text-[#191D1B] mt-4 mb-1.5 tracking-tight">
+              {children}
+            </h4>
+          ),
+          // Paragraphs
+          p: ({ children }) => (
+            <p className="text-sm text-[#191D1B] leading-relaxed mb-3">
+              {children}
+            </p>
+          ),
+          // Unordered Lists
+          ul: ({ children }) => (
+            <ul className="list-disc list-outside pl-5 space-y-1.5 mb-3 text-sm text-[#191D1B]">
+              {children}
+            </ul>
+          ),
+          // Ordered Lists
+          ol: ({ children }) => (
+            <ol className="list-decimal list-outside pl-5 space-y-1.5 mb-3 text-sm text-[#191D1B]">
+              {children}
+            </ol>
+          ),
+          // List Items
+          li: ({ children }) => (
+            <li className="leading-relaxed text-sm text-[#191D1B]">
+              {children}
+            </li>
+          ),
+          // Blockquote
+          blockquote: ({ children }) => (
+            <blockquote className="border-l-4 border-[#126D65] pl-3.5 py-1.5 my-3 bg-[#E8F2F0]/40 text-sm text-[#3E4844] italic rounded-r-lg">
+              {children}
+            </blockquote>
+          ),
+          // Tables (Responsive & Matching Reference Design)
+          table: ({ children }) => (
+            <div className="overflow-x-auto my-4 rounded-xl border border-[#DDE2DE] shadow-xs">
+              <table className="w-full text-xs text-left border-collapse min-w-[500px]">
+                {children}
+              </table>
+            </div>
+          ),
+          thead: ({ children }) => (
+            <thead className="bg-[#E8F2F0] text-[#104E49] border-b border-[#DDE2DE] font-semibold text-xs uppercase tracking-wider">
+              {children}
+            </thead>
+          ),
+          tbody: ({ children }) => (
+            <tbody className="divide-y divide-[#DDE2DE] bg-white">
+              {children}
+            </tbody>
+          ),
+          tr: ({ children }) => (
+            <tr className="hover:bg-[#F7F7F4]/80 transition-colors">
+              {children}
+            </tr>
+          ),
+          th: ({ children }) => (
+            <th className="py-2.5 px-3.5 font-bold text-[#104E49] border-r border-[#DDE2DE]/50 last:border-r-0">
+              {children}
+            </th>
+          ),
+          td: ({ children }) => (
+            <td className="py-2.5 px-3.5 text-[#191D1B] border-r border-[#DDE2DE]/50 last:border-r-0">
+              {children}
+            </td>
+          ),
+          // Code Blocks and Inline Code
+          code: ({ className, children, ...props }) => {
+            const match = /language-(\w+)/.exec(className || '');
+            const isInline = !match && !String(children).includes('\n');
+            const codeString = String(children).replace(/\n$/, '');
+
+            if (isInline) {
+              return (
+                <code className="bg-[#F0F2EF] text-[#126D65] px-1.5 py-0.5 rounded text-xs font-mono border border-[#DDE2DE]" {...props}>
+                  {children}
+                </code>
+              );
+            }
+
+            // High-fidelity Interactive Mermaid Diagram
+            if (match && match[1].toLowerCase() === 'mermaid') {
+              return (
+                <div className="my-4 not-prose">
+                  <MermaidDiagram
+                    code={codeString}
+                    title="Process Architecture Diagram"
+                    badge="INTERACTIVE MERMAID"
+                    heightClass="min-h-[360px] h-[480px]"
+                  />
+                </div>
+              );
+            }
+
+            return (
+              <CodeBlock language={match ? match[1] : 'text'} code={codeString} />
+            );
+          },
+          // Hyperlinks
+          a: ({ href, children }) => (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#126D65] hover:text-[#104E49] underline decoration-[#126D65]/40 hover:decoration-[#104E49] font-medium inline-flex items-center gap-0.5 transition-colors"
+            >
+              <span>{children}</span>
+              <ExternalLink className="w-3 h-3 inline" />
+            </a>
+          ),
+          // Horizontal Rules
+          hr: () => <hr className="border-t border-[#DDE2DE] my-4" />,
+          // Strong / Bold
+          strong: ({ children }) => (
+            <strong className="font-bold text-[#191D1B]">{children}</strong>
+          )
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+};
+
+// Syntax-Highlighted Code Block with Language Badge & Copy Button
+const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="rounded-xl overflow-hidden my-3 border border-[#334155] bg-[#0F172A] text-slate-100 text-xs font-mono shadow-sm">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#1E293B] border-b border-[#334155] text-[11px] text-slate-400">
+        <div className="flex items-center gap-1.5 font-semibold text-slate-300 uppercase tracking-wider">
+          <Code className="w-3.5 h-3.5 text-[#126D65]" />
+          <span>{language || 'code'}</span>
+        </div>
+        <button
+          onClick={handleCopy}
+          className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#334155] text-slate-300 hover:text-white transition-colors"
+          title="Copy code"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-emerald-400">Copied!</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="p-4 overflow-x-auto leading-relaxed">
+        <code>{code}</code>
+      </div>
+    </div>
+  );
+};
+
+export default MarkdownRenderer;

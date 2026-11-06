@@ -32,9 +32,13 @@ from apps.uploads.models import UploadedDocument
 from apps.staff.analytics_service import analytics_service
 from django.core.mail import EmailMultiAlternatives
 from django.conf import settings
+from apps.core.permissions import IsStaffOrSuperAdmin
+
+class StaffBaseView(APIView):
+    permission_classes = [IsStaffOrSuperAdmin]
 
 
-class DashboardMetricsView(APIView):
+class DashboardMetricsView(StaffBaseView):
     """
     Overview master dashboard metrics matching the CALDIM Command Center reference image.
     Supports filtering by expo day (?day_number=1..5 or 'all', or ?day=1..5 or 'all').
@@ -47,7 +51,7 @@ class DashboardMetricsView(APIView):
         return Response(data)
 
 
-class DashboardVisitorsView(APIView):
+class DashboardVisitorsView(StaffBaseView):
     """Directory of all visitors with search, filter, and pagination."""
 
     def get(self, request):
@@ -132,7 +136,7 @@ class DashboardVisitorsView(APIView):
         })
 
 
-class DashboardVisitorDetailView(APIView):
+class DashboardVisitorDetailView(StaffBaseView):
     """Returns deep operational intelligence for a specific visitor, and supports updating permitted fields."""
 
     def get(self, request, visitor_id):
@@ -245,7 +249,7 @@ class DashboardVisitorDetailView(APIView):
         })
 
 
-class DashboardConversationsView(APIView):
+class DashboardConversationsView(StaffBaseView):
     """Lists all consultations across all visitors with search, filtering, and summary analytics."""
 
     def get(self, request):
@@ -303,7 +307,7 @@ class DashboardConversationsView(APIView):
         })
 
 
-class DashboardConversationDetailView(APIView):
+class DashboardConversationDetailView(StaffBaseView):
     """Deep inspection of a single consultation: full transcript, context analysis, attachments, AI metrics."""
 
     def get(self, request, conversation_id):
@@ -404,7 +408,7 @@ class DashboardConversationDetailView(APIView):
         })
 
 
-class DashboardLeadsView(APIView):
+class DashboardLeadsView(StaffBaseView):
     """Pipeline and lead management view with stage tracking and commercial opportunity metrics."""
 
     def get(self, request):
@@ -504,7 +508,7 @@ class DashboardLeadsView(APIView):
         }, status=status.HTTP_201_CREATED)
 
 
-class UpdateLeadStatusView(APIView):
+class UpdateLeadStatusView(StaffBaseView):
     def patch(self, request, lead_id):
         visitor = get_object_or_404(Visitor, id=lead_id)
         new_status = request.data.get('status')
@@ -540,7 +544,7 @@ class UpdateLeadStatusView(APIView):
         })
 
 
-class DashboardApiLimitsView(APIView):
+class DashboardApiLimitsView(StaffBaseView):
     """Returns and updates application-side API quotas, rate limits, and live FIFO queue metrics."""
 
     def get(self, request):
@@ -584,7 +588,7 @@ class DashboardApiLimitsView(APIView):
         })
 
 
-class DashboardApiLogsView(APIView):
+class DashboardApiLogsView(StaffBaseView):
     """Returns paginated ApiUsageLog records for real-time inference and integration monitoring."""
 
     def get(self, request):
@@ -644,7 +648,7 @@ class DashboardApiLogsView(APIView):
         })
 
 
-class DashboardEmailsView(APIView):
+class DashboardEmailsView(StaffBaseView):
     """Full email audit directory with status and real SMTP retry actions."""
 
     def get(self, request):
@@ -729,7 +733,7 @@ class DashboardEmailsView(APIView):
             return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-class DashboardEmailTemplatesView(APIView):
+class DashboardEmailTemplatesView(StaffBaseView):
     """Manages transactional email templates for consultation summaries, proposals, OTPs, etc."""
 
     def get(self, request):
@@ -774,7 +778,7 @@ class DashboardEmailTemplatesView(APIView):
         })
 
 
-class DashboardNotificationsView(APIView):
+class DashboardNotificationsView(StaffBaseView):
     """Administrative alert feed and notification center."""
 
     def get(self, request):
@@ -807,7 +811,7 @@ class DashboardNotificationsView(APIView):
         return Response({'success': True, 'message': 'All notifications marked as read.'})
 
 
-class DashboardReportsPreviewView(APIView):
+class DashboardReportsPreviewView(StaffBaseView):
     """Provides tabular preview and aggregated metrics for reports before download."""
 
     def get(self, request):
@@ -890,7 +894,7 @@ class DashboardReportsPreviewView(APIView):
         })
 
 
-class DashboardReportsExportView(APIView):
+class DashboardReportsExportView(StaffBaseView):
     """Generates standard CSV or JSON reports and writes audit log to ExportAuditLog."""
 
     def get(self, request):
@@ -947,7 +951,7 @@ class DashboardReportsExportView(APIView):
             return JsonResponse({'error': 'Format not supported'}, status=400)
 
 
-class DashboardExportHistoryView(APIView):
+class DashboardExportHistoryView(StaffBaseView):
     """Returns recent report generation audit logs."""
 
     def get(self, request):
@@ -966,7 +970,7 @@ class DashboardExportHistoryView(APIView):
         ])
 
 
-class DashboardSystemDiagnosticsView(APIView):
+class DashboardSystemDiagnosticsView(StaffBaseView):
     """Runs live health diagnostic tests across Database, Media Storage, Gemini AI, and SMTP."""
 
     def get(self, request):
@@ -1059,7 +1063,7 @@ class DashboardSystemDiagnosticsView(APIView):
         })
 
 
-class DashboardExpoConfigView(APIView):
+class DashboardExpoConfigView(StaffBaseView):
     """Expo and Kiosk environment operating parameters."""
 
     def get(self, request):

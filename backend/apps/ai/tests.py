@@ -40,6 +40,12 @@ class ConversationalIntelligenceTests(TestCase):
             name='3D Digital Twin Visualization',
             description='Interactive 3D spatial modeling of warehouse racks, aisles, and real-time pallet density.'
         )
+        # Ensure offline deterministic execution without network latency
+        self._orig_client = ai_orchestrator.client
+        ai_orchestrator.client = None
+
+    def tearDown(self):
+        ai_orchestrator.client = self._orig_client
 
     def test_scenario_1_general_technical_question(self):
         """Test 1: Visitor asks general question 'What is n8n?'. Must answer directly without forcing CALDIM promotion."""
@@ -254,6 +260,481 @@ class ConversationalIntelligenceTests(TestCase):
             self.assertIn('ai_introduction', spec)
             self.assertIn(self.visitor.company_name, spec['ai_introduction'])
             self.assertTrue(len(spec['follow_up_questions']) >= 4)
+
+    def test_technical_explanation_routing_and_no_caldim_promotion(self):
+        """Technical explanation questions must route to technical_explanation, explain mechanics, and have zero CALDIM promotion."""
+        turn = ai_orchestrator.process_turn(self.conversation, "How does a digital twin work?")
+        self.assertEqual(turn.get('intent'), 'technical_explanation')
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'not_applicable')
+        reply = turn.get('reply', '').lower()
+        self.assertTrue('digital twin' in reply)
+        self.assertTrue('telemetry' in reply or 'model' in reply or 'sensor' in reply)
+        self.assertFalse('cal logistics' in reply)
+        self.assertFalse('calems' in reply)
+
+    def test_product_knowledge_approval_workflow_and_rag(self):
+        """Knowledge documents must follow Draft -> Published workflow. Only published documents enter RAG."""
+        from apps.knowledge.models import KnowledgeDocument, KnowledgeChunk
+        from apps.ai.intent_service import IntentType
+
+        # 1. Create a draft document
+        doc = KnowledgeDocument.objects.create(
+            title='Internal Unverified Logistics Notes',
+            source_type='txt',
+            raw_text='Secret Experimental Drone Dispatch capability for CAL Logistics.',
+            status='draft'
+        )
+        KnowledgeChunk.objects.create(
+            document=doc,
+            chunk_index=0,
+            chunk_text='Secret Experimental Drone Dispatch capability for CAL Logistics.'
+        )
+
+        intent_info = {
+            'intent': IntentType.CALDIM_PRODUCT_INQUIRY,
+            'target_product': 'cal logistics'
+        }
+
+        # Draft chunks must NOT be included in RAG
+        rag_text, sources = ai_orchestrator.get_grounded_knowledge("drone dispatch", intent_info)
+        self.assertNotIn("Drone Dispatch", rag_text)
+
+        # 2. Update to published
+        doc.status = 'published'
+        doc.save()
+
+        rag_text_pub, sources_pub = ai_orchestrator.get_grounded_knowledge("drone dispatch", intent_info)
+        self.assertIn("Drone Dispatch", rag_text_pub)
+        self.assertIn(f"Doc: {doc.title}", sources_pub)
+
+    def test_product_claim_validation_layer(self):
+        """Product claim validator enforces standalone WMS qualifications and validates product references."""
+        turn = ai_orchestrator.process_turn(self.conversation, "Can CAL Logistics operate as a standalone WMS?")
+        reply = turn.get('reply', '').lower()
+        self.assertTrue('integrated' in reply or 'unified' in reply or 'confirmation' in reply)
+        # Verify ProductClaimValidator sanitized product fit
+        self.assertIn('product_fit', turn)
+
+
+class ContextAwareVisualizationTests(TestCase):
+    def setUp(self):
+        self.event = ExpoEvent.objects.create(name='PSG Alumni Expo 2026', slug='psg-alumni-expo-2026', is_active=True)
+        self.day = ExpoEventDay.objects.create(event=self.event, day_number=1, theme='Enterprise AI', is_current=True)
+        self.visitor = Visitor.objects.create(
+            full_name='Test Visitor',
+            company_name='Apex Manufacturing',
+            industry='Manufacturing',
+            designation='CTO'
+        )
+        self.session = VisitorSession.objects.create(
+            visitor=self.visitor,
+            expo_event=self.event,
+            expo_day=self.day
+        )
+        self.conversation = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title='Initial Consultation'
+        )
+        self._orig_client = ai_orchestrator.client
+        ai_orchestrator.client = None
+
+    def tearDown(self):
+        ai_orchestrator.client = self._orig_client
+
+    def test_a_hrms_domain_isolation(self):
+        """Test A: HRMS timesheet/payroll query followed by 'Visualize Workflow' generates HRMS workflow with NO warehouse terms."""
+        t1 = ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet + payroll management system for my organization. Tell me all the modules and where I can take inspiration from. Suggest robust systems on the market."
+        )
+        reply1 = t1.get('reply', '')
+        self.assertIn("Solution Overview", reply1)
+        self.assertIn("Complete Functional Module Hierarchy", reply1)
+        self.assertIn("Darwinbox", reply1)
+        self.assertIn("greytHR", reply1)
+        # Strict zero-promotion: product_fit status pending and no CALDIM product pitched
+        self.assertEqual(t1.get('product_fit', {}).get('status'), 'pending')
+
+        # User clicks Visualize Workflow
+        t2 = ai_orchestrator.process_turn(self.conversation, "📐 Visualize Workflow")
+        v_rep = t2.get('visual_representation')
+        self.assertIsNotNone(v_rep)
+        self.assertEqual(v_rep.get('active_tab'), 'workflow')
+        self.assertIn("Attendance", v_rep.get('title'))
+        
+        # Verify with DomainConsistencyValidator
+        from apps.ai.visualization_orchestrator import DomainConsistencyValidator
+        valid, violations = DomainConsistencyValidator.validate_spec('workforce', v_rep)
+        self.assertTrue(valid, f"Workforce diagram must not contain warehouse violations: {violations}")
+
+    def test_b_warehouse_domain_isolation(self):
+        """Test B: Warehouse query followed by 'Visualize Workflow' generates warehouse workflow with NO HRMS terms."""
+        t1 = ai_orchestrator.process_turn(
+            self.conversation,
+            "I need an automated warehouse and inventory management system with bin tracking."
+        )
+        t2 = ai_orchestrator.process_turn(self.conversation, "📐 Visualize Workflow")
+        v_rep = t2.get('visual_representation')
+        self.assertIsNotNone(v_rep)
+        self.assertEqual(v_rep.get('active_tab'), 'workflow')
+        self.assertIn("Warehouse", v_rep.get('title'))
+
+        from apps.ai.visualization_orchestrator import DomainConsistencyValidator
+        valid, violations = DomainConsistencyValidator.validate_spec('warehouse', v_rep)
+        self.assertTrue(valid, f"Warehouse diagram must not contain workforce violations: {violations}")
+
+    def test_c_asset_maintenance_isolation(self):
+        """Test C: Asset maintenance query followed by 'System Architecture' generates CMMS architecture."""
+        t1 = ai_orchestrator.process_turn(
+            self.conversation,
+            "We have frequent machine breakdowns and need a predictive maintenance solution."
+        )
+        t2 = ai_orchestrator.process_turn(self.conversation, "🏛️ System Architecture")
+        v_rep = t2.get('visual_representation')
+        self.assertIsNotNone(v_rep)
+        self.assertEqual(v_rep.get('active_tab'), 'architecture')
+        self.assertIn("Maintenance", v_rep.get('title'))
+
+        from apps.ai.visualization_orchestrator import DomainConsistencyValidator
+        valid, violations = DomainConsistencyValidator.validate_spec('maintenance', v_rep)
+        self.assertTrue(valid, f"Maintenance diagram must not contain violations: {violations}")
+
+    def test_d_context_switching(self):
+        """Test D: HRMS inquiry followed by Warehouse inquiry switches domain immediately."""
+        ai_orchestrator.process_turn(self.conversation, "I need a timesheet + payroll management system.")
+        # Context switch
+        t2 = ai_orchestrator.process_turn(self.conversation, "Actually, I also need a warehouse inventory and dispatch management system.")
+        t3 = ai_orchestrator.process_turn(self.conversation, "📐 Visualize Workflow")
+        v_rep = t3.get('visual_representation')
+        self.assertIsNotNone(v_rep)
+        self.assertIn("Warehouse", v_rep.get('title'))
+
+        from apps.ai.visualization_orchestrator import DomainConsistencyValidator
+        valid, violations = DomainConsistencyValidator.validate_spec('warehouse', v_rep)
+        self.assertTrue(valid, f"Switched warehouse diagram must not contain workforce violations: {violations}")
+
+    def test_e_product_inquiry_isolation(self):
+        """Test E: Product inquiry for CALTIMS uses approved documentation, does not promote CAL Logistics."""
+        turn = ai_orchestrator.process_turn(self.conversation, "Explain CALDIM's CALTIMS product.")
+        reply = turn.get('reply', '')
+        self.assertIn("CALTIMS", reply)
+        self.assertIn("Tool", reply)
+        self.assertNotIn("CAL Logistics", reply)
+        self.assertEqual(turn.get('intent'), 'caldim_product_inquiry')
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+
+    def test_f_general_technical_question_isolation(self):
+        """Test F: General question 'What is n8n?' returns objective explanation with zero CALDIM promotion."""
+        turn = ai_orchestrator.process_turn(self.conversation, "What is n8n?")
+        reply = turn.get('reply', '')
+        self.assertIn("n8n", reply)
+        self.assertNotIn("CAL Logistics", reply)
+        self.assertNotIn("CALems", reply)
+        self.assertNotIn("CALTIMS", reply)
+        self.assertEqual(turn.get('intent'), 'general_knowledge')
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'not_applicable')
+
+    def test_g_market_research_support(self):
+        """Test G: External market research request provides Darwinbox, greytHR, Workday, SAP with clear external distinction."""
+        turn = ai_orchestrator.process_turn(self.conversation, "Which enterprise HRMS systems can I study for inspiration?")
+        reply = turn.get('reply', '')
+        self.assertIn("Darwinbox", reply)
+        self.assertIn("greytHR", reply)
+        self.assertIn("Workday", reply)
+        self.assertIn("SAP SuccessFactors", reply)
+        self.assertNotIn("CAL Logistics", reply)
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'pending')
+
+
+class ConsultationContinuityAndOnDemandVisualizationTests(TestCase):
+    """
+    Mandatory Regression Tests (Tests A through H) for:
+    - On-demand visualization (no auto-rendering on normal questions)
+    - Follow-up question continuity (resolving Phase 4, modules, etc. without restarting discovery)
+    - No repetitive discovery loops on quick-reply selection
+    - Persistent consultation state management & context isolation
+    - Zero context leakage across conversations
+    """
+    def setUp(self):
+        self.event = ExpoEvent.objects.create(name='PSG Alumni Expo 2026', slug='psg-alumni-expo-2026-cont', is_active=True)
+        self.day = ExpoEventDay.objects.create(event=self.event, day_number=1, theme='Industrial Automation', is_current=True)
+        self.visitor = Visitor.objects.create(
+            full_name='Vikram Raman',
+            company_name='Sundaram Fasteners Ltd',
+            industry='Manufacturing',
+            designation='Head of Supply Chain & Operations'
+        )
+        self.session = VisitorSession.objects.create(
+            visitor=self.visitor,
+            expo_event=self.event,
+            expo_day=self.day
+        )
+        self.conversation = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title='New Warehouse Consultation'
+        )
+        self._orig_client = ai_orchestrator.client
+        ai_orchestrator.client = None
+
+    def tearDown(self):
+        ai_orchestrator.client = self._orig_client
+
+    def test_a_initial_warehouse_consultation_structured_text_no_auto_vis(self):
+        """
+        Test A — Initial warehouse consultation:
+        - Input: "I have a warehouse. How can I automate my process?"
+        - Verify text response is structured and complete (8 sections).
+        - Verify visual_representation is None (CRITICAL: no auto-diagram generation).
+        - Verify quick replies contain visualization options.
+        """
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        reply = turn.get('reply', '')
+        self.assertIn("Understanding", reply)
+        self.assertIn("Recommended Solution", reply)
+        self.assertIn("Functional Modules", reply)
+        self.assertIn("Operational Workflow", reply)
+        self.assertIn("Technical Architecture", reply)
+        self.assertIn("Implementation Considerations", reply)
+
+        # CRITICAL: No auto-generated visual representation
+        self.assertIsNone(turn.get('visual_representation'), "Normal business consultation must NOT auto-render visualizations")
+
+        # Contextual visualization options offered in quick replies
+        qr = turn.get('quick_replies', [])
+        self.assertTrue(any("Visualize Workflow" in q for q in qr))
+        self.assertTrue(any("System Architecture" in q for q in qr))
+        self.assertTrue(any("Modules" in q for q in qr))
+        self.assertTrue(any("Roadmap" in q for q in qr))
+
+        # Check ConsultationState persistence
+        state = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state.business_domain, 'warehouse')
+        self.assertTrue(len(state.primary_problem) > 0)
+        self.assertTrue(len(state.proposed_solution) > 0)
+        self.assertTrue(len(state.functional_modules) >= 4)
+
+    def test_b_explicit_visualization_request_on_demand_only(self):
+        """
+        Test B — Explicit visualization request:
+        - Input: "Visualize the warehouse workflow"
+        - Verify visual_representation is generated.
+        - Verify only workflow visualization is generated (active_tab == 'workflow', type == 'workflow').
+        """
+        # First turn: normal question
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        # Second turn: explicit visual request
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Visualize the warehouse workflow"
+        )
+        v_rep = turn.get('visual_representation')
+        self.assertIsNotNone(v_rep, "Explicit visual request MUST generate visual_representation")
+        self.assertEqual(v_rep.get('type'), 'workflow')
+        self.assertEqual(v_rep.get('active_tab'), 'workflow')
+        self.assertIn('workflow', v_rep.get('tabs_data', {}))
+
+        # Check ConsultationState reflects selected visualization
+        state = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state.selected_visualization, 'workflow')
+        self.assertIn('workflow', state.generated_visualizations)
+
+    def test_c_roadmap_follow_up_continuity(self):
+        """
+        Test C — Roadmap follow-up:
+        - Input: "What are the prerequisites, deliverables, and team requirements for Phase 4?"
+        - Verify response describes Phase 4 in detail.
+        - Verify discovery does not restart.
+        - Verify active phase is preserved in consultation state.
+        """
+        # Establish initial consultation context
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        # Ask roadmap follow-up
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "What are the prerequisites, deliverables, and team requirements for Phase 4?"
+        )
+        reply = turn.get('reply', '')
+        self.assertIn("Phase 4", reply)
+        self.assertIn("Prerequisites", reply)
+        self.assertIn("Deliverables", reply)
+        self.assertIn("Team Requirements", reply)
+
+        # Must not restart discovery or ask generic startup questions
+        self.assertNotIn("What is your company name", reply)
+        self.assertNotIn("Tell me about your business", reply)
+        self.assertNotIn("What challenges are you facing", reply)
+
+        # Verify active_roadmap_phase in ConsultationState
+        state = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state.active_roadmap_phase, 4)
+
+    def test_d_quick_reply_selection_substantive_guidance(self):
+        """
+        Test D — Quick-reply selection:
+        - Input: "Scalability & accuracy"
+        - Verify substantive guidance is returned.
+        - Verify discovery does not restart.
+        """
+        # Initial turn
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        # User clicks "Scalability & accuracy"
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Scalability & accuracy"
+        )
+        reply = turn.get('reply', '')
+        self.assertTrue(
+            "scalability" in reply.lower() or "throughput" in reply.lower() or "accuracy" in reply.lower()
+        )
+        # Substantive guidance with architecture/technology, not empty or repetitive discovery
+        self.assertTrue(len(reply) > 200)
+        self.assertNotIn("What is your company name", reply)
+        self.assertNotIn("Tell me about your business", reply)
+
+    def test_e_consecutive_follow_ups_context_preservation(self):
+        """
+        Test E — Consecutive follow-ups:
+        - Consecutive messages: Inventory management → ERP integration → Sync failure → Scaling.
+        - Verify context is preserved across all four messages without loss of domain.
+        """
+        # Step 1: Inventory management
+        t1 = ai_orchestrator.process_turn(
+            self.conversation,
+            "Explain Inventory Management in this warehouse setup"
+        )
+        self.assertIn("Inventory", t1.get('reply', ''))
+
+        # Step 2: ERP integration
+        t2 = ai_orchestrator.process_turn(
+            self.conversation,
+            "Explain ERP Integration for SAP and Tally"
+        )
+        r2 = t2.get('reply', '')
+        self.assertTrue("ERP" in r2 or "SAP" in r2 or "Tally" in r2)
+
+        # Step 3: Sync failure
+        t3 = ai_orchestrator.process_turn(
+            self.conversation,
+            "What happens if the network fails during ERP sync?"
+        )
+        r3 = t3.get('reply', '')
+        self.assertTrue("offline" in r3.lower() or "retry" in r3.lower() or "queue" in r3.lower() or "reconciliation" in r3.lower())
+
+        # Step 4: Scaling
+        t4 = ai_orchestrator.process_turn(
+            self.conversation,
+            "How can this scale as order volume triples?"
+        )
+        r4 = t4.get('reply', '')
+        self.assertTrue("scale" in r4.lower() or "volume" in r4.lower() or "throughput" in r4.lower() or "cluster" in r4.lower())
+
+        # Verify domain remains warehouse across all 4 steps
+        state = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state.business_domain, 'warehouse')
+
+    def test_f_context_switching_warehouse_to_workforce(self):
+        """
+        Test F — Context switching:
+        - Transition from warehouse automation to workforce management.
+        - Verify consultation state updates correctly.
+        - Verify no warehouse contamination in workforce response.
+        """
+        # Initial warehouse turn
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        state_pre = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state_pre.business_domain, 'warehouse')
+
+        # Switch context to workforce/HRMS
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Actually, let's discuss workforce management and biometric payroll attendance for 500 factory workers."
+        )
+        reply = turn.get('reply', '')
+        # Verify workforce terms present
+        self.assertTrue("workforce" in reply.lower() or "payroll" in reply.lower() or "attendance" in reply.lower())
+        # Verify no warehouse contamination
+        self.assertNotIn("dock bay", reply.lower())
+        self.assertNotIn("asn receiving", reply.lower())
+        self.assertNotIn("dynamic rack", reply.lower())
+
+        # Verify ConsultationState updated
+        state_post = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state_post.business_domain, 'workforce')
+
+    def test_g_product_inquiry_verified_recommendation(self):
+        """
+        Test G — Product inquiry:
+        - Input: "What CALDIM products can address this requirement?"
+        - Verify approved product recommendation is returned.
+        - Verify product fit status is fit_found and evidence is verified.
+        """
+        # Establish warehouse requirement
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        # Ask for CALDIM product recommendation
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "What CALDIM products can address this requirement?"
+        )
+        reply = turn.get('reply', '')
+        self.assertIn("CAL Logistics", reply)
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+        self.assertTrue(turn.get('is_verified') or turn.get('product_fit', {}).get('status') == 'fit_found')
+
+    def test_h_new_conversation_clean_state_isolation(self):
+        """
+        Test H — New conversation:
+        - Start a new conversation for the visitor.
+        - Verify clean state with zero context leakage from previous conversation.
+        """
+        # Conversation 1: warehouse automation
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I have a warehouse. How can I automate my process?"
+        )
+        state1 = ConsultationState.objects.get(conversation=self.conversation)
+        self.assertEqual(state1.business_domain, 'warehouse')
+
+        # Create Conversation 2 (clean slate)
+        conv2 = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title='New Consultation 2'
+        )
+        # Process turn on new conversation with a general/energy question
+        turn2 = ai_orchestrator.process_turn(
+            conv2,
+            "How can we monitor plant power consumption and high peak-demand electricity bills?"
+        )
+        state2 = ConsultationState.objects.get(conversation=conv2)
+        self.assertEqual(state2.business_domain, 'energy')
+
+        # Ensure no warehouse leakage into conv2 state
+        self.assertNotEqual(state1.id, state2.id)
+        self.assertEqual(state1.business_domain, 'warehouse')
+        self.assertEqual(state2.business_domain, 'energy')
+        self.assertNotIn("warehouse", state2.primary_problem.lower())
+
+
 
 
 

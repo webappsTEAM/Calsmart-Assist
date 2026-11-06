@@ -21,22 +21,46 @@ class RegisterVisitorView(APIView):
             return Response({'error': serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
 
         data = serializer.validated_data
-        mobile_clean = normalize_phone(data['mobile'])
+        mobile_raw = data.get('mobile', '').strip()
+        mobile_clean = normalize_phone(mobile_raw) if mobile_raw else ''
         email_clean = data['email'].strip().lower()
 
-        # Check if returning visitor exists by mobile or email
+        # Check if returning visitor exists by email or mobile
+        lookup_values = [email_clean]
+        if mobile_clean:
+            lookup_values.append(mobile_clean)
+
         existing_identity = VisitorIdentity.objects.filter(
-            identity_value__in=[mobile_clean, email_clean]
+            identity_value__in=lookup_values
         ).first()
 
-        if existing_identity:
+        if existing_identity and existing_identity.visitor and existing_identity.visitor.full_name != 'Pending Registration':
+            return Response({
+                'error': 'A registered visitor profile already exists for this contact. Please use Continue Previous Visit with your email address.',
+                'is_existing_visitor': True
+            }, status=status.HTTP_409_CONFLICT)
+
+        now_utc = datetime.now(timezone.utc)
+        if existing_identity and existing_identity.visitor and existing_identity.visitor.full_name == 'Pending Registration':
             visitor = existing_identity.visitor
-            # Update info if provided
             visitor.full_name = data['full_name']
             visitor.company_name = data['company_name']
             visitor.industry = data['industry']
             visitor.designation = data['designation']
             visitor.save()
+            # Ensure email identity exists and is verified
+            VisitorIdentity.objects.update_or_create(
+                visitor=visitor,
+                identity_type='email',
+                defaults={'identity_value': email_clean, 'is_verified': True, 'verified_at': now_utc}
+            )
+            # Ensure mobile identity exists if provided
+            if mobile_clean:
+                VisitorIdentity.objects.update_or_create(
+                    visitor=visitor,
+                    identity_type='mobile',
+                    defaults={'identity_value': mobile_clean, 'is_verified': True, 'verified_at': now_utc}
+                )
         else:
             visitor = Visitor.objects.create(
                 full_name=data['full_name'],
@@ -44,22 +68,23 @@ class RegisterVisitorView(APIView):
                 industry=data['industry'],
                 designation=data['designation']
             )
-            # Create mobile identity
-            VisitorIdentity.objects.create(
-                visitor=visitor,
-                identity_type='mobile',
-                identity_value=mobile_clean,
-                is_verified=True,
-                verified_at=datetime.now(timezone.utc)
-            )
             # Create email identity
             VisitorIdentity.objects.create(
                 visitor=visitor,
                 identity_type='email',
                 identity_value=email_clean,
                 is_verified=True,
-                verified_at=datetime.now(timezone.utc)
+                verified_at=now_utc
             )
+            # Create mobile identity if provided
+            if mobile_clean:
+                VisitorIdentity.objects.create(
+                    visitor=visitor,
+                    identity_type='mobile',
+                    identity_value=mobile_clean,
+                    is_verified=True,
+                    verified_at=now_utc
+                )
 
         # Store explicit consents
         VisitorConsent.objects.update_or_create(
@@ -122,20 +147,15 @@ class RegisterVisitorView(APIView):
         )
 
         # Initial Welcome Message from CALDIM AI
-        initial_greeting = f"Hello, {visitor.full_name}. Welcome to the conversation. What would you like to explore?"
+        initial_greeting = "Hello. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?"
 
         ConversationMessage.objects.create(
             conversation=conversation,
             role='assistant',
             content=initial_greeting,
             metadata={
-                'quick_replies': [
-                    'Warehouse & inventory',
-                    'Workforce & payroll',
-                    'Asset maintenance',
-                    'Production tracking',
-                    'Other challenge'
-                ],
+                'quick_replies': [],
+                'sequence_number': 1,
                 'context_state': {
                     'industry': visitor.industry,
                     'current_focus': 'General Exploration',

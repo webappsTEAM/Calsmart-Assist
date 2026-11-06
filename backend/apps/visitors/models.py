@@ -13,6 +13,14 @@ class Visitor(BaseModel):
         return f"{self.full_name} ({self.company_name})"
 
     @property
+    def is_authenticated(self):
+        return True
+
+    @property
+    def is_anonymous(self):
+        return False
+
+    @property
     def primary_mobile(self):
         ident = self.identities.filter(identity_type='mobile', is_verified=True).first()
         if not ident:
@@ -37,8 +45,8 @@ class VisitorIdentity(BaseModel):
     is_verified = models.BooleanField(default=False)
     verified_at = models.DateTimeField(null=True, blank=True)
     
-    # OTP verification fields
-    otp_code = models.CharField(max_length=10, blank=True, null=True)
+    # OTP verification fields (Hashed storage)
+    otp_code = models.CharField(max_length=128, blank=True, null=True)
     otp_expires_at = models.DateTimeField(null=True, blank=True)
     otp_attempts = models.PositiveSmallIntegerField(default=0)
     last_otp_sent_at = models.DateTimeField(null=True, blank=True)

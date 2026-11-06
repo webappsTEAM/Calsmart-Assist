@@ -1,6 +1,7 @@
 import io
 import json
 from django.test import TestCase
+from rest_framework.test import APIClient
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from apps.visitors.models import Visitor
@@ -13,6 +14,7 @@ from apps.ai.service import ai_orchestrator
 
 class MobileUploadIntegrationTests(TestCase):
     def setUp(self):
+        self.client = APIClient()
         self.event = ExpoEvent.objects.create(name='PSG Alumni Expo 2026', slug='psg-alumni-expo-2026', is_active=True)
         self.day = ExpoEventDay.objects.create(event=self.event, day_number=1, is_current=True)
         self.visitor = Visitor.objects.create(
@@ -36,6 +38,12 @@ class MobileUploadIntegrationTests(TestCase):
             current_phase='discovery',
             discovered_industry='Manufacturing'
         )
+        self.client.credentials(HTTP_X_SESSION_TOKEN=str(self.session.session_token))
+        self._orig_client = ai_orchestrator.client
+        ai_orchestrator.client = None
+
+    def tearDown(self):
+        ai_orchestrator.client = self._orig_client
 
     def test_01_create_upload_session(self):
         """Test 1: Desktop generates QR upload session."""

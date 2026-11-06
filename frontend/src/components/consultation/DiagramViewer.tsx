@@ -1,6 +1,7 @@
 import React from 'react';
 import type { DiagramSpec } from '../../types';
-import { Layers, ArrowRight, Cpu, Database, CheckCircle2 } from 'lucide-react';
+import { ArrowRight, Cpu, Database, CheckCircle2 } from 'lucide-react';
+import { DiagramViewport } from './DiagramViewport';
 
 interface DiagramViewerProps {
   spec: DiagramSpec;
@@ -9,38 +10,35 @@ interface DiagramViewerProps {
 export const DiagramViewer: React.FC<DiagramViewerProps> = ({ spec }) => {
   if (!spec || !spec.nodes || spec.nodes.length === 0) return null;
 
+  const nodeCount = spec.nodes.length;
+  const naturalWidth = Math.max(nodeCount * 220 + 80, 800);
+  const naturalHeight = 220;
+
   return (
-    <div className="my-3 rounded-xl bg-white border border-[#DDE2DE] p-4 md:p-5 shadow-subtle space-y-4">
-      <div className="flex items-center justify-between border-b border-[#EAEFED] pb-3">
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 rounded-md bg-[#E8F2F0] text-[#126D65] flex items-center justify-center">
-            <Layers className="w-3.5 h-3.5" />
-          </div>
-          <span className="text-xs font-bold text-[#191D1B] uppercase tracking-wider">{spec.title || 'Solution Workflow'}</span>
-        </div>
-        <span className="text-[10px] px-2 py-0.5 rounded bg-[#F0F2EF] text-[#68716D] font-mono font-medium">
-          {spec.diagram_type.toUpperCase()}
-        </span>
-      </div>
-
-      {spec.summary && (
-        <p className="text-xs text-[#68716D] italic">
-          "{spec.summary}"
-        </p>
-      )}
-
-      {/* Visual Pipeline */}
-      <div className="flex flex-col md:flex-row items-center justify-center gap-3 py-2 overflow-x-auto">
+    <DiagramViewport
+      title={spec.title || 'Solution Process Workflow'}
+      subtitle={spec.summary}
+      badge={(spec.diagram_type || 'WORKFLOW').toUpperCase()}
+      isVerified={true}
+      heightClass="min-h-[260px] h-[300px]"
+      naturalWidth={naturalWidth}
+      naturalHeight={naturalHeight}
+      defaultScaleMode="fit-width"
+    >
+      <div 
+        style={{ width: `${naturalWidth}px`, height: `${naturalHeight}px` }}
+        className="p-4 bg-white border border-[#DDE2DE] rounded-2xl flex items-center justify-between gap-3 shadow-xs"
+      >
         {spec.nodes.map((node, index) => (
           <React.Fragment key={node.id}>
-            <div className="flex-1 min-w-[140px] max-w-[200px] w-full p-3.5 rounded-lg bg-[#F7F7F4] border border-[#DDE2DE] hover:border-[#126D65] text-center transition-all group">
-              <div className="w-7 h-7 mx-auto rounded-md bg-white border border-[#DDE2DE] text-[#126D65] flex items-center justify-center mb-2 shadow-subtle">
+            <div className="flex-1 min-w-[170px] max-w-[240px] p-4 rounded-xl bg-[#FAFBF9] border border-[#DDE2DE] hover:border-[#126D65] text-center transition-all shadow-2xs group">
+              <div className="w-8 h-8 mx-auto rounded-lg bg-white border border-[#DDE2DE] text-[#126D65] flex items-center justify-center mb-2 shadow-2xs">
                 {index === 0 ? (
-                  <Database className="w-3.5 h-3.5" />
+                  <Database className="w-4 h-4 text-[#0284C7]" />
                 ) : index === spec.nodes.length - 1 ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#237A52]" />
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
                 ) : (
-                  <Cpu className="w-3.5 h-3.5" />
+                  <Cpu className="w-4 h-4 text-[#126D65]" />
                 )}
               </div>
               <div className="text-xs font-bold text-[#191D1B] leading-tight">{node.label}</div>
@@ -50,14 +48,13 @@ export const DiagramViewer: React.FC<DiagramViewerProps> = ({ spec }) => {
             </div>
 
             {index < spec.nodes.length - 1 && (
-              <div className="text-[#126D65] shrink-0 flex items-center justify-center">
-                <ArrowRight className="w-4 h-4 hidden md:block" />
-                <span className="md:hidden text-xs">↓</span>
+              <div className="text-[#126D65] shrink-0 flex items-center justify-center px-1">
+                <ArrowRight className="w-5 h-5 text-[#126D65]" />
               </div>
             )}
           </React.Fragment>
         ))}
       </div>
-    </div>
+    </DiagramViewport>
   );
 };

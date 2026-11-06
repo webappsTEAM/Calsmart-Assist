@@ -199,6 +199,34 @@ export const App: React.FC = () => {
     } catch {}
   };
 
+  if (currentTab === 'consultation' && activeVisitor && activeSession && activeConversationId) {
+    return (
+      <div className="w-screen h-[100dvh] overflow-hidden bg-white text-[#191D1B] flex flex-col font-sans selection:bg-[#126D65] selection:text-white">
+        <ConsultationChat
+          visitor={activeVisitor}
+          session={activeSession}
+          conversationId={activeConversationId}
+          initialGreeting={initialGreeting}
+          onResetSession={handleResetKiosk}
+          onSelectTab={handleTabChange}
+          onConversationChange={(newId) => setActiveConversationId(newId)}
+        />
+
+        {/* Inactivity Prompt */}
+        <InactivityModal
+          isOpen={showInactivityWarning}
+          remainingSeconds={inactivityCountdown}
+          onStayActive={() => {
+            lastActivityTime.current = Date.now();
+            setShowInactivityWarning(false);
+            setInactivityCountdown(15);
+          }}
+          onResetNow={handleResetKiosk}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F7F7F4] text-[#191D1B] flex flex-col font-sans selection:bg-[#126D65] selection:text-white">
       {/* Top Navigation */}
@@ -214,6 +242,8 @@ export const App: React.FC = () => {
       <main className={`flex-1 w-full mx-auto ${
         (currentTab === 'consultation' || currentTab === 'dashboard') 
           ? 'max-w-[1680px] px-2 sm:px-4 py-3 md:py-4' 
+          : currentTab === 'showcase'
+          ? 'w-full'
           : 'max-w-7xl px-4 lg:px-8 py-6 md:py-8'
       }`}>
         {currentTab === 'showcase' && (
@@ -226,18 +256,6 @@ export const App: React.FC = () => {
               }
             }}
             onContinuePreviousVisit={() => setIsReturningOpen(true)}
-          />
-        )}
-
-        {currentTab === 'consultation' && activeVisitor && activeSession && activeConversationId && (
-          <ConsultationChat
-            visitor={activeVisitor}
-            session={activeSession}
-            conversationId={activeConversationId}
-            initialGreeting={initialGreeting}
-            onResetSession={handleResetKiosk}
-            onSelectTab={handleTabChange}
-            onConversationChange={(newId) => setActiveConversationId(newId)}
           />
         )}
 

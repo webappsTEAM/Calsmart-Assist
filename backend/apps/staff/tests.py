@@ -1,5 +1,6 @@
 import uuid
 from django.test import TestCase
+from rest_framework.test import APIClient
 from django.utils import timezone
 from datetime import timedelta
 from apps.staff.models import ApiUsageLog, ApiLimitConfig
@@ -12,6 +13,8 @@ from apps.staff.analytics_service import CommandCenterAnalyticsService
 
 class CommandCenterAnalyticsTests(TestCase):
     def setUp(self):
+        self.client = APIClient()
+        self.client.credentials(HTTP_X_STAFF_TOKEN='caldim-staff-expo-2026')
         # Setup Expo Event & Days
         today = timezone.now().date()
         self.event = ExpoEvent.objects.create(

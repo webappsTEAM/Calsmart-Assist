@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BookOpen, CheckCircle2, Database, Plus, ShieldCheck } from 'lucide-react';
+import { api } from '../../services/api';
 
 interface KnowledgeDoc {
   id: string;
@@ -26,9 +27,8 @@ export const KnowledgeAdmin: React.FC = () => {
 
   const fetchDocs = async () => {
     try {
-      const res = await fetch('http://localhost:8000/api/v1/admin/knowledge/');
-      const data = await res.json();
-      setDocuments(data);
+      const data = await api.getKnowledgeDocuments();
+      if (Array.isArray(data)) setDocuments(data);
     } catch (e) {
       console.error(e);
     }
@@ -41,17 +41,12 @@ export const KnowledgeAdmin: React.FC = () => {
     try {
       setLoading(true);
       setUploadSuccess(null);
-      const res = await fetch('http://localhost:8000/api/v1/admin/knowledge/upload/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title,
-          text: textContent,
-          source_type: sourceType
-        })
+      const data = await api.uploadKnowledgeDocument({
+        title,
+        text: textContent,
+        source_type: sourceType
       });
-      const data = await res.json();
-      if (data.success) {
+      if (data && data.success) {
         setUploadSuccess(`Successfully ingested "${data.title}" into ${data.chunks_created} RAG knowledge chunks.`);
         setTitle('');
         setTextContent('');

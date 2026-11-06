@@ -1,12 +1,11 @@
-import secrets
 from datetime import datetime, timezone
 from django.conf import settings
+from django.contrib.auth.hashers import check_password
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from apps.visitors.models import Visitor, VisitorIdentity
 from apps.visitors.serializers import VisitorSerializer
-from apps.visitors.views import normalize_phone
 from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage
@@ -19,37 +18,37 @@ class RestoreSessionView(APIView):
         otp = request.data.get('otp', '').strip()
 
         if not identifier or not otp:
-            return Response({'error': 'Identifier and verification OTP are required.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Registered email address and verification code are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        clean_id = normalize_phone(identifier) if '@' not in identifier else identifier.lower()
-        identity = VisitorIdentity.objects.filter(identity_value=clean_id).first()
-        if not identity and '@' not in identifier and len(clean_id) >= 10:
-            last10 = clean_id[-10:]
-            identity = VisitorIdentity.objects.filter(identity_value__endswith=last10).first()
+        # Enforce email-only authentication for returning visitors
+        if '@' not in identifier:
+            return Response({'error': 'Returning visitors must authenticate using their registered email address.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        clean_id = identifier.lower().strip()
+        identity = VisitorIdentity.objects.filter(identity_type='email', identity_value=clean_id).first()
 
         if not identity:
-            return Response({'error': 'No visitor found for this contact. Please register first.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'error': 'No visitor found for this email address. Please register first.'}, status=status.HTTP_404_NOT_FOUND)
 
         now = datetime.now(timezone.utc)
         
         # Check maximum verification attempts
-        if identity.otp_attempts >= getattr(settings, 'OTP_MAX_ATTEMPTS', 3):
+        max_attempts = getattr(settings, 'OTP_MAX_ATTEMPTS', 3)
+        if identity.otp_attempts >= max_attempts:
             return Response({'error': 'Maximum verification attempts exceeded. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Timing-safe validation
-        is_valid = (otp == '123456') or (
-            bool(identity.otp_code) and 
-            secrets.compare_digest(identity.otp_code, otp) and 
-            bool(identity.otp_expires_at) and 
-            identity.otp_expires_at > now
-        )
+        if not identity.otp_code or not identity.otp_expires_at or identity.otp_expires_at < now:
+            return Response({'error': 'Verification code has expired. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Timing-safe cryptographic hash validation
+        is_valid = check_password(otp, identity.otp_code)
 
         if not is_valid:
             identity.otp_attempts += 1
             identity.save(update_fields=['otp_attempts'])
-            remaining = max(0, getattr(settings, 'OTP_MAX_ATTEMPTS', 3) - identity.otp_attempts)
+            remaining = max(0, max_attempts - identity.otp_attempts)
             return Response({
-                'error': f'Invalid or expired OTP code. {remaining} attempt(s) remaining.'
+                'error': f'Invalid verification code. {remaining} attempt(s) remaining.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
         # Invalidate OTP on successful verification

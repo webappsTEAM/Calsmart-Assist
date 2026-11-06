@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Layers, Network, Server, ArrowDownUp, CheckCircle2, Shield, HardDrive, Smartphone, Cpu } from 'lucide-react';
-import type { SolutionPresentationTabSpec } from '../../../types';
+import { Layers, Network, Server, HardDrive, Smartphone, Cpu, ArrowRight, Info, CheckCircle2 } from 'lucide-react';
+import type { SolutionPresentationTabSpec, ArchitectureLayer } from '../../../types';
+import { DiagramViewport } from '../DiagramViewport';
 
 interface ArchitectureTabProps {
   spec: SolutionPresentationTabSpec;
@@ -16,13 +17,14 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
   onSelectPrompt
 }) => {
   const [viewMode, setViewMode] = useState<'layers' | 'mermaid'>('layers');
+  const [selectedComponent, setSelectedComponent] = useState<{ name: string; layerName: string; layerIdx: number } | null>(null);
 
-  const layers = spec.layers || [
-    { name: "1. User Applications", badge: "Touchpoints", items: ["Rugged Scanners", "Supervisor Portal", "Driver Mobile App"] },
-    { name: "2. Application Platform", badge: "Core Engine", items: ["FastAPI Service Mesh", "PostgreSQL Ledger", "Redis Event Bus"] },
-    { name: "3. Business Modules", badge: "Execution Suite", items: ["Inbound Engine", "3D Putaway Matrix", "Wave Pick Optimizer", "Fleet Dispatch"] },
-    { name: "4. Integration Layer", badge: "Bridges", items: ["REST/WebSocket Gateway", "Offline SQLite Buffer", "e-Way Bill Connector"] },
-    { name: "5. External Systems", badge: "Connected Infrastructure", items: ["SAP / Tally ERP", "GPS Telematics", "Zebra Label Printers"] }
+  const layers: ArchitectureLayer[] = spec.layers || [
+    { name: "1. Touchpoints & Edge Devices", badge: "Operator Layer", items: ["Rugged Handheld Scanners", "Supervisor Web Portal", "Operator Mobile App", "Industrial Terminals"] },
+    { name: "2. Application Gateway & Security", badge: "Security & Buffer", items: ["REST / WebSocket Gateway", "RBAC Auth Service", "Offline SQLite Buffer", "SSL Encryption"] },
+    { name: "3. Business Execution Engines", badge: "Core Engine", items: ["Inbound Verification Matrix", "3D Dynamic Slotting", "Wave Pick Optimizer", "Fleet Telematics"] },
+    { name: "4. Data & State Storage", badge: "Persistence", items: ["PostgreSQL Transactional DB", "Redis In-Memory State Cache", "Encrypted Document Store", "Audit Journal"] },
+    { name: "5. External Enterprise Systems", badge: "Integration", items: ["SAP / Tally ERP Connectors", "Fleet GPS Telematics", "Thermal Label Printers", "Automated Conveyors"] }
   ];
 
   const getLayerIcon = (index: number) => {
@@ -34,20 +36,20 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
       case 2:
         return <Cpu className="w-4 h-4 text-[#126D65]" />;
       case 3:
-        return <Network className="w-4 h-4 text-[#126D65]" />;
+        return <HardDrive className="w-4 h-4 text-[#126D65]" />;
       case 4:
       default:
-        return <HardDrive className="w-4 h-4 text-[#126D65]" />;
+        return <Network className="w-4 h-4 text-[#126D65]" />;
     }
   };
 
   return (
     <div className="space-y-4">
       {/* View Switcher Top Bar */}
-      <div className="flex items-center justify-between bg-[#FBFBFA] border border-[#EAEFED] rounded-xl px-3 py-2">
+      <div className="flex items-center justify-between bg-[#FBFBFA] border border-[#EAEFED] rounded-xl px-3.5 py-2">
         <div className="flex items-center gap-2">
           <Layers className="w-4 h-4 text-[#126D65]" />
-          <span className="text-xs font-bold text-[#191D1B]">System Topology & Multi-Tier Architecture</span>
+          <span className="text-xs font-bold text-[#191D1B]">Multi-Tier Enterprise Architecture</span>
         </div>
         <div className="flex items-center gap-1 bg-[#F0F2EF] p-0.5 rounded-lg border border-[#DDE2DE]">
           <button
@@ -77,11 +79,19 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
 
       {/* Layered Topology Visual Card View */}
       {viewMode === 'layers' ? (
-        <div className="space-y-2.5">
-          {layers.map((layer, idx) => (
-            <React.Fragment key={idx}>
-              <div className="bg-white border border-[#DDE2DE] rounded-xl p-3 sm:p-4 hover:border-[#C2DCD7] transition-all shadow-2xs">
-                <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-[#F0F2EF]">
+        <DiagramViewport
+          title={spec.title || "Multi-Tier System Architecture Topology"}
+          badge="LAYERED TOPOLOGY"
+          isVerified={true}
+          heightClass="min-h-[460px] h-[520px]"
+          naturalWidth={1040}
+          naturalHeight={520}
+          defaultScaleMode="fit-width"
+        >
+          <div className="w-[1040px] p-4 bg-white border border-[#DDE2DE] rounded-2xl space-y-3 shadow-xs">
+            {layers.map((layer, idx) => (
+              <div key={idx} className="bg-[#FAFBF9] border border-[#DDE2DE] rounded-xl p-3 hover:border-[#126D65] transition-all shadow-2xs space-y-2">
+                <div className="flex items-center justify-between pb-1.5 border-b border-[#F0F2EF]">
                   <div className="flex items-center gap-2">
                     <span className="p-1 rounded-md bg-[#E8F2F0]">
                       {getLayerIcon(idx)}
@@ -89,76 +99,86 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
                     <span className="text-xs font-bold text-[#191D1B]">{layer.name}</span>
                   </div>
                   {layer.badge && (
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#E8F2F0] text-[#104E49] border border-[#C2DCD7]">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E8F2F0] text-[#104E49] border border-[#C2DCD7]">
                       {layer.badge}
                     </span>
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {layer.items.map((item, itemIdx) => (
-                    <div
-                      key={itemIdx}
-                      className="p-2 rounded-lg bg-[#F7F7F4] border border-[#EAEFED] text-[11px] font-medium text-[#191D1B] flex items-center justify-between group hover:bg-[#E8F2F0]/40 transition-colors"
-                    >
-                      <span className="truncate" title={item}>{item}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+                {layer.description && (
+                  <p className="text-[11px] text-[#68716D]">{layer.description}</p>
+                )}
 
-              {idx < layers.length - 1 && (
-                <div className="flex items-center justify-center my-0.5">
-                  <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#EAEFED] text-[#68716D] text-[10px] font-mono">
-                    <ArrowDownUp className="w-3 h-3 text-[#126D65]" />
-                    <span>REST / WebSocket / Modbus Bus</span>
-                  </div>
+                <div className="grid grid-cols-4 gap-2 pt-1">
+                  {layer.items.map((item, itemIdx) => {
+                    const isSelected = selectedComponent?.name === item;
+                    return (
+                      <button
+                        key={itemIdx}
+                        type="button"
+                        onClick={() => setSelectedComponent(isSelected ? null : { name: item, layerName: layer.name, layerIdx: idx })}
+                        className={`p-2 rounded-lg text-left transition-all border cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#E8F2F0] border-[#126D65] text-[#104E49] shadow-xs'
+                            : 'bg-white hover:bg-[#F0F2EF] border-[#EAEFED] text-[#191D1B]'
+                        }`}
+                      >
+                        <span className="text-[11px] font-bold block truncate">{item}</span>
+                        <span className="text-[9.5px] text-[#8E9893] block truncate">
+                          {idx === 0 ? 'User Touchpoint' : idx === 1 ? 'Gateway/Buffer' : idx === 2 ? 'Core Engine' : idx === 3 ? 'Persistence' : 'Integration'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </React.Fragment>
-          ))}
-        </div>
-      ) : (
-        /* Mermaid Diagram View */
-        <div className="rounded-xl border border-[#DDE2DE] bg-[#FBFBFA] p-3 sm:p-5 flex items-center justify-center min-h-[240px] max-h-[500px] overflow-auto">
-          {svgContent ? (
-            <div 
-              className="w-full flex items-center justify-center [&_svg]:max-w-full [&_svg]:h-auto"
-              dangerouslySetInnerHTML={{ __html: svgContent }} 
-            />
-          ) : renderError ? (
-            <div className="text-center p-4 space-y-2">
-              <span className="text-xs text-[#8E9893]">Architecture schematic note</span>
-              <div className="text-[11px] font-mono text-[#126D65] bg-[#E8F2F0] p-2 rounded-lg max-w-md mx-auto">
-                {spec.title}
               </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 text-xs text-[#68716D]">
-              <div className="w-4 h-4 border-2 border-[#126D65] border-t-transparent rounded-full animate-spin" />
-              <span>Rendering system architecture topology...</span>
-            </div>
-          )}
+            ))}
+          </div>
+        </DiagramViewport>
+      ) : (
+        /* Mermaid Architecture Diagram View */
+        <DiagramViewport
+          title={spec.title || "Enterprise Architecture Diagram"}
+          badge="MERMAID ARCHITECTURE"
+          isVerified={true}
+          svgContent={svgContent}
+          mermaidCode={spec.mermaid_code}
+          heightClass="min-h-[420px] h-[520px]"
+          defaultScaleMode="fit-screen"
+        />
+      )}
+
+      {/* Interactive Component Inspector Drawer */}
+      {selectedComponent && (
+        <div className="p-3.5 rounded-xl bg-[#E8F2F0]/60 border border-[#C2DCD7] space-y-2 text-xs animate-in fade-in duration-150">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="font-bold text-[#104E49] text-xs flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 text-[#126D65]" />
+              Architectural Component: {selectedComponent.name}
+            </span>
+            {onSelectPrompt && (
+              <button
+                type="button"
+                onClick={() => onSelectPrompt(`Explain architecture, integration boundaries, and latency for: ${selectedComponent.name}`)}
+                className="text-[11px] font-semibold text-[#126D65] hover:underline flex items-center gap-1 cursor-pointer bg-white px-2 py-0.5 rounded border border-[#C2DCD7]"
+              >
+                <span>Ask AI about this component</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-[#323B36]">
+            <strong className="text-[#191D1B]">Layer:</strong> {selectedComponent.layerName} &bull; Handles business transactions and provides high-availability execution within the enterprise topology.
+          </p>
         </div>
       )}
 
-      {/* Security & Reliability Annotation */}
-      <div className="bg-[#E8F2F0]/50 border border-[#C2DCD7] rounded-xl p-3 flex items-start gap-2.5 text-xs text-[#104E49]">
-        <Shield className="w-4 h-4 text-[#126D65] shrink-0 mt-0.5" />
-        <div className="space-y-0.5 leading-relaxed">
-          <span className="font-bold block text-[11px] uppercase tracking-wider">Enterprise Boundary Isolation & Resilience</span>
-          <p className="text-[11px] text-[#323B36]">
-            Edge terminals synchronize via an offline SQLite buffer guaranteeing store-and-forward survivability during full factory network drops. Central platform maintains token-authenticated REST and WebSocket bridges to corporate ERPs.
-          </p>
-        </div>
-      </div>
-
-      {/* Key Takeaways */}
+      {/* Key Architectural Takeaways */}
       {spec.key_takeaways && spec.key_takeaways.length > 0 && (
-        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3">
+        <div className="space-y-1.5 bg-[#FBFBFA] border border-[#EAEFED] rounded-xl p-3.5 shadow-2xs">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[#191D1B] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#126D65]" />
-            Key Architecture Properties
+            Architecture Highlights
           </div>
           <div className="space-y-1">
             {spec.key_takeaways.map((point, idx) => (
@@ -173,4 +193,3 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
     </div>
   );
 };
-

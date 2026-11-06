@@ -18,7 +18,7 @@ export interface VisitorRegistrationData {
   company_name: string;
   industry: string;
   designation: string;
-  mobile: string;
+  mobile?: string;
   email: string;
   consent_storage: boolean;
   consent_email: boolean;
@@ -199,6 +199,7 @@ export interface VisualNode {
   inputs?: string[];
   outputs?: string[];
   condition?: string;
+  dependencies?: string[];
 }
 
 export interface ArchitectureLayer {
@@ -206,6 +207,8 @@ export interface ArchitectureLayer {
   badge?: string;
   description?: string;
   items: string[];
+  responsibilities?: Record<string, string>;
+  protocols?: Record<string, string>;
 }
 
 export interface ModulePillar {
@@ -216,6 +219,8 @@ export interface ModulePillar {
   submodules: Array<{
     name: string;
     details: string;
+    standalone?: boolean;
+    dependencies?: string[];
   }>;
 }
 
@@ -226,6 +231,7 @@ export interface FeatureItem {
   inputs?: string[];
   outputs?: string[];
   dependencies?: string[];
+  supported_operations?: string[];
 }
 
 export interface FeatureGroup {
@@ -242,6 +248,18 @@ export interface UseCaseScenario {
   expected_outcome: string;
 }
 
+export interface WorkflowStage {
+  id: string;
+  title: string;
+  color?: 'blue' | 'green' | 'yellow' | 'purple' | 'teal' | string;
+  items: string[];
+}
+
+export interface RecommendedApproach {
+  product_name: string;
+  extension_label?: string;
+}
+
 export interface SolutionPresentationTabSpec {
   type: 'workflow' | 'architecture' | 'modules' | 'features' | 'use_cases' | 'roadmap' | 'comparison' | 'er_diagram';
   title: string;
@@ -250,6 +268,8 @@ export interface SolutionPresentationTabSpec {
   format?: 'mermaid' | 'layers' | 'tree' | 'cards' | 'scenarios' | 'roadmap' | 'comparison_matrix';
   mermaid_code?: string;
   nodes?: VisualNode[];
+  stages?: WorkflowStage[];
+  closed_loop_label?: string;
   layers?: ArchitectureLayer[];
   pillars?: ModulePillar[];
   feature_groups?: FeatureGroup[];
@@ -257,6 +277,9 @@ export interface SolutionPresentationTabSpec {
   phases?: RoadmapPhase[];
   comparison_data?: Array<{ parameter: string; current_manual: string; caldim_proposed: string; impact: string }>;
   key_takeaways?: string[];
+  evidence_badge?: string;
+  grounding_source?: string;
+  is_verified?: boolean;
 }
 
 export interface VisualRepresentationSpec {
@@ -268,8 +291,19 @@ export interface VisualRepresentationSpec {
   format?: 'mermaid' | 'comparison_matrix' | 'layers' | 'tree' | 'cards' | 'scenarios' | 'roadmap';
   mermaid_code?: string;
   nodes?: VisualNode[];
+  stages?: WorkflowStage[];
+  closed_loop_label?: string;
   edges?: Array<{ from: string; to: string; label?: string }>;
-  metrics?: Array<{ label: string; value: string; change?: string; source?: string }>;
+  metrics?: Array<{
+    label: string;
+    value: string;
+    change?: string;
+    source?: string;
+    evidence_type?: 'verified_actual' | 'source_supported_benchmark' | 'estimated_projection' | 'illustrative_example' | 'unknown' | string;
+    evidence_label?: string;
+  }>;
+  key_highlights?: string[];
+  recommended_approach?: RecommendedApproach;
   key_takeaways?: string[];
   comparison_data?: Array<{ parameter: string; current_manual: string; caldim_proposed: string; impact: string }>;
   follow_up_questions?: string[];
@@ -280,6 +314,9 @@ export interface VisualRepresentationSpec {
   tabs_data?: Record<string, SolutionPresentationTabSpec>;
   ai_introduction?: string;
   outcomes_label?: string;
+  evidence_badge?: string;
+  grounding_source?: string;
+  is_verified?: boolean;
 }
 
 export interface RoadmapPhase {
@@ -314,6 +351,7 @@ export interface ConversationMessage {
   content: string;
   created_at: string;
   sequence_number?: number;
+  user_message_id?: string;
   queue_status?: 'pending' | 'queued' | 'processing' | 'completed' | 'failed';
   queued_id?: string;
   is_fallback?: boolean;
@@ -344,6 +382,8 @@ export interface ConversationMessage {
     product_fit_title?: string;
     product_fit_message?: string;
   };
+  metadata?: Record<string, any>;
+  is_error?: boolean;
 }
 
 export interface QueuedMessageItem {

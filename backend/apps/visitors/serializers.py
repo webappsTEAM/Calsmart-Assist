@@ -14,7 +14,7 @@ class VisitorRegistrationSerializer(serializers.Serializer):
     company_name = serializers.CharField(max_length=255)
     industry = serializers.CharField(max_length=150)
     designation = serializers.CharField(max_length=150)
-    mobile = serializers.CharField(max_length=20)
+    mobile = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
     email = serializers.EmailField()
     consent_storage = serializers.BooleanField(default=True)
     consent_email = serializers.BooleanField(default=True)

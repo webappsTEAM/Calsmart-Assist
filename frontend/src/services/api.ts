@@ -85,6 +85,7 @@ export const formatLocalTimestamp = (isoOrTimeStr?: string): string => {
 
 class ApiService {
   private sessionToken: string | null = null;
+  private staffToken: string | null = null;
 
   setSessionToken(token: string | null) {
     this.sessionToken = token;
@@ -94,6 +95,23 @@ class ApiService {
     return this.sessionToken;
   }
 
+  setStaffToken(token: string | null) {
+    this.staffToken = token;
+    try {
+      if (token) localStorage.setItem('caldim_staff_token', token);
+      else localStorage.removeItem('caldim_staff_token');
+    } catch {}
+  }
+
+  getStaffToken(): string | null {
+    if (this.staffToken) return this.staffToken;
+    try {
+      return localStorage.getItem('caldim_staff_token') || 'caldim-staff-expo-2026';
+    } catch {
+      return 'caldim-staff-expo-2026';
+    }
+  }
+
   private getHeaders(sessionToken?: string): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -101,6 +119,10 @@ class ApiService {
     const token = sessionToken || this.sessionToken;
     if (token) {
       headers['X-Session-Token'] = token;
+    }
+    const staffKey = this.getStaffToken();
+    if (staffKey) {
+      headers['X-Staff-Token'] = staffKey;
     }
     return headers;
   }
@@ -677,6 +699,34 @@ class ApiService {
   async getConversationDocuments(conversationId: string): Promise<any[]> {
     const res = await fetch(`${API_BASE}/uploads/conversations/${conversationId}/documents/`, {
       headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async getKnowledgeDocuments(): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/admin/knowledge/`, {
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async uploadKnowledgeDocument(payload: { title: string; text?: string; source_type?: string; file?: File }): Promise<any> {
+    const headers = { ...this.getHeaders() };
+    let body: any;
+    if (payload.file) {
+      const formData = new FormData();
+      formData.append('title', payload.title);
+      formData.append('source_type', payload.source_type || 'pdf');
+      formData.append('file', payload.file);
+      delete headers['Content-Type'];
+      body = formData;
+    } else {
+      body = JSON.stringify(payload);
+    }
+    const res = await fetch(`${API_BASE}/admin/knowledge/upload/`, {
+      method: 'POST',
+      headers,
+      body
     });
     return this.parseResponse(res);
   }

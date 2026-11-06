@@ -69,6 +69,11 @@ class ConversationQueueService:
                 metadata={'user_attachments': attachments, 'sequence_number': seq} if attachments else {'sequence_number': seq}
             )
 
+            # Associate any referenced uploaded documents with this specific message
+            if attachments:
+                att_ids = [att['id'] if isinstance(att, dict) and 'id' in att else att for att in attachments]
+                UploadedDocument.objects.filter(id__in=att_ids, conversation=conv).update(message=user_msg)
+
             # Determine initial queue position
             active_ahead = QueuedMessage.objects.filter(
                 conversation=conv,
@@ -171,6 +176,30 @@ class ConversationQueueService:
                         logger.info(f"Processing turn #{item.sequence_number} for conversation {conv.id} (attempt {attempt + 1})")
                         ai_turn = ai_orchestrator.process_turn(conv, item.content)
 
+                        # Explicit AI error handling (Requirements 8, 9, 10):
+                        # Display clear error state with retry option. Never mark as completed when generation failed.
+                        if ai_turn.get('is_error'):
+                            logger.error(f"Turn #{item.sequence_number} returned an AI generation error: {ai_turn.get('error_message')}")
+                            item.status = 'failed'
+                            item.error_message = ai_turn.get('error_message', 'AI service unavailable')
+                            item.completed_at = timezone.now()
+
+                            error_msg = ConversationMessage.objects.create(
+                                conversation=conv,
+                                role='assistant',
+                                content=ai_turn.get('reply'),
+                                metadata={
+                                    'sequence_number': item.sequence_number,
+                                    'is_error': True,
+                                    'can_retry': True,
+                                    'error_details': item.error_message,
+                                    'queued_id': str(item.id)
+                                }
+                            )
+                            item.assistant_message = error_msg
+                            item.save(update_fields=['status', 'error_message', 'completed_at', 'assistant_message', 'updated_at'])
+                            break
+
                         # 5. Extract state updates
                         state, _ = ConsultationState.objects.get_or_create(conversation=conv)
                         ctx = ai_turn.get('context_state', {})
@@ -252,13 +281,44 @@ class ConversationQueueService:
                                 ]
                             }
 
-                        # 6. Persist completed AI response
-                        assistant_msg = ConversationMessage.objects.create(
-                            conversation=conv,
-                            role='assistant',
-                            content=ai_turn.get('reply', 'I have analyzed your requirement. How else can we optimize your operations?'),
-                            metadata=metadata
-                        )
+                        # 6. Persist completed AI response with strict idempotency
+                        user_msg = item.user_message
+                        metadata['user_message_id'] = str(user_msg.id) if user_msg else None
+                        metadata['queued_id'] = str(item.id)
+
+                        existing_assistant = None
+                        if user_msg:
+                            existing_assistant = ConversationMessage.objects.filter(
+                                conversation=conv,
+                                role='assistant',
+                                metadata__user_message_id=str(user_msg.id)
+                            ).first()
+
+                        if not existing_assistant:
+                            existing_assistant = ConversationMessage.objects.filter(
+                                conversation=conv,
+                                role='assistant',
+                                metadata__queued_id=str(item.id)
+                            ).first()
+
+                        if not existing_assistant and ai_turn.get('reply'):
+                            # Guard against identical duplicate created in the same turn window
+                            recent_assistant = conv.messages.filter(role='assistant').order_by('-created_at').first()
+                            if recent_assistant and recent_assistant.content == ai_turn.get('reply'):
+                                existing_assistant = recent_assistant
+
+                        if existing_assistant:
+                            existing_assistant.content = ai_turn.get('reply', existing_assistant.content)
+                            existing_assistant.metadata = metadata
+                            existing_assistant.save(update_fields=['content', 'metadata', 'updated_at'])
+                            assistant_msg = existing_assistant
+                        else:
+                            assistant_msg = ConversationMessage.objects.create(
+                                conversation=conv,
+                                role='assistant',
+                                content=ai_turn.get('reply', 'I have analyzed your requirement. How else can we optimize your operations?'),
+                                metadata=metadata
+                            )
 
                         # Update dynamic conversation title & topic summary
                         new_title = ai_turn.get('conversation_title') or ctx.get('current_focus')

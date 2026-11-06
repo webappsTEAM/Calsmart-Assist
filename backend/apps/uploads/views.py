@@ -15,6 +15,32 @@ from apps.uploads.models import MobileUploadSession, UploadedDocument
 from apps.uploads.serializers import MobileUploadSessionSerializer, UploadedDocumentSerializer
 from apps.uploads.utils import generate_upload_token, hash_token, generate_qr_data_url, sanitize_filename
 from apps.uploads.extractor import calculate_checksum, validate_file_content, extract_document_text
+from apps.conversations.views import check_conversation_ownership
+
+def check_document_ownership(request, doc: UploadedDocument) -> bool:
+    """Verifies that the request belongs to the document owner or authorized staff."""
+    if request.user and (getattr(request.user, 'is_staff', False) or getattr(request.user, 'is_superuser', False)):
+        return True
+    staff_key = getattr(settings, 'STAFF_API_KEY', None)
+    if staff_key and (request.headers.get('X-Staff-Token') == staff_key or request.headers.get('x-staff-token') == staff_key):
+        return True
+
+    # Check upload session token
+    raw_token = request.headers.get('X-Upload-Token') or request.query_params.get('token')
+    if raw_token and doc.upload_session:
+        if hash_token(raw_token) == doc.upload_session.token_hash:
+            return True
+
+    # Check visitor session token
+    session_token = request.headers.get('X-Session-Token') or request.headers.get('x-session-token') or request.query_params.get('session_token')
+    if session_token:
+        session = VisitorSession.objects.filter(session_token=session_token, is_active=True).first()
+        if not session:
+            session = VisitorSession.objects.filter(id=session_token, is_active=True).first()
+        if session and session.visitor_id == doc.visitor_id:
+            return True
+
+    return False
 
 def get_network_ip(request=None) -> str:
     """
@@ -53,6 +79,9 @@ class CreateUploadSessionView(APIView):
             return Response({'error': 'conversation_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to create an upload session for this conversation.'}, status=status.HTTP_403_FORBIDDEN)
+
         visitor = conv.visitor
         visitor_session = conv.session
 
@@ -247,10 +276,13 @@ class UploadFilesView(APIView):
 
 
 class DirectDeleteDocumentView(APIView):
-    """Allows deleting a document directly from the consultation attached files card."""
+    """Allows deleting a document directly from the consultation attached files card with authorization."""
 
     def delete(self, request, document_id):
         doc = get_object_or_404(UploadedDocument, id=document_id)
+        if not check_document_ownership(request, doc):
+            return Response({'error': 'Unauthorized: You do not have permission to delete this document.'}, status=status.HTTP_403_FORBIDDEN)
+
         doc_name = doc.original_filename
         if doc.file:
             try:
@@ -299,10 +331,13 @@ class RevokeSessionView(APIView):
 
 
 class DownloadDocumentView(APIView):
-    """Secure authorized download of an uploaded document."""
+    """Secure authorized download of an uploaded document with ownership verification."""
 
     def get(self, request, document_id):
         doc = get_object_or_404(UploadedDocument, id=document_id)
+        if not check_document_ownership(request, doc):
+            return Response({'error': 'Unauthorized: You do not have permission to access or download this document.'}, status=status.HTTP_403_FORBIDDEN)
+
         if not doc.file or not os.path.exists(doc.file.path):
             return Response({'error': 'File not found on server storage'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -312,10 +347,13 @@ class DownloadDocumentView(APIView):
 
 
 class ConversationDocumentsView(APIView):
-    """Returns all ready and active uploaded documents for a conversation."""
+    """Returns all ready and active uploaded documents for an authorized conversation."""
 
     def get(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to view documents for this conversation.'}, status=status.HTTP_403_FORBIDDEN)
+
         docs = conv.uploaded_documents.all()
         return Response(UploadedDocumentSerializer(docs, many=True).data)
 

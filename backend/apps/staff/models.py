@@ -129,7 +129,7 @@ class ApiLimitConfig(BaseModel):
     )
     provider = models.CharField(max_length=50, choices=PROVIDER_CHOICES, default='global', unique=True)
     total_quota = models.IntegerField(default=100000)
-    used_requests = models.IntegerField(default=58420)
+    used_requests = models.IntegerField(default=0)
     warning_threshold_pct = models.IntegerField(default=75)
     critical_threshold_pct = models.IntegerField(default=90)
     per_visitor_limit = models.IntegerField(default=50)

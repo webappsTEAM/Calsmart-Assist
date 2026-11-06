@@ -70,6 +70,13 @@ class UploadedDocument(BaseModel):
     )
     visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='uploaded_documents')
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='uploaded_documents')
+    message = models.ForeignKey(
+        'conversations.ConversationMessage',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='attachments'
+    )
     original_filename = models.CharField(max_length=255)
     file = models.FileField(upload_to='visitor_uploads/%Y/%m/%d/')
     file_type = models.CharField(max_length=120)

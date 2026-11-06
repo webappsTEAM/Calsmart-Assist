@@ -7,16 +7,11 @@ import {
   Boxes, 
   Users, 
   FolderTree, 
-  GitCompare, 
   Maximize2, 
-  Download, 
-  Code, 
-  ZoomIn, 
-  ZoomOut, 
-  RotateCcw, 
   X, 
   Sparkles,
-  Copy,
+  ShieldCheck,
+  Compass,
   Check
 } from 'lucide-react';
 import type { VisualRepresentationSpec, SolutionPresentationTabSpec } from '../../types';
@@ -29,25 +24,47 @@ import { RoadmapTab } from './visuals/RoadmapTab';
 import { KeyOutcomesPanel } from './visuals/KeyOutcomesPanel';
 import { ContextualFollowUps } from './visuals/ContextualFollowUps';
 
-// Initialize Mermaid once with calm CALDIM industrial styling
-try {
-  mermaid.initialize({
-    startOnLoad: false,
-    theme: 'base',
-    securityLevel: 'loose',
-    themeVariables: {
-      primaryColor: '#E8F2F0',
-      primaryTextColor: '#104E49',
-      primaryBorderColor: '#126D65',
-      lineColor: '#126D65',
-      secondaryColor: '#F7F7F4',
-      tertiaryColor: '#FFFFFF',
+// Initialize Mermaid with calm CALDIM industrial styling tokens once
+let mermaidInitialized = false;
+function ensureMermaidInitialized() {
+  if (mermaidInitialized) return;
+  try {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      securityLevel: 'loose',
       fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-      fontSize: '12px'
-    }
-  });
-} catch (e) {
-  console.warn('Mermaid initialization warning:', e);
+      fontSize: 13,
+      flowchart: {
+        useMaxWidth: false,
+        htmlLabels: true,
+        curve: 'basis',
+        nodeSpacing: 50,
+        rankSpacing: 65,
+        padding: 16
+      },
+      themeVariables: {
+        fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+        fontSize: '13px',
+        primaryColor: '#E8F2F0',
+        primaryTextColor: '#104E49',
+        primaryBorderColor: '#126D65',
+        lineColor: '#126D65',
+        secondaryColor: '#F7F7F4',
+        secondaryTextColor: '#191D1B',
+        secondaryBorderColor: '#CBD5E1',
+        tertiaryColor: '#FFFFFF',
+        tertiaryBorderColor: '#DDE2DE',
+        edgeLabelBackground: '#FFFFFF',
+        clusterBkg: '#F8FAFC',
+        clusterBorder: '#CBD5E1',
+        titleColor: '#104E49'
+      }
+    });
+    mermaidInitialized = true;
+  } catch (e) {
+    console.warn('Mermaid initialization warning:', e);
+  }
 }
 
 interface VisualRepresentationCardProps {
@@ -73,12 +90,6 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
   const [svgContent, setSvgContent] = useState<string>('');
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [zoomScale, setZoomScale] = useState(1);
-  const [showCode, setShowCode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [isPanning, setIsPanning] = useState(false);
-  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
-  const panStartRef = useRef({ x: 0, y: 0 });
 
   const uniqueIdRef = useRef(`mermaid-${Math.random().toString(36).substring(2, 9)}`);
 
@@ -98,11 +109,13 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
         mermaid_code: visual.mermaid_code,
         nodes: visual.nodes,
         key_takeaways: visual.key_takeaways,
-        comparison_data: visual.comparison_data
+        comparison_data: visual.comparison_data,
+        evidence_badge: visual.evidence_badge
       };
 
   // Re-render Mermaid whenever active tab's mermaid code changes
   useEffect(() => {
+    ensureMermaidInitialized();
     const codeToRender = currentTabSpec.mermaid_code || visual.mermaid_code;
     if (!codeToRender) {
       setSvgContent('');
@@ -114,7 +127,7 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
       try {
         setRenderError(null);
         const code = codeToRender.trim();
-        const renderId = `${uniqueIdRef.current}-${activeTabKey}`;
+        const renderId = `${uniqueIdRef.current}-${activeTabKey}-${Date.now().toString(36)}`;
         const { svg } = await mermaid.render(renderId, code);
         if (isMounted) {
           setSvgContent(svg);
@@ -133,6 +146,17 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
     };
   }, [currentTabSpec.mermaid_code, visual.mermaid_code, activeTabKey]);
 
+  // Handle ESC key for closing fullscreen
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen]);
+
   // Tab definitions with icons
   const allTabs = [
     { key: 'workflow', label: 'Workflow', icon: <Network className="w-3.5 h-3.5" /> },
@@ -146,69 +170,85 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
   // Filter available tabs
   const availableTabs = hasMultiTab
     ? allTabs.filter(t => !!tabsData[t.key])
-    : allTabs.filter(t => t.key === activeTabKey);
+    : allTabs.filter(t => t.key === activeTabKey || ['workflow', 'architecture', 'modules', 'features', 'roadmap'].includes(t.key));
 
-  // SVG Export
-  const handleDownloadSvg = () => {
-    if (!svgContent) return;
-    const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${(currentTabSpec.title || visual.title).toLowerCase().replace(/[^a-z0-9]/g, '_')}.svg`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
+  // Evidence badge formatting
+  const evidenceBadgeText = currentTabSpec.evidence_badge || visual.evidence_badge || 'Verified Solution Blueprint';
+  const isVerifiedDoc = visual.is_verified || currentTabSpec.is_verified || evidenceBadgeText.includes('Verified');
 
-  const handleCopyCode = () => {
-    const code = currentTabSpec.mermaid_code || visual.mermaid_code;
-    if (code) {
-      navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+  const renderActiveTabContent = () => {
+    switch (activeTabKey) {
+      case 'workflow':
+        return (
+          <WorkflowTab
+            spec={currentTabSpec}
+            svgContent={svgContent}
+            renderError={renderError}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      case 'architecture':
+        return (
+          <ArchitectureTab
+            spec={currentTabSpec}
+            svgContent={svgContent}
+            renderError={renderError}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      case 'modules':
+        return (
+          <ModulesTab
+            spec={currentTabSpec}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      case 'features':
+        return (
+          <FeaturesTab
+            spec={currentTabSpec}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      case 'use_cases':
+        return (
+          <UseCasesTab
+            spec={currentTabSpec}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      case 'roadmap':
+        return (
+          <RoadmapTab
+            spec={currentTabSpec}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
+      default:
+        return (
+          <WorkflowTab
+            spec={currentTabSpec}
+            svgContent={svgContent}
+            renderError={renderError}
+            onSelectPrompt={onSelectPrompt}
+          />
+        );
     }
   };
 
-  // Zoom controls
-  const handleZoomIn = () => setZoomScale(prev => Math.min(prev + 0.25, 3.0));
-  const handleZoomOut = () => setZoomScale(prev => Math.max(prev - 0.25, 0.5));
-  const handleResetZoom = () => {
-    setZoomScale(1);
-    setPanOffset({ x: 0, y: 0 });
-  };
-
-  // Pan controls
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (!isFullscreen) return;
-    setIsPanning(true);
-    panStartRef.current = { x: e.clientX - panOffset.x, y: e.clientY - panOffset.y };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isPanning || !isFullscreen) return;
-    setPanOffset({
-      x: e.clientX - panStartRef.current.x,
-      y: e.clientY - panStartRef.current.y
-    });
-  };
-
-  const handleMouseUp = () => setIsPanning(false);
-
   return (
-    <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 sm:p-5 shadow-xs max-w-3xl w-full space-y-4 my-3 text-left">
+    <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 sm:p-5 shadow-xs w-full max-w-full space-y-4 my-3 text-left">
       {/* 1. AI Response Introduction (Contextual consultative text) */}
       {visual.ai_introduction && (
-        <div className="p-3 rounded-xl bg-[#F7F7F4] border border-[#EAEFED] text-xs text-[#323B36] leading-relaxed flex items-start gap-2.5">
+        <div className="p-3.5 rounded-xl bg-[#F7F7F4] border border-[#EAEFED] text-xs text-[#323B36] leading-relaxed flex items-start gap-2.5">
           <Sparkles className="w-4 h-4 text-[#126D65] shrink-0 mt-0.5" />
-          <p>{visual.ai_introduction}</p>
+          <p className="font-normal">{visual.ai_introduction}</p>
         </div>
       )}
 
       {/* 2. Horizontal Visualization Navigation Tabs */}
       {availableTabs.length > 1 && (
-        <div className="border-b border-[#EAEFED] pb-2 overflow-x-auto">
+        <div className="border-b border-[#EAEFED] pb-2 overflow-x-auto scrollbar-thin">
           <div className="flex items-center gap-1.5 min-w-max">
             {availableTabs.map((tab) => {
               const isActive = activeTabKey === tab.key;
@@ -234,15 +274,21 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
 
       {/* 3. Main Visualization Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EAEFED] pb-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold border bg-[#E8F2F0] border-[#C2DCD7] text-[#104E49]">
-              <Sparkles className="w-3.5 h-3.5 text-[#126D65]" />
-              {currentTabSpec.type ? currentTabSpec.type.toUpperCase() : 'VISUAL SPECIFICATION'}
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${
+              isVerifiedDoc
+                ? 'bg-[#E8F2F0] border-[#C2DCD7] text-[#104E49]'
+                : 'bg-[#F0F9FF] border-[#BAE6FD] text-[#0369A1]'
+            }`}>
+              {isVerifiedDoc ? <ShieldCheck className="w-3.5 h-3.5 text-[#126D65]" /> : <Sparkles className="w-3.5 h-3.5 text-[#0284C7]" />}
+              {currentTabSpec.type ? currentTabSpec.type.toUpperCase() : 'SOLUTION ARCHITECTURE'}
             </span>
-            <span className="text-[10px] text-[#8E9893] font-mono">Verified Solution Blueprint</span>
+            <span className="text-[10px] text-[#68716D] font-medium bg-[#F7F7F4] border border-[#EAEFED] px-2 py-0.5 rounded">
+              {evidenceBadgeText}
+            </span>
           </div>
-          <h3 className="text-base font-bold text-[#191D1B] leading-tight">
+          <h3 className="text-base font-bold text-[#191D1B] leading-tight truncate">
             {currentTabSpec.title || visual.title}
           </h3>
           {(currentTabSpec.subtitle || visual.subtitle) && (
@@ -252,46 +298,16 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
           )}
         </div>
 
-        {/* Action icons */}
+        {/* Global Fullscreen Trigger */}
         <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-          {(currentTabSpec.mermaid_code || visual.mermaid_code) && (
-            <button
-              type="button"
-              onClick={() => setShowCode(!showCode)}
-              title="Toggle Raw Mermaid Syntax"
-              className={`p-1.5 rounded-lg border text-xs flex items-center gap-1 transition-colors cursor-pointer ${
-                showCode 
-                  ? 'bg-[#126D65] border-[#126D65] text-white' 
-                  : 'bg-[#F0F2EF] border-[#DDE2DE] text-[#68716D] hover:bg-[#E2E7E4] hover:text-[#191D1B]'
-              }`}
-            >
-              <Code className="w-3.5 h-3.5" />
-              <span className="text-[10px] font-medium hidden sm:inline">Code</span>
-            </button>
-          )}
-
-          {svgContent && (
-            <button
-              type="button"
-              onClick={handleDownloadSvg}
-              title="Download SVG vector graphic"
-              className="p-1.5 rounded-lg border border-[#DDE2DE] bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          )}
-
           <button
             type="button"
-            onClick={() => {
-              setIsFullscreen(true);
-              setZoomScale(1);
-              setPanOffset({ x: 0, y: 0 });
-            }}
-            title="Expand Fullscreen View"
-            className="p-1.5 rounded-lg border border-[#DDE2DE] bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] transition-colors cursor-pointer"
+            onClick={() => setIsFullscreen(true)}
+            title="Expand Fullscreen Presentation View"
+            className="px-2.5 py-1.5 rounded-lg border border-[#DDE2DE] bg-[#F7F7F4] hover:bg-[#EAEFED] text-[#68716D] hover:text-[#191D1B] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            <Maximize2 className="w-3.5 h-3.5 text-[#126D65]" />
+            <span>Fullscreen View</span>
           </button>
         </div>
       </div>
@@ -303,68 +319,9 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
         </p>
       )}
 
-      {/* Raw Mermaid Code toggle */}
-      {showCode && (currentTabSpec.mermaid_code || visual.mermaid_code) && (
-        <div className="rounded-xl bg-[#191D1B] p-3 text-white font-mono text-[11px] relative overflow-x-auto">
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            className="absolute top-2.5 right-2.5 px-2 py-1 rounded bg-[#2D3330] hover:bg-[#3D4440] text-[10px] text-[#A6B0AB] hover:text-white flex items-center gap-1 cursor-pointer"
-          >
-            {copied ? <Check className="w-3 h-3 text-[#237A52]" /> : <Copy className="w-3 h-3" />}
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-          <pre className="text-[#A7D8D0]">{currentTabSpec.mermaid_code || visual.mermaid_code}</pre>
-        </div>
-      )}
-
-      {/* 4. Active Tab Content Renderer */}
-      <div className="min-h-[220px]">
-        {activeTabKey === 'workflow' && (
-          <WorkflowTab
-            spec={currentTabSpec}
-            svgContent={svgContent}
-            renderError={renderError}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
-
-        {activeTabKey === 'architecture' && (
-          <ArchitectureTab
-            spec={currentTabSpec}
-            svgContent={svgContent}
-            renderError={renderError}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
-
-        {activeTabKey === 'modules' && (
-          <ModulesTab
-            spec={currentTabSpec}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
-
-        {activeTabKey === 'features' && (
-          <FeaturesTab
-            spec={currentTabSpec}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
-
-        {activeTabKey === 'use_cases' && (
-          <UseCasesTab
-            spec={currentTabSpec}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
-
-        {activeTabKey === 'roadmap' && (
-          <RoadmapTab
-            spec={currentTabSpec}
-            onSelectPrompt={onSelectPrompt}
-          />
-        )}
+      {/* 4. Active Tab Content Canvas (Rendered cleanly without outer transform distortion) */}
+      <div className="w-full">
+        {renderActiveTabContent()}
 
         {/* Fallback Comparison Matrix Table (For comparison type) */}
         {visual.comparison_data && visual.comparison_data.length > 0 && activeTabKey !== 'workflow' && (
@@ -396,7 +353,108 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
       </div>
 
       {/* 5. Key Outcomes Panel (Verified metrics & qualitative projections) */}
-      <KeyOutcomesPanel metrics={visual.metrics} />
+      <KeyOutcomesPanel metrics={visual.metrics} title={visual.outcomes_label} />
+
+      {/* 5b. Key Solution Highlights & Recommended Approach (2 Columns matching Reference Image) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1">
+        {/* Left Column: Key Solution Highlights */}
+        <div className="p-3.5 rounded-xl border border-[#DDE2DE] bg-white space-y-2.5 shadow-2xs">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#126D65]" />
+            <h4 className="text-xs font-bold text-[#191D1B]">Key Solution Highlights</h4>
+          </div>
+          <ul className="space-y-1.5 text-xs text-[#323B36]">
+            {(visual.key_highlights && visual.key_highlights.length > 0 ? visual.key_highlights : [
+              'End-to-end automation from receiving to dispatch',
+              'Real-time inventory and material traceability',
+              'Optimized storage and picking operations',
+              'Integration with ERP, QC and production systems'
+            ]).map((hl, idx) => (
+              <li key={idx} className="flex items-start gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#126D65] mt-1.5 shrink-0" />
+                <span className="font-medium leading-relaxed">{hl}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Right Column: Recommended System Approach */}
+        <div className="p-3.5 rounded-xl border border-[#DDE2DE] bg-white space-y-2.5 flex flex-col justify-between shadow-2xs">
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <Layers className="w-4 h-4 text-[#126D65]" />
+              <h4 className="text-xs font-bold text-[#191D1B]">Recommended System Approach</h4>
+            </div>
+            <p className="text-[11px] text-[#68716D] leading-relaxed">
+              Standard modular industrial deployment configured for your facility's operational throughput.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap pt-2">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold shadow-2xs">
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <span>{visual.recommended_approach?.product_name || 'CALDIM - CAL Logistics (WMS)'}</span>
+            </div>
+            {(visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet') && (
+              <>
+                <span className="text-[11px] text-[#8E9893] font-medium">or</span>
+                <button
+                  type="button"
+                  onClick={() => onSelectPrompt && onSelectPrompt(`Explore ${visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet'}`)}
+                  className="px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-[#F7F7F4] hover:bg-white text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
+                >
+                  {visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 5c. Explore Further Row (Matching Reference Image) */}
+      <div className="p-3 rounded-xl border border-[#DDE2DE] bg-[#FBFBFA] space-y-2">
+        <div className="flex items-center gap-2">
+          <Compass className="w-4 h-4 text-[#126D65]" />
+          <h4 className="text-xs font-bold text-[#191D1B]">Explore Further</h4>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setActiveTabKey('architecture')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-white hover:border-[#126D65] hover:text-[#126D65] text-xs font-semibold text-[#191D1B] transition-all cursor-pointer shadow-2xs"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#126D65]" />
+            <span>View Detailed Architecture</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTabKey('modules')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-white hover:border-[#126D65] hover:text-[#126D65] text-xs font-semibold text-[#191D1B] transition-all cursor-pointer shadow-2xs"
+          >
+            <FolderTree className="w-3.5 h-3.5 text-[#126D65]" />
+            <span>Explore Module Breakdown</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTabKey('use_cases')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-white hover:border-[#126D65] hover:text-[#126D65] text-xs font-semibold text-[#191D1B] transition-all cursor-pointer shadow-2xs"
+          >
+            <Users className="w-3.5 h-3.5 text-[#126D65]" />
+            <span>See Use Cases</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTabKey('roadmap')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-white hover:border-[#126D65] hover:text-[#126D65] text-xs font-semibold text-[#191D1B] transition-all cursor-pointer shadow-2xs"
+          >
+            <Calendar className="w-3.5 h-3.5 text-[#126D65]" />
+            <span>View Implementation Roadmap</span>
+          </button>
+        </div>
+      </div>
 
       {/* 6. Contextual Follow-Up Actions (FIFO queue integration) */}
       <ContextualFollowUps
@@ -406,8 +464,8 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
 
       {/* 7. Fullscreen Interactive Modal */}
       {isFullscreen && (
-        <div className="fixed inset-0 z-50 bg-[#191D1B]/80 backdrop-blur-sm flex flex-col p-3 md:p-6 animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl flex-1 flex flex-col border border-[#DDE2DE] shadow-elevated overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/85 backdrop-blur-md flex flex-col p-2 sm:p-4 md:p-6 animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl flex-1 flex flex-col border border-[#DDE2DE] shadow-2xl overflow-hidden">
             {/* Modal Top Bar */}
             <div className="px-5 py-3 border-b border-[#DDE2DE] flex items-center justify-between bg-[#FBFBFA]">
               <div className="flex items-center gap-3">
@@ -425,57 +483,15 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
                 </div>
               </div>
 
-              {/* Controls */}
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1 bg-[#F0F2EF] border border-[#DDE2DE] rounded-lg p-0.5">
-                  <button 
-                    type="button"
-                    onClick={handleZoomOut} 
-                    title="Zoom Out"
-                    className="p-1.5 hover:bg-white rounded text-[#68716D] hover:text-[#191D1B] cursor-pointer"
-                  >
-                    <ZoomOut className="w-4 h-4" />
-                  </button>
-                  <span className="text-xs font-mono font-medium text-[#191D1B] px-1.5">
-                    {Math.round(zoomScale * 100)}%
-                  </span>
-                  <button 
-                    type="button"
-                    onClick={handleZoomIn} 
-                    title="Zoom In"
-                    className="p-1.5 hover:bg-white rounded text-[#68716D] hover:text-[#191D1B] cursor-pointer"
-                  >
-                    <ZoomIn className="w-4 h-4" />
-                  </button>
-                  <button 
-                    type="button"
-                    onClick={handleResetZoom} 
-                    title="Reset Zoom & Pan"
-                    className="p-1.5 hover:bg-white rounded text-[#68716D] hover:text-[#191D1B] cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {svgContent && (
-                  <button
-                    type="button"
-                    onClick={handleDownloadSvg}
-                    className="px-3 py-1.5 rounded-lg bg-[#E8F2F0] hover:bg-[#DDF0ED] text-[#126D65] border border-[#C2DCD7] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Export SVG</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setIsFullscreen(false)}
-                  className="w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              {/* Close Button */}
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                className="w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-rose-50 hover:text-rose-600 text-[#68716D] flex items-center justify-center cursor-pointer transition-colors"
+                title="Close Fullscreen (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             {/* Modal Tab Switcher */}
@@ -489,9 +505,9 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
                         key={tab.key}
                         type="button"
                         onClick={() => setActiveTabKey(tab.key)}
-                        className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                           isActive
-                            ? 'bg-[#126D65] text-white'
+                            ? 'bg-[#126D65] text-white shadow-xs'
                             : 'bg-[#F7F7F4] hover:bg-[#EAEFED] text-[#68716D]'
                         }`}
                       >
@@ -504,67 +520,16 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
               </div>
             )}
 
-            {/* Modal Interactive Canvas */}
-            <div 
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
-              className={`flex-1 overflow-auto bg-[#F7F7F4] p-6 select-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
-            >
-              <div 
-                style={{
-                  transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoomScale})`,
-                  transformOrigin: 'top center',
-                  transition: isPanning ? 'none' : 'transform 0.15s ease-out'
-                }}
-                className="max-w-5xl mx-auto space-y-4"
-              >
-                {activeTabKey === 'workflow' && (
-                  <WorkflowTab
-                    spec={currentTabSpec}
-                    svgContent={svgContent}
-                    renderError={renderError}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
-                {activeTabKey === 'architecture' && (
-                  <ArchitectureTab
-                    spec={currentTabSpec}
-                    svgContent={svgContent}
-                    renderError={renderError}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
-                {activeTabKey === 'modules' && (
-                  <ModulesTab
-                    spec={currentTabSpec}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
-                {activeTabKey === 'features' && (
-                  <FeaturesTab
-                    spec={currentTabSpec}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
-                {activeTabKey === 'use_cases' && (
-                  <UseCasesTab
-                    spec={currentTabSpec}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
-                {activeTabKey === 'roadmap' && (
-                  <RoadmapTab
-                    spec={currentTabSpec}
-                    onSelectPrompt={(p) => { setIsFullscreen(false); onSelectPrompt && onSelectPrompt(p); }}
-                  />
-                )}
+            {/* Modal Interactive Content Area */}
+            <div className="flex-1 overflow-auto bg-[#F7F7F4] p-4 md:p-6">
+              <div className="max-w-6xl mx-auto space-y-4">
+                {renderActiveTabContent()}
               </div>
             </div>
 
             {/* Modal Bottom Footer */}
             <div className="px-5 py-2.5 border-t border-[#DDE2DE] bg-[#FBFBFA] flex items-center justify-between text-xs text-[#8E9893]">
-              <span>Tip: Drag canvas to pan &bull; Use zoom buttons to inspect specifications</span>
+              <span>Tip: Use in-canvas controls to pan, zoom, fit to screen, and export diagrams &bull; Press Esc to close</span>
               <span>CALDIM IntelliSolve AI Solution Presentation Engine</span>
             </div>
           </div>

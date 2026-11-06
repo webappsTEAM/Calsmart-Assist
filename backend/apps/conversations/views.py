@@ -1,5 +1,6 @@
 import time
 from datetime import timedelta
+from django.conf import settings
 from django.utils import timezone
 from django.db.models import Q
 from rest_framework.views import APIView
@@ -14,24 +15,61 @@ from apps.diagrams.models import GeneratedDiagram
 from apps.ai.service import ai_orchestrator
 from apps.conversations.queue_service import queue_service
 
+def is_staff_user(user) -> bool:
+    if not user:
+        return False
+    return bool(getattr(user, 'is_staff', False) or getattr(user, 'is_superuser', False))
+
+def check_conversation_ownership(request, conv: Conversation) -> bool:
+    """Verifies that the request belongs to the conversation owner or authorized staff."""
+    if is_staff_user(request.user):
+        return True
+    staff_key = getattr(settings, 'STAFF_API_KEY', None)
+    if staff_key and (request.headers.get('X-Staff-Token') == staff_key or request.headers.get('x-staff-token') == staff_key):
+        return True
+
+    token = (
+        request.headers.get('X-Session-Token') or 
+        request.headers.get('x-session-token') or 
+        request.query_params.get('session_token') or
+        (request.data.get('session_token') if hasattr(request, 'data') and isinstance(request.data, dict) else None)
+    )
+    if token:
+        session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
+        if not session:
+            session = VisitorSession.objects.filter(id=token, is_active=True).first()
+        if session and session.visitor_id == conv.visitor_id:
+            return True
+    return False
+
+
 class VisitorConversationListView(APIView):
     """Lists conversations for the authenticated visitor/session with search, time filters, and pagination."""
 
     def get(self, request):
-        session_token = request.headers.get('X-Session-Token') or request.query_params.get('session_id') or request.query_params.get('session_token')
+        session_token = (
+            request.headers.get('X-Session-Token') or 
+            request.headers.get('x-session-token') or 
+            request.query_params.get('session_id') or 
+            request.query_params.get('session_token')
+        )
         
         session = None
         if session_token:
-            session = VisitorSession.objects.filter(session_token=session_token).first()
+            session = VisitorSession.objects.filter(session_token=session_token, is_active=True).first()
             if not session:
-                session = VisitorSession.objects.filter(id=session_token).first()
+                session = VisitorSession.objects.filter(id=session_token, is_active=True).first()
 
-        # If session found, filter by visitor
+        is_staff = is_staff_user(request.user) or \
+                   (getattr(settings, 'STAFF_API_KEY', None) and request.headers.get('X-Staff-Token') == settings.STAFF_API_KEY)
+
+        # Enforce strict visitor data isolation: visitors can only see their own conversations
         if session:
             qs = Conversation.objects.filter(visitor=session.visitor)
-        else:
-            # Fallback for kiosk/demo mode: return latest conversations
+        elif is_staff:
             qs = Conversation.objects.all()
+        else:
+            return Response({'error': 'Authentication required. A valid visitor session token is required.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         # Exclude archived if requested
         include_archived = request.query_params.get('include_archived', 'false') == 'true'
@@ -113,10 +151,13 @@ class VisitorConversationListView(APIView):
 
 
 class ConversationDetailView(APIView):
-    """Allows renaming, archiving, and deleting conversations."""
+    """Allows renaming, archiving, and deleting conversations with authorization enforcement."""
 
     def patch(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to modify this conversation.'}, status=status.HTTP_403_FORBIDDEN)
+
         if 'title' in request.data:
             conv.title = request.data['title'].strip()
         if 'status' in request.data:
@@ -132,45 +173,49 @@ class ConversationDetailView(APIView):
 
     def delete(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to delete this conversation.'}, status=status.HTTP_403_FORBIDDEN)
+
         conv.delete()
         return Response({'success': True, 'message': 'Conversation deleted successfully.'})
 
 
 class CreateConversationView(APIView):
+    """Creates a distinct new consultation conversation for an authenticated visitor."""
+
     def post(self, request):
-        session_id = request.data.get('session_id')
+        session_id = (
+            request.data.get('session_id') or 
+            request.headers.get('X-Session-Token') or 
+            request.headers.get('x-session-token')
+        )
         topic = request.data.get('topic', 'Operations Consultation')
         idempotency_key = request.data.get('idempotency_key')
 
-        session = VisitorSession.objects.filter(id=session_id).first()
-        if not session:
-            session = VisitorSession.objects.filter(session_token=session_id).first()
+        session = None
+        if session_id:
+            session = VisitorSession.objects.filter(id=session_id, is_active=True).first()
+            if not session:
+                session = VisitorSession.objects.filter(session_token=session_id, is_active=True).first()
 
         if not session:
-            return Response({'error': 'Valid visitor session required'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Valid active visitor session required'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        # Idempotency / rapid double-click guard: check if an empty conversation was just created in the last 5 seconds
-        recent_threshold = timezone.now() - timedelta(seconds=5)
-        recent_empty = Conversation.objects.filter(
-            visitor=session.visitor,
-            session=session,
-            created_at__gte=recent_threshold
-        ).filter(messages__role='user').count()
-
-        if recent_empty == 0:
-            existing_recent = Conversation.objects.filter(
+        # Idempotency key check: if caller provided an explicit key and we already created it, return that
+        if idempotency_key:
+            existing_by_key = Conversation.objects.filter(
                 visitor=session.visitor,
-                session=session,
-                created_at__gte=recent_threshold
-            ).order_by('-created_at').first()
-            if existing_recent and existing_recent.messages.filter(role='user').count() == 0:
-                first_msg = existing_recent.messages.first()
+                messages__metadata__idempotency_key=idempotency_key
+            ).first()
+            if existing_by_key:
+                first_msg = existing_by_key.messages.first()
                 return Response({
-                    'conversation_id': str(existing_recent.id),
-                    'title': existing_recent.title,
+                    'conversation_id': str(existing_by_key.id),
+                    'title': existing_by_key.title,
                     'greeting': first_msg.content if first_msg else f"Hello {session.visitor.full_name}. What operational process would you like to explore today?"
                 }, status=status.HTTP_200_OK)
 
+        # Create distinct new conversation
         conv = Conversation.objects.create(
             visitor=session.visitor,
             session=session,
@@ -178,19 +223,18 @@ class CreateConversationView(APIView):
         )
         ConsultationState.objects.create(conversation=conv, current_phase='discovery')
 
-        greeting_text = f"Hello {session.visitor.full_name}. What operational process or manufacturing challenge would you like to explore today?"
-        quick_replies = [
-            "Warehouse & inventory tracking",
-            "Workforce & payroll operations",
-            "Asset maintenance & uptime",
-            "Production line bottleneck"
-        ]
+        greeting_text = f"Hello {session.visitor.full_name}. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?"
+        quick_replies = []
+
+        metadata = {'quick_replies': quick_replies, 'sequence_number': 1}
+        if idempotency_key:
+            metadata['idempotency_key'] = idempotency_key
 
         assistant_msg = ConversationMessage.objects.create(
             conversation=conv,
             role='assistant',
             content=greeting_text,
-            metadata={'quick_replies': quick_replies, 'sequence_number': 1}
+            metadata=metadata
         )
 
         return Response({
@@ -208,10 +252,14 @@ class CreateConversationView(APIView):
 
 
 class ConversationMessagesView(APIView):
+    """Manages messages inside a conversation with ownership checks and FIFO queuing."""
+
     def get(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
-        messages = conv.messages.order_by('created_at')
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to view messages in this conversation.'}, status=status.HTTP_403_FORBIDDEN)
 
+        messages = conv.messages.order_by('created_at')
         results = []
         for m in messages:
             msg_data = {
@@ -232,12 +280,31 @@ class ConversationMessagesView(APIView):
                 'user_attachments': m.metadata.get('user_attachments', []),
                 'sequence_number': m.metadata.get('sequence_number'),
             }
+
+            attachments_list = []
+            for doc in m.attachments.all():
+                attachments_list.append({
+                    'id': str(doc.id),
+                    'original_filename': doc.original_filename,
+                    'file_type': doc.file_type,
+                    'file_size_formatted': doc.file_size_formatted,
+                    'download_url': f"/api/v1/uploads/documents/{doc.id}/download/",
+                    'is_image': doc.is_image
+                })
+            if not attachments_list and m.metadata.get('user_attachments'):
+                attachments_list = m.metadata.get('user_attachments')
+
+            msg_data['attachments'] = attachments_list
+            msg_data['user_attachments'] = attachments_list
             results.append(msg_data)
 
         return Response(results)
 
     def post(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized: You do not have permission to post messages in this conversation.'}, status=status.HTTP_403_FORBIDDEN)
+
         user_text = request.data.get('message', '').strip()
         if not user_text:
             return Response({'error': 'Message text is required'}, status=status.HTTP_400_BAD_REQUEST)
@@ -284,7 +351,6 @@ class ConversationMessagesView(APIView):
                         'user_message_id': str(user_msg.id) if user_msg else None,
                     }, status=status.HTTP_201_CREATED)
 
-                # If item is queued behind another active turn, don't keep client waiting
                 if queued_item.status == 'queued':
                     break
 
@@ -309,10 +375,13 @@ class ConversationMessagesView(APIView):
 
 
 class ConversationQueueStatusView(APIView):
-    """Returns real-time queue items and FIFO processing state for a conversation."""
+    """Returns real-time queue items and FIFO processing state for an authorized conversation."""
 
     def get(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
         queue_data = queue_service.get_queue_status(str(conv.id))
         return Response(queue_data)
 
@@ -322,9 +391,10 @@ class RetryQueuedMessageView(APIView):
 
     def post(self, request, conversation_id, queued_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
         success = queue_service.retry_queued_message(str(queued_id))
         if success:
             return Response({'success': True, 'message': 'Message scheduled for retry.', 'queued_id': str(queued_id)})
         return Response({'success': False, 'error': 'Could not retry message (not found or not in failed state).'}, status=status.HTTP_400_BAD_REQUEST)
-
-
