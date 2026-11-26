@@ -3,14 +3,19 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.shortcuts import get_object_or_404
 from apps.conversations.models import Conversation
-from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint
+from apps.conversations.views import check_conversation_ownership
+from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint, ExtractedBusinessField, IntentClassificationRecord
 
 class ConsultationStateView(APIView):
     def get(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
         state, _ = ConsultationState.objects.get_or_create(conversation=conv)
         findings = conv.findings.all()
         pain_points = conv.pain_points.all()
+        latest_intent = IntentClassificationRecord.objects.filter(conversation=conv).order_by('-created_at').first()
+        current_extracted = ExtractedBusinessField.objects.filter(conversation=conv, is_current=True).order_by('field_name')
 
         return Response({
             'id': str(state.id),
@@ -56,11 +61,37 @@ class ConsultationStateView(APIView):
                 'severity': p.severity,
                 'frequency': p.frequency,
                 'business_impact': p.business_impact
-            } for p in pain_points]
+            } for p in pain_points],
+            'visitor_category': conv.visitor.visitor_category,
+            'visitor_mode': conv.visitor.visitor_mode,
+            'email_verification_status': conv.visitor.email_verification_status,
+            'follow_up_offer_state': conv.follow_up_offer_state,
+            'completion_state': conv.completion_state,
+            'visitor_intent': {
+                'visitor_intent': latest_intent.visitor_intent,
+                'visitor_role_hypothesis': latest_intent.visitor_role_hypothesis,
+                'confidence_score': latest_intent.confidence_score,
+                'confidence_band': latest_intent.confidence_band,
+                'supporting_evidence': latest_intent.supporting_evidence,
+                'business_relevance_score': latest_intent.business_relevance_score,
+                'needs_clarification': latest_intent.needs_clarification,
+                'clarification_question': latest_intent.clarification_question,
+            } if latest_intent else None,
+            'extracted_fields': [{
+                'field_name': ef.field_name,
+                'field_value': ef.field_value,
+                'provenance': ef.provenance,
+                'confidence': ef.confidence,
+                'verified_status': ef.verified_status,
+                'version': ef.version,
+                'updated_at': ef.updated_at.isoformat(),
+            } for ef in current_extracted],
         })
 
     def patch(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
         state, _ = ConsultationState.objects.get_or_create(conversation=conv)
 
         editable_fields = [

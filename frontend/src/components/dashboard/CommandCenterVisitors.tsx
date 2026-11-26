@@ -1,14 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Users, 
   Search, 
-  Filter, 
   Eye, 
-  Building, 
-  Phone, 
-  Mail, 
-  RotateCcw,
-  ChevronRight,
   Download
 } from 'lucide-react';
 import { api } from '../../services/api';
@@ -25,21 +19,19 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIndustry, setSelectedIndustry] = useState('all');
+  const [selectedStatus, setSelectedStatus] = useState('all');
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
 
-  useEffect(() => {
-    loadVisitors(true);
-  }, [searchQuery, selectedIndustry]);
-
-  const loadVisitors = async (reset = false) => {
+  const loadVisitors = useCallback(async (reset = false, targetPage?: number) => {
     try {
       setLoading(true);
-      const currentPage = reset ? 1 : page;
+      const currentPage = reset ? 1 : (targetPage ?? page);
       const res = await api.getDashboardVisitors({
         search: searchQuery,
         industry: selectedIndustry,
+        status: selectedStatus,
         page: currentPage,
         page_size: 10
       });
@@ -54,10 +46,14 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, searchQuery, selectedIndustry, selectedStatus]);
+
+  useEffect(() => {
+    loadVisitors(true, 1);
+  }, [searchQuery, selectedIndustry, selectedStatus]);
 
   return (
-    <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-4">
+    <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-4">
       {/* Header & Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
         <div>
@@ -70,19 +66,19 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
           </p>
         </div>
 
-        <a
-          href={api.getReportsExportUrl('visitors', 'csv')}
-          download="CALDIM_Visitors_Directory.csv"
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
+        <button
+          type="button"
+          onClick={() => api.downloadDashboardExport('visitors', 'csv').catch((err) => console.error('Export failed:', err))}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5 text-[#126D65]" />
+          <Download className="w-3.5 h-3.5 text-[#0B5A42]" />
           <span>Export Directory (CSV)</span>
-        </a>
+        </button>
       </div>
 
       {/* Search & Filter Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-        <div className="sm:col-span-8 relative">
+        <div className="sm:col-span-6 relative">
           <Search className="w-4 h-4 text-[#8E9893] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -93,7 +89,7 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
           />
         </div>
 
-        <div className="sm:col-span-4">
+        <div className="sm:col-span-3">
           <select
             value={selectedIndustry}
             onChange={(e) => setSelectedIndustry(e.target.value)}
@@ -101,10 +97,23 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
           >
             <option value="all">All Industry Sectors</option>
             <option value="Manufacturing">Manufacturing</option>
-            <option value="Logistics">Logistics & Supply Chain</option>
+            <option value="Logistics">Logistics &amp; Supply Chain</option>
             <option value="Engineering">Engineering</option>
             <option value="Retail">Retail Distribution</option>
             <option value="Healthcare">Healthcare</option>
+          </select>
+        </div>
+
+        <div className="sm:col-span-3">
+          <select
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl focus:outline-none focus:border-[#126D65] font-medium"
+          >
+            <option value="all">All Account Statuses</option>
+            <option value="active">Active Accounts</option>
+            <option value="inactive">Disabled Accounts</option>
+            <option value="anonymized">Anonymized / Purged</option>
           </select>
         </div>
       </div>
@@ -114,8 +123,9 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
         <table className="w-full text-left text-xs">
           <thead className="bg-[#F7F7F4] text-[#68716D] font-bold uppercase tracking-wider text-[10px] border-b border-[#DDE2DE]">
             <tr>
-              <th className="p-3">Visitor & Enterprise</th>
+              <th className="p-3">Visitor &amp; Enterprise</th>
               <th className="p-3">Industry</th>
+              <th className="p-3">Status</th>
               <th className="p-3">Verified Contact</th>
               <th className="p-3 text-center">Visits</th>
               <th className="p-3 text-center">Consultations</th>
@@ -137,6 +147,15 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
                 <td className="p-3">
                   <span className="px-2 py-0.5 rounded bg-[#E8F2F0] text-[#126D65] font-semibold text-[10px] border border-[#126D65]/20">
                     {v.industry}
+                  </span>
+                </td>
+                <td className="p-3">
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    (v as any).is_active !== false 
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
+                      : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}>
+                    {(v as any).is_active !== false ? 'Active' : 'Disabled'}
                   </span>
                 </td>
                 <td className="p-3 text-[11px]">
@@ -175,7 +194,7 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
 
             {visitors.length === 0 && !loading && (
               <tr>
-                <td colSpan={7} className="text-center py-8 text-xs text-[#8E9893]">
+                <td colSpan={8} className="text-center py-8 text-xs text-[#8E9893]">
                   No visitors found matching your search criteria.
                 </td>
               </tr>
@@ -191,24 +210,26 @@ export const CommandCenterVisitors: React.FC<CommandCenterVisitorsProps> = ({
           <button
             onClick={() => {
               if (page > 1) {
-                setPage(p => p - 1);
-                loadVisitors();
+                const nextPage = page - 1;
+                setPage(nextPage);
+                loadVisitors(false, nextPage);
               }
             }}
             disabled={page <= 1}
-            className="px-3 py-1 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] disabled:opacity-50"
+            className="px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] disabled:opacity-50 cursor-pointer"
           >
             Previous
           </button>
           <button
             onClick={() => {
               if (hasMore) {
-                setPage(p => p + 1);
-                loadVisitors();
+                const nextPage = page + 1;
+                setPage(nextPage);
+                loadVisitors(false, nextPage);
               }
             }}
             disabled={!hasMore}
-            className="px-3 py-1 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] disabled:opacity-50"
+            className="px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] disabled:opacity-50 cursor-pointer"
           >
             Next
           </button>

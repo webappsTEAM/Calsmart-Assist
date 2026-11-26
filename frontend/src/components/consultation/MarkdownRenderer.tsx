@@ -20,7 +20,18 @@ interface MarkdownRendererProps {
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
-  // Pre-process any weird characters or sanitize if needed
+  // Pre-process: strip robotic "Part X" prefixes only (never strip valid requirement sections)
+  const cleanedContent = React.useMemo(() => {
+    if (!content) return '';
+    let res = content;
+
+    // Strip robotic "PART X — " or "Part X — " prefixes from headings
+    res = res.replace(/(^|\n)(#{1,4}\s*)(?:PART\s*[A-Z]\s*[-—–:]\s*)/gi, '$1$2');
+    res = res.replace(/(^|\n)(\*\*)(?:PART\s*[A-Z]\s*[-—–:]\s*)/gi, '$1$2');
+
+    return res.trim();
+  }, [content]);
+
   return (
     <div className="markdown-content text-[#191D1B] text-sm leading-relaxed space-y-3 font-normal selection:bg-[#126D65]/20">
       <ReactMarkdown
@@ -43,15 +54,28 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
           h3: ({ children }) => {
             const headingText = String(children || '');
             let IconComponent = Target;
-            if (headingText.includes('Architecture') || headingText.includes('2.')) {
+            if (headingText.includes('Architecture') || headingText.includes('Technical')) {
               IconComponent = Layers;
-            } else if (headingText.includes('Module') || headingText.includes('3.')) {
+            } else if (headingText.includes('Module') || headingText.includes('CALDIM') || headingText.includes('Product')) {
               IconComponent = Box;
-            } else if (headingText.includes('Workflow') || headingText.includes('4.')) {
+            } else if (headingText.includes('Workflow') || headingText.includes('Solution') || headingText.includes('Process')) {
               IconComponent = Workflow;
-            } else if (headingText.includes('Roadmap') || headingText.includes('Implementation') || headingText.includes('6.')) {
+            } else if (headingText.includes('Roadmap') || headingText.includes('Implementation') || headingText.includes('Phase')) {
               IconComponent = Calendar;
+            } else if (headingText.includes('Requirement') || headingText.includes('Analysis')) {
+              IconComponent = Target;
+            } else if (headingText.includes('Matrix') || headingText.includes('Gap') || headingText.includes('Capability')) {
+              IconComponent = Check;
+            } else if (headingText.includes('Integration') || headingText.includes('Development') || headingText.includes('API')) {
+              IconComponent = Code;
+            } else if (headingText.includes('Risk') || headingText.includes('Acceptance')) {
+              IconComponent = Target;
             }
+
+            // Strip any remaining "PART X — " label from heading text if rendered as string
+            const cleanDisplay = typeof children === 'string'
+              ? children.replace(/^(?:PART\s*[A-Z]\s*[-—–:]\s*)/i, '')
+              : children;
 
             return (
               <div className="mt-5 mb-2.5 pt-2">
@@ -59,7 +83,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
                   <span className="w-6 h-6 rounded-md bg-[#E8F2F0] text-[#126D65] flex items-center justify-center shrink-0 border border-[#126D65]/20">
                     <IconComponent className="w-3.5 h-3.5" />
                   </span>
-                  <span>{children}</span>
+                  <span>{cleanDisplay}</span>
                 </h3>
                 <div className="h-[1px] bg-[#DDE2DE] w-full mt-2 mb-3" />
               </div>
@@ -186,7 +210,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
           )
         }}
       >
-        {content}
+        {cleanedContent}
       </ReactMarkdown>
     </div>
   );

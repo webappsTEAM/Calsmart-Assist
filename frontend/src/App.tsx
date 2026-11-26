@@ -8,17 +8,17 @@ import { StaffDashboard } from './components/dashboard/StaffDashboard';
 import { KnowledgeAdmin } from './components/admin/KnowledgeAdmin';
 import { InactivityModal } from './components/InactivityModal';
 import { MobileUploadPage } from './components/mobile/MobileUploadPage';
+import { QrEntryPage } from './components/mobile/QrEntryPage';
 import { Visitor, VisitorSession } from './types';
 import { api } from './services/api';
+import { QrCode, RefreshCw, X } from 'lucide-react';
 
 export const App: React.FC = () => {
   // Direct mobile QR upload view
   const isMobileUpload = window.location.pathname.includes('/mobile-upload') || 
                          (window.location.search.includes('session_id=') && window.location.search.includes('token='));
-
-  if (isMobileUpload) {
-    return <MobileUploadPage />;
-  }
+  const isQrEntry = window.location.pathname.includes('/qr-entry') ||
+                    window.location.search.includes('qr_entry=1');
 
   const [currentTab, setCurrentTab] = useState<'showcase' | 'consultation' | 'dashboard' | 'knowledge'>('showcase');
   const [activeVisitor, setActiveVisitor] = useState<Visitor | null>(null);
@@ -30,6 +30,19 @@ export const App: React.FC = () => {
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isReturningOpen, setIsReturningOpen] = useState(false);
   const [prefillEmail, setPrefillEmail] = useState('');
+  const [isAdminSidebarOpen, setIsAdminSidebarOpen] = useState(false);
+  const [isStartingAnonymous, setIsStartingAnonymous] = useState(false);
+  const [anonymousError, setAnonymousError] = useState<string | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrEntryInfo, setQrEntryInfo] = useState<{
+    channel_token: string;
+    entry_url: string;
+    qr_code_data_url: string;
+    registration_mode: string;
+    event_name: string;
+  } | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrStatusText, setQrStatusText] = useState('Waiting for mobile scan...');
 
   // Restore session from localStorage on initial mount / refresh (Test C)
   useEffect(() => {
@@ -187,9 +200,94 @@ export const App: React.FC = () => {
     } catch {}
   };
 
+  const handleVisitorUpdated = (updatedVisitor: Visitor) => {
+    setActiveVisitor(updatedVisitor);
+    try {
+      localStorage.setItem('caldim_active_visitor', JSON.stringify(updatedVisitor));
+    } catch {}
+  };
+
+  const handleStartAnonymousConsultation = async () => {
+    if (isStartingAnonymous) return;
+    setAnonymousError(null);
+    setIsStartingAnonymous(true);
+    try {
+      const modeInfo = await api.getActiveAccessMode();
+      if (modeInfo.registration_mode === 'registered') {
+        setIsRegisterOpen(true);
+        return;
+      }
+      const res = await api.startAnonymousSession();
+      if (res && res.visitor && res.session && res.conversation_id) {
+        setActiveVisitor(res.visitor);
+        setActiveSession(res.session);
+        setActiveConversationId(res.conversation_id);
+        setInitialGreeting(res.greeting || '');
+        api.setSessionToken(res.session.session_token || res.session.id);
+        setCurrentTab('consultation');
+        lastActivityTime.current = Date.now();
+        try {
+          localStorage.setItem('caldim_active_visitor', JSON.stringify(res.visitor));
+          localStorage.setItem('caldim_active_session', JSON.stringify(res.session));
+          localStorage.setItem('caldim_active_conversation_id', res.conversation_id);
+          localStorage.setItem('caldim_active_tab', 'consultation');
+        } catch {}
+      }
+    } catch (err: any) {
+      setAnonymousError(err?.message || 'Unable to verify visitor access configuration. Please try again.');
+    } finally {
+      setIsStartingAnonymous(false);
+    }
+  };
+
+  const handleOpenQrEntryModal = async () => {
+    setAnonymousError(null);
+    setQrModalOpen(true);
+    setQrLoading(true);
+    setQrStatusText('Waiting for mobile scan...');
+    try {
+      const res = await api.createQrEntry();
+      setQrEntryInfo(res);
+    } catch (err: any) {
+      setAnonymousError(err?.message || 'Unable to generate QR entry session.');
+      setQrModalOpen(false);
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!qrModalOpen || !qrEntryInfo?.channel_token) return;
+    const interval = window.setInterval(async () => {
+      try {
+        const statusRes = await api.getQrEntryStatus(qrEntryInfo.channel_token);
+        if (statusRes.status === 'scanned') {
+          setQrStatusText('Mobile connected — completing entry...');
+        } else if (
+          statusRes.status === 'completed' &&
+          statusRes.visitor &&
+          statusRes.session &&
+          statusRes.conversation_id
+        ) {
+          setQrModalOpen(false);
+          setQrEntryInfo(null);
+          handleRegistrationSuccess(
+            statusRes.visitor,
+            statusRes.session,
+            statusRes.conversation_id,
+            statusRes.greeting || ''
+          );
+        } else if (statusRes.status === 'expired') {
+          setQrStatusText('QR session expired. Please regenerate.');
+        }
+      } catch {}
+    }, 2000);
+    return () => window.clearInterval(interval);
+  }, [qrModalOpen, qrEntryInfo]);
+
   const handleTabChange = (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => {
     if (tab === 'consultation' && !activeVisitor) {
-      setIsRegisterOpen(true);
+      handleStartAnonymousConsultation();
       return;
     }
     setCurrentTab(tab);
@@ -198,6 +296,39 @@ export const App: React.FC = () => {
       localStorage.setItem('caldim_active_tab', tab);
     } catch {}
   };
+
+  if (isMobileUpload) {
+    return <MobileUploadPage />;
+  }
+
+  if (isQrEntry && !(currentTab === 'consultation' && activeVisitor && activeSession && activeConversationId)) {
+    return (
+      <>
+        <QrEntryPage
+          onConsultationReady={(visitor, session, convId, greeting) => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            handleRegistrationSuccess(visitor, session, convId, greeting);
+          }}
+          onOpenReturningModal={() => setIsReturningOpen(true)}
+        />
+        <ReturningVisitorModal
+          isOpen={isReturningOpen}
+          onClose={() => setIsReturningOpen(false)}
+          onSuccess={(visitor, session, convId, greeting) => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            handleReturningSuccess(visitor, session, convId, greeting);
+          }}
+          onSwitchToRegister={() => {
+            setIsReturningOpen(false);
+          }}
+        />
+      </>
+    );
+  }
 
   if (currentTab === 'consultation' && activeVisitor && activeSession && activeConversationId) {
     return (
@@ -209,7 +340,8 @@ export const App: React.FC = () => {
           initialGreeting={initialGreeting}
           onResetSession={handleResetKiosk}
           onSelectTab={handleTabChange}
-          onConversationChange={(newId) => setActiveConversationId(newId)}
+          onConversationChange={handleConversationChange}
+          onVisitorUpdated={handleVisitorUpdated}
         />
 
         {/* Inactivity Prompt */}
@@ -228,39 +360,85 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F7F4] text-[#191D1B] flex flex-col font-sans selection:bg-[#126D65] selection:text-white">
-      {/* Top Navigation */}
-      <Navbar
-        currentTab={currentTab}
-        onSelectTab={handleTabChange}
-        onResetKiosk={handleResetKiosk}
-        activeVisitorName={activeVisitor ? `${activeVisitor.full_name} (${activeVisitor.company_name})` : undefined}
-        expoDayNumber={activeSession?.expo_day_number || 1}
-      />
+    <div className={`min-h-screen bg-[#F5F7F5] text-[#191D1B] flex flex-col font-sans selection:bg-[#126D65] selection:text-white ${currentTab === 'dashboard' ? 'h-screen overflow-hidden' : ''}`}>
+      {/* Single Global Application Header — hidden on showcase (uses own header) and consultation (uses own unified dark header) */}
+      {currentTab !== 'showcase' && (
+        <Navbar
+          currentTab={currentTab}
+          onSelectTab={handleTabChange}
+          onResetKiosk={handleResetKiosk}
+          activeVisitorName={activeVisitor ? `${activeVisitor.full_name} (${activeVisitor.company_name})` : undefined}
+          expoDayNumber={activeSession?.expo_day_number || 1}
+          isSidebarOpen={isAdminSidebarOpen}
+          onToggleSidebar={() => setIsAdminSidebarOpen((o) => !o)}
+        />
+      )}
 
       {/* Main Content Area */}
       <main className={`flex-1 w-full mx-auto ${
-        (currentTab === 'consultation' || currentTab === 'dashboard') 
-          ? 'max-w-[1680px] px-2 sm:px-4 py-3 md:py-4' 
+        currentTab === 'dashboard'
+          ? 'w-full min-h-0 flex flex-col overflow-hidden'
+          : currentTab === 'consultation'
+          ? 'max-w-[1680px] px-2 sm:px-4 py-3 md:py-4'
           : currentTab === 'showcase'
           ? 'w-full'
           : 'max-w-7xl px-4 lg:px-8 py-6 md:py-8'
       }`}>
         {currentTab === 'showcase' && (
-          <ProductShowcase
-            onStartConsultation={() => {
-              if (activeVisitor) {
-                setCurrentTab('consultation');
-              } else {
-                setIsRegisterOpen(true);
+          <>
+            {anonymousError && (
+              <div className="max-w-7xl mx-auto px-4 pt-3">
+                <div className="rounded-lg bg-[#FDF3F2] border border-[#F1B5B2] px-4 py-2.5 text-xs text-[#B94242] flex items-center justify-between gap-2">
+                  <span>{anonymousError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAnonymousError(null)}
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+            <ProductShowcase
+              onStartConsultation={() => {
+                if (activeVisitor) {
+                  setCurrentTab('consultation');
+                } else {
+                  handleStartAnonymousConsultation();
+                }
+              }}
+              onContinuePreviousVisit={async () => {
+                try {
+                  const modeInfo = await api.getActiveAccessMode();
+                  if (modeInfo.registration_mode === 'registered') {
+                    setIsRegisterOpen(true);
+                    return;
+                  }
+                } catch {}
+                setIsReturningOpen(true);
+              }}
+              onOpenQrEntry={handleOpenQrEntryModal}
+              onSelectTab={handleTabChange}
+              onResetKiosk={handleResetKiosk}
+              activeVisitorName={
+                activeVisitor
+                  ? activeVisitor.company_name
+                    ? `${activeVisitor.full_name} (${activeVisitor.company_name})`
+                    : activeVisitor.full_name
+                  : undefined
               }
-            }}
-            onContinuePreviousVisit={() => setIsReturningOpen(true)}
-          />
+              expoDayNumber={activeSession?.expo_day_number || 1}
+            />
+          </>
         )}
 
         {currentTab === 'dashboard' && (
-          <StaffDashboard />
+          <StaffDashboard
+            isMobileSidebarOpen={isAdminSidebarOpen}
+            onCloseMobileSidebar={() => setIsAdminSidebarOpen(false)}
+            onNavigateShowcase={() => handleTabChange('showcase')}
+          />
         )}
 
         {currentTab === 'knowledge' && (
@@ -268,13 +446,15 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-[#DDE2DE] bg-white px-4 py-4 text-center text-xs text-[#68716D]">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>© 2026 CALDIM Engineering & Technology. All rights reserved.</span>
-          <span className="text-[11px] text-[#68716D]">PSG Alumni Expo 2026 Autonomous Business Advisory System</span>
-        </div>
-      </footer>
+      {/* Footer — hidden on showcase and full-viewport Command Center */}
+      {currentTab !== 'showcase' && currentTab !== 'dashboard' && (
+        <footer className="sticky bottom-0 z-30 mt-auto shrink-0 border-t border-[#DDE2DE] bg-white/95 backdrop-blur-xs shadow-[0_-1px_8px_rgba(20,24,22,0.04)] px-4 py-3.5 text-center text-xs text-[#68716D]">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+            <span>© 2026 CALDIM Engineering & Technology. All rights reserved.</span>
+            <span className="text-[11px] text-[#68716D]">PSG Alumni Expo 2026 Autonomous Business Advisory System</span>
+          </div>
+        </footer>
+      )}
 
       {/* Onboarding Modals */}
       <RegistrationModal
@@ -310,6 +490,51 @@ export const App: React.FC = () => {
         }}
         onResetNow={handleResetKiosk}
       />
+
+      {/* Kiosk QR Entry Sync Modal */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#191D1B]/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-[#DDE2DE] rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl text-center relative">
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(false)}
+              className="absolute top-4 right-4 p-1.5 rounded-lg hover:bg-[#F0F2EF] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#E8F2F0] text-[#126D65] text-xs font-semibold">
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Mobile QR Check-In</span>
+            </div>
+            <h3 className="text-base font-bold text-[#191D1B]">Scan to Register &amp; Consult</h3>
+            <p className="text-xs text-[#68716D]">
+              {qrEntryInfo?.registration_mode === 'registered'
+                ? 'Scan on your phone to verify your email with OTP, register, and sync directly with this kiosk.'
+                : 'Scan on your phone to start a direct walk-in consultation synchronized with this kiosk.'}
+            </p>
+            {qrLoading ? (
+              <div className="py-12">
+                <RefreshCw className="w-6 h-6 animate-spin text-[#126D65] mx-auto" />
+              </div>
+            ) : qrEntryInfo ? (
+              <>
+                <div className="inline-block p-3 bg-white border border-[#DDE2DE] rounded-xl">
+                  <img src={qrEntryInfo.qr_code_data_url} alt="Expo Entry QR" className="w-44 h-44 mx-auto" />
+                </div>
+                <div className="text-[11px] font-semibold text-[#126D65]">{qrStatusText}</div>
+                <a
+                  href={qrEntryInfo.entry_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block text-[11px] text-[#5E6763] underline break-all"
+                >
+                  Open Mobile Entry Link
+                </a>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

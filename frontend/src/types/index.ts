@@ -6,6 +6,14 @@ export interface Visitor {
   company_name: string;
   industry: string;
   designation: string;
+  company_size?: string;
+  operational_scale?: string;
+  preferred_contact_method?: string;
+  visitor_mode?: 'anonymous' | 'registered';
+  visitor_category?: 'general_visitor' | 'student_academic' | 'business_prospect' | 'returning_business';
+  business_intent?: string;
+  email_verification_status?: 'NOT_PROVIDED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'INVALID';
+  is_anonymized?: boolean;
   mobile?: string;
   email?: string;
   primary_mobile?: string;
@@ -30,6 +38,7 @@ export interface VisitorSession {
   visitor_id: string;
   expo_day_number: number;
   expo_event_name: string;
+  access_mode?: RegistrationMode;
   started_at: string;
   is_active: boolean;
   session_token?: string;
@@ -74,6 +83,9 @@ export type FitClassification =
   | 'direct_fit'
   | 'fit_with_customization'
   | 'partial_fit'
+  | 'supporting_product'
+  | 'not_suitable'
+  | 'insufficient_documentation'
   | 'future_planned'
   | 'no_appropriate_fit';
 
@@ -157,10 +169,27 @@ export interface UploadedDocument {
   validation_status: 'validating' | 'valid' | 'rejected';
   processing_status: 'pending' | 'processing' | 'ready' | 'failed';
   text_summary: string;
+  extracted_text?: string;
   error_message?: string;
   created_at: string;
   processed_at?: string;
   download_url: string;
+}
+
+export interface MessageAttachment {
+  id: string;
+  original_filename: string;
+  file_type: string;
+  file_extension?: string;
+  file_size?: number;
+  file_size_formatted: string;
+  download_url: string;
+  is_image?: boolean;
+  text_summary?: string;
+  extracted_text?: string;
+  validation_status?: 'validating' | 'valid' | 'rejected';
+  processing_status?: 'pending' | 'processing' | 'ready' | 'failed';
+  created_at?: string;
 }
 
 export interface MobileUploadSession {
@@ -364,14 +393,11 @@ export interface ConversationMessage {
   visual_representation?: VisualRepresentationSpec;
   intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
   knowledge_sources?: string[];
-  user_attachments?: {
-    id: string;
-    original_filename: string;
-    file_type: string;
-    file_size_formatted: string;
-    download_url: string;
-    is_image?: boolean;
-  }[];
+  feedback?: 'helpful' | 'not_helpful' | null;
+  regenerated_at?: string | null;
+  regenerate_count?: number;
+  attachments?: MessageAttachment[];
+  user_attachments?: MessageAttachment[];
   context_state?: {
     industry?: string;
     current_focus?: string;
@@ -383,6 +409,7 @@ export interface ConversationMessage {
     product_fit_message?: string;
   };
   metadata?: Record<string, any>;
+  is_initial_greeting?: boolean;
   is_error?: boolean;
 }
 
@@ -416,6 +443,44 @@ export interface DiagnosticFinding {
   confidence: number;
 }
 
+export interface ExtractedBusinessFieldItem {
+  field_name: string;
+  field_value: string;
+  provenance: 'CONFIRMED' | 'INFERRED' | 'UNKNOWN' | 'DECLINED';
+  confidence: number;
+  verified_status: string;
+  version: number;
+  updated_at: string;
+}
+
+export interface VisitorIntentSummary {
+  visitor_intent: string;
+  visitor_role_hypothesis: string;
+  confidence_score: number;
+  confidence_band: 'LOW' | 'MEDIUM' | 'HIGH';
+  supporting_evidence: string[];
+  business_relevance_score: number;
+  needs_clarification: boolean;
+  clarification_question: string;
+}
+
+export interface ConversationCompletionResult {
+  success: boolean;
+  conversation_id: string;
+  completion_state:
+    | 'active'
+    | 'completed_anonymous'
+    | 'completed_academic'
+    | 'completed_business_no_followup'
+    | 'completed_business_verified';
+  completion_title: string;
+  completion_message: string;
+  next_steps: string[];
+  visitor_category: string;
+  email_verification_status: string;
+  follow_up_offer_state: 'not_offered' | 'offered' | 'accepted' | 'declined';
+}
+
 export interface ConsultationState {
   id: string;
   conversation_id: string;
@@ -435,6 +500,13 @@ export interface ConsultationState {
   pending_questions: string[];
   implementation_roadmap?: RoadmapPhase[];
   status_label?: string;
+  visitor_category?: string;
+  visitor_mode?: 'anonymous' | 'registered';
+  email_verification_status?: 'NOT_PROVIDED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'INVALID';
+  follow_up_offer_state?: 'not_offered' | 'offered' | 'accepted' | 'declined';
+  completion_state?: string;
+  visitor_intent?: VisitorIntentSummary | null;
+  extracted_fields?: ExtractedBusinessFieldItem[];
 }
 
 export interface GeneratedProposal {
@@ -474,6 +546,8 @@ export interface LeadItem {
 export interface CommandCenterMetrics {
   expo_name: string;
   current_day_number: number;
+  registration_mode?: RegistrationMode;
+  registration_analytics?: RegistrationAnalyticsData;
   days: {
     day_number: number;
     date: string;
@@ -597,9 +671,104 @@ export interface ApiLimitDetails {
   status?: string;
 }
 
-export interface ExpoConfigData {
+export type RegistrationMode = 'registered' | 'walk_in';
+
+export interface ExpoEventDayConfig {
+  id?: string;
+  day_number: number;
+  date: string;
+  theme: string;
+  is_current: boolean;
+  registered_count?: number;
+}
+
+export interface RegistrationFieldConfig {
+  id?: string;
+  field_key: string;
+  label: string;
+  field_type: 'text' | 'email' | 'tel' | 'select' | 'textarea';
+  placeholder: string;
+  options: string[];
+  is_enabled: boolean;
+  is_required: boolean;
+  is_system: boolean;
+  display_order: number;
+}
+
+export interface VisitorRegistrationItem {
+  id: string;
+  visitor_id: string;
+  visitor_name: string;
+  company_name: string;
+  industry: string;
+  designation: string;
+  email: string;
+  mobile: string;
+  business_interest?: string;
+  event_id: string;
   event_name: string;
+  day_number?: number | null;
+  session_id?: string | null;
+  registration_mode: RegistrationMode;
+  status: 'confirmed' | 'checked_in' | 'cancelled';
+  entry_channel: 'kiosk' | 'qr_mobile' | 'staff';
+  field_values: Record<string, string>;
+  registered_at: string;
+  cancelled_at?: string | null;
+  cancellation_reason?: string;
+}
+
+export interface RegistrationAnalyticsData {
+  registration_mode: RegistrationMode;
+  selected_scope: string;
+  total_registered_visitors: number;
+  total_active_registrations: number;
+  cancelled_registrations: number;
+  walk_in_visitor_count: number;
+  walk_in_session_count: number;
+  engaged_registered_visitors: number;
+  registration_conversion_pct: number;
+  per_day: {
+    day_number: number;
+    date: string | null;
+    theme: string;
+    is_current: boolean;
+    registered_count: number;
+    cancelled: number;
+    walk_in_visitors: number;
+  }[];
+}
+
+export interface PublicAccessConfigData {
+  event: {
+    id: string;
+    name: string;
+    slug: string;
+    description: string;
+    start_date: string | null;
+    end_date: string | null;
+    timezone: string;
+    current_day_number: number | null;
+  };
+  registration_mode: RegistrationMode;
+  require_otp_verification: boolean;
+  qr_entry_enabled: boolean;
+  registered_instructions: string;
+  walk_in_instructions: string;
+  updated_at?: string | null;
+  days: ExpoEventDayConfig[];
+  registration_fields: RegistrationFieldConfig[];
+  enabled_fields?: RegistrationFieldConfig[];
+}
+
+export interface ExpoConfigData {
+  event_id?: string;
+  event_name: string;
+  event_slug?: string;
   description: string;
+  start_date?: string;
+  end_date?: string;
+  timezone?: string;
   current_day_number: number;
   current_date: string;
   kiosk_inactivity_seconds: number;
@@ -609,13 +778,15 @@ export interface ExpoConfigData {
   qr_upload_enabled?: boolean;
   active_gemini_model?: string;
   multimodal_vision_enabled?: boolean;
+  image_analysis_enabled?: boolean;
   api_warning_threshold: number;
-  days: {
-    day_number: number;
-    date: string;
-    theme: string;
-    is_current: boolean;
-  }[];
+  registration_mode?: RegistrationMode;
+  require_otp_verification?: boolean;
+  qr_entry_enabled?: boolean;
+  registered_instructions?: string;
+  walk_in_instructions?: string;
+  days: ExpoEventDayConfig[];
+  registration_fields?: RegistrationFieldConfig[];
 }
 
 export interface ExpoMetrics {

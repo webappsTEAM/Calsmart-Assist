@@ -129,7 +129,7 @@ export const CommandCenterApiUsage: React.FC<CommandCenterApiUsageProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Card: Provider Quotas & Infrastructure */}
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-6">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-6">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
           <div>
             <div className="flex items-center gap-2">
@@ -239,7 +239,7 @@ export const CommandCenterApiUsage: React.FC<CommandCenterApiUsageProps> = ({
       </div>
 
       {/* Real-time API Request Logs Table */}
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-4">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
           <div>
             <div className="flex items-center gap-2">
@@ -355,7 +355,7 @@ export const CommandCenterApiUsage: React.FC<CommandCenterApiUsageProps> = ({
                           log.provider === 'gemini' 
                             ? 'bg-teal-50 text-teal-800 border border-teal-200' 
                             : log.provider === 'smtp'
-                            ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                            ? 'bg-[#E6F1ED] text-[#0D4F3C] border border-[#C5DDD3]'
                             : 'bg-amber-50 text-amber-800 border border-amber-200'
                         }`}>
                           {log.provider}

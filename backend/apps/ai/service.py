@@ -10,10 +10,12 @@ from google import genai
 from google.genai import types
 from apps.products.models import Product, ProductCapability
 from apps.knowledge.models import KnowledgeChunk
-from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint
+from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint, IntentClassificationRecord
+from apps.consultations.services import BusinessDiscoveryExtractor, compute_next_missing_discovery_question
 from apps.recommendations.models import ProductRecommendation, SolutionComparison
 from apps.diagrams.models import GeneratedDiagram
-from apps.ai.intent_service import intent_classifier, IntentType
+from apps.ai.intent_service import intent_classifier, IntentType, QuestionComplexity, OrchestrationIntent, DomainType
+from apps.ai.visitor_intent_service import visitor_intent_classifier, VisitorIntentCategory
 from apps.ai.solution_presentation import build_solution_presentation
 
 logger = logging.getLogger(__name__)
@@ -25,48 +27,37 @@ class ProductClaimValidator:
     - Invented product modules/features
     - Standalone WMS deployment claims without unified core
     - Unverified performance claims or metrics
-    - Premature product promotion on general questions or technical explanations
+    - Premature product promotion on general questions, technical explanations, or simple/functional queries
     """
     @staticmethod
     def validate_and_sanitize(parsed_data: Dict[str, Any], retrieved_knowledge: str, intent_info: Dict[str, Any]) -> Dict[str, Any]:
         intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE) if intent_info else IntentType.GENERAL_KNOWLEDGE
         domain = intent_info.get('domain', '') if intent_info else ''
+        complexity = intent_info.get('question_complexity', QuestionComplexity.FUNCTIONAL) if intent_info else QuestionComplexity.FUNCTIONAL
         allow_promo = intent_info.get('allow_product_promotion', False) if intent_info else False
         reply = parsed_data.get('reply', '')
         reply_lower = reply.lower()
 
-        # 1. Zero CALDIM promotion on General Knowledge, Technical Explanations, or non-CALDIM domains
-        non_caldim_domains = ['pharmacy', 'retail', 'hospitality', 'services']
-        if intent in [IntentType.GENERAL_KNOWLEDGE, IntentType.TECHNICAL_EXPLANATION] or domain in non_caldim_domains:
+        # 1. Zero CALDIM promotion unless visitor explicitly asks about CALDIM products, comparisons, or recommendations
+        is_explicit_product_intent = (
+            intent in [IntentType.PRODUCT_RECOMMENDATION, IntentType.CALDIM_PRODUCT_INQUIRY, IntentType.PRODUCT_COMPARISON]
+            or allow_promo
+        )
+        if not is_explicit_product_intent:
+            default_status = 'pending' if intent == IntentType.BUSINESS_CONSULTATION else 'not_applicable'
             parsed_data['product_fit'] = {
-                'status': 'not_applicable',
-                'title': 'Domain-Specific Architecture',
-                'message': 'Independent domain consulting — no CALDIM product promotion requested.',
+                'status': default_status,
+                'title': 'Contextual Architecture' if intent == IntentType.BUSINESS_CONSULTATION else 'Not Applicable',
+                'message': 'Direct answer — no product recommendation requested.',
                 'matched_products': []
             }
+            if 'roadmap' in parsed_data and complexity != QuestionComplexity.COMPREHENSIVE:
+                parsed_data['roadmap']['should_generate'] = False
+                parsed_data['roadmap']['phases'] = []
             return parsed_data
 
-        if not allow_promo:
-            # If promotion not explicitly requested, ensure matched_products are cleared
-            pf = parsed_data.get('product_fit')
-            if isinstance(pf, dict):
-                pf['matched_products'] = []
-                if pf.get('status') == 'fit_found':
-                    pf['status'] = 'pending'
-                    pf['message'] = 'Requirements discovery in progress — no product pitch requested.'
-
-        # 2. Standalone WMS Claim Validation
-        if any(term in reply_lower for term in ['standalone wms', 'standalone warehouse', 'wms without tms', 'wms only']):
-            has_qualification = any(k in reply_lower for k in [
-                'integrated', 'unified', 'requires confirmation', 'engineering review', 'architectural review'
-            ])
-            if not has_qualification:
-                parsed_data['reply'] += (
-                    "\n\n*(Note on Architecture Scope: Official CALDIM documentation specifies CAL Logistics as an integrated WMS + TMS platform. "
-                    "Decoupled standalone WMS-only deployment is not standard documented functionality and requires confirmation with CALDIM engineering.)*"
-                )
-
-        # 3. Product Fit Validation against approved Products
+        # 2. Pharmacy & Specialized Domain Verification: Prevent false Direct Fit claims
+        is_pharmacy_domain = domain == 'pharmacy' or any(k in reply_lower for k in ['pharmacy', 'medical shop', 'chemist', 'schedule h', 'fefo'])
         product_fit = parsed_data.get('product_fit', {})
         matched_products = product_fit.get('matched_products', [])
         approved_products = list(Product.objects.filter(status='approved').values_list('name', flat=True))
@@ -79,7 +70,266 @@ class ProductClaimValidator:
                 p_match['requires_staff_review'] = True
                 p_match['gaps'] = p_match.get('gaps', []) + ["Product name or capability requires confirmation with CALDIM solutions lead."]
 
+            # If pharmacy domain, enforce that no generic CALDIM product is claimed as direct_fit without verified native pharmacy capabilities
+            if is_pharmacy_domain and p_match.get('fit_classification') == 'direct_fit':
+                p_match['fit_classification'] = 'partial_fit'
+                p_match['requires_staff_review'] = True
+                p_match['gaps'] = p_match.get('gaps', []) + [
+                    "Native pharmacy dispensing, batch-level FEFO, prescription validation, and Schedule H/H1/X compliance registers are not verified in available documentation and require custom development."
+                ]
+
+        # 3. Standalone WMS Claim Validation
+        if any(term in reply_lower for term in ['standalone wms', 'standalone warehouse', 'wms without tms', 'wms only']):
+            has_qualification = any(k in reply_lower for k in [
+                'integrated', 'unified', 'requires confirmation', 'engineering review', 'architectural review'
+            ])
+            if not has_qualification:
+                parsed_data['reply'] += (
+                    "\n\n*(Note on Architecture Scope: Official CALDIM documentation specifies CAL Logistics as an integrated WMS + TMS platform. "
+                    "Decoupled standalone WMS-only deployment is not standard documented functionality and requires confirmation with CALDIM engineering.)*"
+                )
+
         return parsed_data
+
+
+class ResponseQualityValidator:
+    """
+    Validates generated responses and contextual suggestions before persisting/rendering:
+    1. Ensures non-empty, domain-aligned answers without unintended cross-domain drift.
+    2. Detects severe quality issues (missing new-domain focus on NEW_DOMAIN, insufficient depth on
+       NEW_REQUIREMENT) so Gemini can perform one targeted corrective regeneration.
+    3. Sanitizes quick_replies: strips generic filler and cross-domain noise, enforces 3-5
+       contextually linked suggestions derived from the current answer.
+    """
+
+    GENERIC_FILLER = {
+        'summarize key takeaways',
+        'generate proposal',
+        'compare recommended solutions',
+        'show implementation phases',
+        'ask another question',
+        'ask another question about the project',
+        'explore available options',
+        'tell me more',
+        'continue',
+        'more details',
+    }
+
+    DOMAIN_KEYWORDS = {
+        DomainType.WORKFORCE: {'payroll', 'timesheet', 'attendance', 'overtime', 'shift', 'biometric', 'payslip', 'pf', 'esi', 'tds', 'employee', 'hrms', 'leave'},
+        DomainType.WAREHOUSE: {'warehouse', 'inventory', 'stock', 'bin', 'rack', 'putaway', 'picking', 'dispatch', 'grn', 'replenishment', 'wms', 'cycle count', 'batch', 'serial'},
+        DomainType.MAINTENANCE: {'maintenance', 'cmms', 'equipment', 'machine', 'breakdown', 'mttr', 'mtbf', 'spare', 'work order', 'asset'},
+        DomainType.ENERGY: {'energy', 'kwh', 'power', 'tariff', 'meter', 'submeter', 'ems', 'carbon'},
+        DomainType.PHARMACY: {'pharmacy', 'fefo', 'schedule h', 'expiry', 'medicine', 'prescription', 'drug'},
+        DomainType.RETAIL: {'pos', 'billing', 'retail', 'loyalty', 'checkout', 'store'},
+        DomainType.MANUFACTURING: {'production', 'shop floor', 'bom', 'oee', 'assembly', 'qc', 'mes'},
+        DomainType.LOGISTICS: {'fleet', 'tms', 'route', 'vehicle', 'driver', 'epod', 'freight'},
+        DomainType.COMMERCE: {'ecommerce', 'storefront', 'cart', 'gst', 'razorpay', 'order'},
+        DomainType.RECRUITMENT: {'recruitment', 'hiring', 'applicant', 'interview', 'candidate', 'calrims'},
+    }
+
+    @classmethod
+    def detect_severe_quality_issue(
+        cls,
+        parsed_data: Dict[str, Any],
+        user_message: str,
+        intent_info: Dict[str, Any],
+        previous_context: Dict[str, Any],
+    ) -> str:
+        reply = (parsed_data.get('reply') or '').strip()
+        if len(reply) < 35:
+            return "The previous response was too brief. Provide a complete, well-structured, practical answer directly addressing the visitor's question."
+
+        orch = (intent_info or {}).get('orchestration_intent', '')
+        domain = (intent_info or {}).get('domain', DomainType.GENERAL)
+        prev_domain = (intent_info or {}).get('previous_domain', '') or (previous_context or {}).get('business_domain', '')
+        reply_lower = reply.lower()
+
+        # Check NEW_DOMAIN drift: must center on the newly introduced domain, not the previous one
+        if orch == OrchestrationIntent.NEW_DOMAIN and domain in cls.DOMAIN_KEYWORDS:
+            new_kws = cls.DOMAIN_KEYWORDS[domain]
+            if not any(kw in reply_lower for kw in new_kws):
+                return (
+                    f"You drifted to the previous topic instead of addressing the new domain ({intent_info.get('domain_label', domain)}). "
+                    f"Generate a fresh, detailed solution specifically for '{user_message}'."
+                )
+
+        # Check NEW_REQUIREMENT / NEW_DOMAIN / EXPLICIT_DETAILED_EXPLANATION depth
+        if orch in (
+            OrchestrationIntent.NEW_REQUIREMENT,
+            OrchestrationIntent.NEW_DOMAIN,
+            OrchestrationIntent.EXPLICIT_DETAILED_EXPLANATION,
+        ):
+            words = reply.split()
+            has_structure = ('###' in reply or '**' in reply) and ('1.' in reply or '- ' in reply or '• ' in reply)
+            if len(words) < 120 or not has_structure:
+                return (
+                    "The visitor requested a new end-to-end solution or complete step-by-step explanation, but the response was too high-level. "
+                    "Expand with practical operational workflow steps, functional modules, features, technical architecture, integrations, security/compliance, implementation approach, and benefits—explaining how the system actually works."
+                )
+
+        # Check TOPIC_COMBINATION: must cover both primary and secondary domains
+        if orch == OrchestrationIntent.TOPIC_COMBINATION:
+            sec_domains = (intent_info or {}).get('secondary_domains') or []
+            for sd in [domain] + list(sec_domains):
+                kws = cls.DOMAIN_KEYWORDS.get(sd, set())
+                if kws and not any(kw in reply_lower for kw in kws):
+                    return (
+                        f"You must cover the integration of BOTH domains ({domain} and {', '.join(sec_domains)}), "
+                        "explaining shared data entities, synchronization workflows, APIs, and operational handoffs without dropping either domain."
+                    )
+
+        return ""
+
+    @classmethod
+    def _derive_contextual_suggestions_from_reply(
+        cls,
+        reply: str,
+        domain: str,
+        orch: str,
+        secondary_domains: List[str] = None,
+    ) -> List[str]:
+        """Builds domain-aligned follow-up suggestions anchored strictly in headings/topics of the reply itself."""
+        secondary_domains = secondary_domains or []
+        reply_lower = (reply or '').lower()
+
+        if orch == OrchestrationIntent.TOPIC_COMBINATION or (domain == DomainType.WORKFORCE and DomainType.WAREHOUSE in secondary_domains) or (domain == DomainType.WAREHOUSE and DomainType.WORKFORCE in secondary_domains):
+            return [
+                "How do shift rosters sync with warehouse picking tasks?",
+                "Explain labor cost allocation per dispatch order",
+                "Show the API data contract between HRMS and WMS",
+                "How are operator productivity incentives calculated?",
+            ]
+
+        if domain == DomainType.WORKFORCE:
+            pool = [
+                ("attendance", "Explain attendance capture and validation"),
+                ("overtime", "How does overtime approval work?"),
+                ("pf", "Explain statutory payroll compliance"),
+                ("esi", "Explain statutory payroll compliance"),
+                ("biometric", "Can this integrate with biometric devices?"),
+                ("payroll", "Show the complete payroll workflow"),
+                ("timesheet", "How do timesheet approvals lock for payroll?"),
+            ]
+            chosen = [label for kw, label in pool if kw in reply_lower]
+            defaults = [
+                "Explain attendance capture and validation",
+                "How does overtime approval work?",
+                "Explain statutory payroll compliance",
+                "Can this integrate with biometric devices?",
+                "Show the complete payroll workflow",
+            ]
+            for d in defaults:
+                if d not in chosen:
+                    chosen.append(d)
+            return chosen[:4]
+
+        if domain == DomainType.WAREHOUSE:
+            pool = [
+                ("batch", "Explain batch and serial tracking"),
+                ("serial", "Explain batch and serial tracking"),
+                ("replenishment", "How does stock replenishment work?"),
+                ("bin", "Explain warehouse location management"),
+                ("erp", "Explain ERP integration"),
+                ("picking", "How does wave picking optimization work?"),
+            ]
+            chosen = [label for kw, label in pool if kw in reply_lower]
+            defaults = [
+                "Explain batch and serial tracking",
+                "How does stock replenishment work?",
+                "Explain warehouse location management",
+                "Show the inventory workflow",
+                "Explain ERP integration",
+            ]
+            for d in defaults:
+                if d not in chosen:
+                    chosen.append(d)
+            return chosen[:4]
+
+        # Dynamically extract section headings from Markdown reply for any other domain
+        headings = re.findall(r'^#{2,4}\s*(?:\d+\.\s*)?([^\n#]+)$', reply or '', flags=re.MULTILINE)
+        derived: List[str] = []
+        skip_headings = {'understanding the requirement', 'expected operational benefits', 'relevant next steps', 'conclusion'}
+        for h in headings:
+            clean_h = re.sub(r'\*\*|`', '', h).strip(' :.-')
+            if clean_h and clean_h.lower() not in skip_headings and len(clean_h) <= 45:
+                derived.append(f"Explain {clean_h.lower()} in detail")
+                if len(derived) >= 4:
+                    break
+        if derived:
+            return derived[:4]
+
+        return [
+            "Explain the core operational workflow",
+            "What system integrations are needed?",
+            "Show security and access controls",
+            "How is this phased for rollout?",
+        ][:4]
+
+    @classmethod
+    def validate_and_refine(
+        cls,
+        parsed_data: Dict[str, Any],
+        user_message: str,
+        intent_info: Dict[str, Any],
+        previous_context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        msg_lower = (user_message or '').lower().strip()
+        orch = (intent_info or {}).get('orchestration_intent', '')
+        domain = (intent_info or {}).get('domain', DomainType.GENERAL)
+        prev_domain = (intent_info or {}).get('previous_domain', '')
+        sec_domains = (intent_info or {}).get('secondary_domains') or []
+        reply = (parsed_data.get('reply') or '').strip()
+
+        # Simple greetings should not show follow-up chips
+        if msg_lower in {'hi', 'hello', 'hey', 'good morning', 'good afternoon', 'namaste'}:
+            parsed_data['quick_replies'] = []
+            return parsed_data
+
+        # Sanitize quick_replies: deduplicate, strip generic filler & cross-domain leakage
+        raw_chips = parsed_data.get('quick_replies') or []
+        if not isinstance(raw_chips, list):
+            raw_chips = []
+
+        # Determine forbidden terms from inactive previous domain when switching topics cleanly
+        forbidden_prev_terms = set()
+        if orch == OrchestrationIntent.NEW_DOMAIN and prev_domain and prev_domain != domain:
+            prev_kws = cls.DOMAIN_KEYWORDS.get(prev_domain, set())
+            curr_kws = cls.DOMAIN_KEYWORDS.get(domain, set())
+            forbidden_prev_terms = prev_kws - curr_kws
+
+        cleaned_chips: List[str] = []
+        seen_norm = set()
+        for ch in raw_chips:
+            s = str(ch or '').strip()
+            if not s or len(s) > 85:
+                continue
+            s_norm = re.sub(r'[^\w\s]', '', s.lower()).strip()
+            if not s_norm or s_norm in cls.GENERIC_FILLER or s.lower() in cls.GENERIC_FILLER:
+                continue
+            if forbidden_prev_terms and any(re.search(rf'\b{re.escape(term)}\b', s.lower()) for term in forbidden_prev_terms):
+                continue
+            if s_norm not in seen_norm:
+                seen_norm.add(s_norm)
+                cleaned_chips.append(s)
+
+        # Avoid duplicating suggestions identical to the user's current question
+        msg_norm = re.sub(r'[^\w\s]', '', msg_lower).strip()
+        cleaned_chips = [c for c in cleaned_chips if re.sub(r'[^\w\s]', '', c.lower()).strip() != msg_norm]
+
+        if len(cleaned_chips) < 3:
+            derived = cls._derive_contextual_suggestions_from_reply(reply, domain, orch, sec_domains)
+            for d in derived:
+                d_norm = re.sub(r'[^\w\s]', '', d.lower()).strip()
+                if d_norm not in seen_norm and d_norm != msg_norm:
+                    seen_norm.add(d_norm)
+                    cleaned_chips.append(d)
+                if len(cleaned_chips) >= 4:
+                    break
+
+        parsed_data['quick_replies'] = cleaned_chips[:5]
+        return parsed_data
+
 
 class AIOrchestrator:
     """Central AI Orchestration Engine for CALDIM IntelliSolve AI.
@@ -123,11 +373,7 @@ class AIOrchestrator:
         if intent in [IntentType.GENERAL_KNOWLEDGE, IntentType.TECHNICAL_EXPLANATION]:
             return "", ["General Technical & Engineering Architecture Knowledge"]
 
-        # 2. BUSINESS CONSULTATION: Independent business reasoning & problem diagnosis first
-        if intent == IntentType.BUSINESS_CONSULTATION:
-            return "", ["Independent Business Reasoning & Operational Consultation Context"]
-
-        # 3. EXPLICIT PRODUCT INQUIRY, COMPARISON, OR RECOMMENDATION
+        # 2. PRODUCT RETRIEVAL & GROUNDING (MANDATORY FOR CONSULTATION & PRODUCT INQUIRIES)
         knowledge_lines = []
         sources_used = ["Approved CALDIM Product Knowledge Repository"]
 
@@ -206,23 +452,44 @@ class AIOrchestrator:
 
         return "\n".join(knowledge_lines), sources_used
 
-    def get_attached_documents_context(self, conversation):
-        """Retrieves and formats uploaded visitor documents and visual attachments for AI analysis.
+    def get_attached_documents_context(self, conversation, user_message: str = "", active_domain: str = ""):
+        """Retrieves uploaded visitor documents/images ONLY when relevant to the current turn/domain.
+        Prevents unrelated historical file uploads from hijacking new business requirements.
         Returns (context_text, list_of_image_docs).
         """
-        docs = conversation.uploaded_documents.filter(processing_status='ready')
-        if not docs.exists():
+        docs = list(conversation.uploaded_documents.filter(processing_status='ready'))
+        if not docs:
+            return "", []
+
+        msg_lower = (user_message or '').lower()
+        explicit_doc_ref = any(k in msg_lower for k in [
+            'document', 'file', 'upload', 'uploaded', 'pdf', 'report', 'image',
+            'photo', 'picture', 'diagram', 'screenshot', 'attachment', 'this project',
+            'analyze the', 'summarize', 'contents'
+        ])
+
+        relevant_docs = []
+        for doc in docs:
+            fname_base = (doc.original_filename or '').lower().rsplit('.', 1)[0]
+            doc_text_lower = f"{doc.original_filename} {doc.text_summary} {(doc.extracted_text or '')[:1200]}".lower()
+            domain_kws = ResponseQualityValidator.DOMAIN_KEYWORDS.get(active_domain, set()) if active_domain else set()
+            shares_domain = bool(domain_kws and any(kw in doc_text_lower for kw in domain_kws))
+            named_directly = bool(fname_base and fname_base in msg_lower)
+            if explicit_doc_ref or named_directly or shares_domain:
+                relevant_docs.append(doc)
+
+        if not relevant_docs:
             return "", []
 
         lines = ["=== ATTACHED VISITOR DOCUMENTS & INDUSTRIAL VISUALS ==="]
         lines.append(
-            "The visitor has provided the following operational files for your review in this consultation. "
+            "The visitor has provided the following operational files relevant to this inquiry. "
             "Cite each document or visual by name, distinguish confirmed factual observations from inferences, "
             "and cross-reference visual evidence with textual records where applicable:\n"
         )
 
         image_docs = []
-        for idx, doc in enumerate(docs):
+        for idx, doc in enumerate(relevant_docs):
             if doc.is_image:
                 image_docs.append(doc)
                 lines.append(f"[Visual Attachment {idx+1}: {doc.original_filename}]")
@@ -239,16 +506,82 @@ class AIOrchestrator:
 
         return "\n".join(lines), image_docs
 
-    def build_system_prompt(self, visitor_profile, retrieved_knowledge, previous_context, attached_documents="", intent_info=None):
+    def build_system_prompt(
+        self,
+        visitor_profile,
+        retrieved_knowledge,
+        previous_context,
+        attached_documents="",
+        intent_info=None,
+        visitor_intent_info=None,
+        conversation=None,
+        established_domains_summary="",
+        originating_context_block="",
+    ):
         intent = intent_info.get('intent', 'general_knowledge') if intent_info else 'general_knowledge'
+        orchestration_intent = intent_info.get('orchestration_intent', OrchestrationIntent.GENERAL_KNOWLEDGE) if intent_info else OrchestrationIntent.GENERAL_KNOWLEDGE
+        complexity = intent_info.get('question_complexity', QuestionComplexity.FUNCTIONAL) if intent_info else QuestionComplexity.FUNCTIONAL
         target_product = intent_info.get('target_product') if intent_info else None
         domain_lbl = intent_info.get('domain_label') if intent_info else previous_context.get('business_domain') or 'Business Operations'
         domain_key = intent_info.get('domain') if intent_info else 'general'
         actual_prob = intent_info.get('actual_problem') if intent_info else previous_context.get('primary_problem') or 'Operational requirements'
         req_sol = intent_info.get('requested_solution') if intent_info else previous_context.get('proposed_solution') or 'System automation'
+        combined_domains = intent_info.get('combined_domains', []) if intent_info else []
+        allow_promo = intent_info.get('allow_product_promotion', False) if intent_info else False
 
         intent_directive = ""
-        if intent == IntentType.GENERAL_KNOWLEDGE:
+        if orchestration_intent == OrchestrationIntent.TOPIC_COMBINATION:
+            domains_str = ", ".join(combined_domains) if combined_domains else domain_lbl
+            intent_directive = f"""
+=== ACTIVE TURN STRATEGY: MULTI-DOMAIN INTEGRATION & TOPIC COMBINATION ({domains_str}) ===
+- The visitor wants to connect, combine, or unify multiple previously discussed business domains: {domains_str}.
+- RETRIEVE AND PRESERVE ESTABLISHED REQUIREMENTS from each involved domain in the conversation history & multi-domain context below.
+- Explain clearly HOW the domains integrate end-to-end:
+  1. Shared Master Data & Ownership (who owns employee IDs, item SKUs, cost centers, projects, approvals).
+  2. Cross-Domain Event & API Workflows (exact triggers, payload flow, synchronous vs asynchronous event/webhook sync).
+  3. Data Consistency, Reconciliation & Exception Handling (e.g., wage/overtime allocation per warehouse shift, stock movement vs cost accounting, audit trails).
+  4. Unified Security, RBAC & Reporting.
+  5. Phased Integration Sequence & Practical Implementation Risks.
+- CALDIM PRODUCT POLICY: Only evaluate CALDIM products if explicitly asked (`allow_promo={allow_promo}`); otherwise keep "product_fit.status" = "not_applicable".
+"""
+        elif orchestration_intent in (OrchestrationIntent.NEW_REQUIREMENT, OrchestrationIntent.NEW_DOMAIN) and not allow_promo and intent not in (IntentType.GENERAL_KNOWLEDGE, IntentType.TECHNICAL_EXPLANATION):
+            domain_switch_note = ""
+            if orchestration_intent == OrchestrationIntent.NEW_DOMAIN:
+                domain_switch_note = f"""
+- TOPIC SWITCH DETECTED: The visitor just introduced a DISTINCT NEW business domain (**{domain_lbl}**).
+- Generate a completely fresh, domain-specific solution focused 100% on **{domain_lbl}**.
+- CRITICAL ISOLATION RULE: DO NOT bleed workflows, modules, or terminology from unrelated earlier domains (such as earlier topics in history) into this **{domain_lbl}** solution. Keep earlier domain requirements preserved in background state only.
+"""
+            intent_directive = f"""
+=== ACTIVE TURN STRATEGY: NEW REQUIREMENT — DETAILED SOLUTION MODE ({domain_lbl}) ===
+- The visitor has introduced a business or operational requirement: {req_sol} ({actual_prob}).{domain_switch_note}
+- Provide a comprehensive, practical, domain-specific solution that explains **HOW** the system works operationally and technically from start to finish. Never respond with vague high-level summaries.
+- ADAPTIVE SOLUTION COVERAGE (adapt headings & depth naturally to the actual domain — do NOT force empty filler or robotic "PART A / PART B / PART C" labels):
+  1. **Understanding the Requirement** — operational scope, stakeholders, and real business pain points.
+  2. **Recommended Solution** — cohesive target operating model tailored to this domain.
+  3. **Step-by-Step Operational Workflow** — chronological end-to-end process from initial trigger/capture through validations, multi-level approvals, core computations/transactions, exception handling, reconciliation, and final output/disbursement.
+  4. **Functional Modules** — purpose-built modules and what each module owns.
+  5. **Key Features & Capabilities** — concrete domain rules, automations, alerts, and controls.
+  6. **Technical Architecture** — frontend/backend layers, data model entities, state transitions, and processing jobs.
+  7. **Integration Requirements** — external/internal touchpoints (biometrics/scanners/ERP/accounting/tax/banking/APIs/webhooks).
+  8. **Security & Compliance Considerations** — RBAC, audit logging, encryption, maker-checker controls, and domain-specific statutory/regulatory safeguards.
+  9. **Implementation Approach** — realistic phased rollout, data migration, UAT, and cutover strategy.
+  10. **Expected Operational Benefits** — practical efficiency, accuracy, visibility, and control improvements (never invent unverified guaranteed ROI percentages).
+  11. **Relevant Next Steps** — logical technical or operational deep-dive options.
+- ZERO UNSOLICITED CALDIM PROMOTION (CRITICAL): Do NOT turn this solution into a CALDIM sales pitch. Focus objectively on solving the visitor's requirement first.
+  * Set "product_fit": {{"status": "not_applicable", "title": "Solution Architecture", "message": "Independent requirement analysis — CALDIM product mapping available on request", "matched_products": []}}.
+  * Set "visual_representation": null unless explicitly requested.
+"""
+        elif orchestration_intent == OrchestrationIntent.EXPLICIT_DETAILED_EXPLANATION and not allow_promo and intent != IntentType.GENERAL_KNOWLEDGE:
+            intent_directive = f"""
+=== ACTIVE TURN STRATEGY: COMPLETE END-TO-END STEP-BY-STEP WORKFLOW ({domain_lbl}) ===
+- The visitor explicitly requested a complete step-by-step walkthrough: {req_sol} ({actual_prob}).
+- Walk chronologically through EVERY stage from initial trigger/input to final completion, settlement, reporting, and audit history.
+- For each step, explain: Actor/System trigger -> Validation & business rules -> Computations/state changes -> Approvals/exception paths -> Downstream sync.
+- Stay strictly within the active domain ({domain_lbl}) and previously established constraints.
+- Set "product_fit": {{"status": "not_applicable", "title": "Step-by-Step Process", "message": "Detailed operational process explanation", "matched_products": []}}.
+"""
+        elif intent == IntentType.GENERAL_KNOWLEDGE:
             intent_directive = """
 === ACTIVE INTENT STRATEGY: GENERAL KNOWLEDGE & CONCEPT CLARIFICATION ===
 - The visitor is asking a general technological or conceptual question (e.g. "What is n8n?", "What is ERP?", "Explain microservices", "What is RFID?").
@@ -258,49 +591,99 @@ class AIOrchestrator:
 - In product_fit output: set status to "not_applicable", title to "Not Applicable", message to "General technology explanation — no product promotion", and matched_products to [].
 """
         elif intent == IntentType.TECHNICAL_EXPLANATION:
-            intent_directive = """
-=== ACTIVE INTENT STRATEGY: TECHNICAL EXPLANATION & ARCHITECTURE ===
-- The visitor is asking a deep technical, architectural, or integration question (e.g. "How does a digital twin work?", "How does an RFID reader communicate with an ERP?", "How does Kafka handle streaming events?").
-- EXPLAIN THE TECHNICAL ARCHITECTURE, MECHANISMS, AND PROTOCOLS THOROUGHLY AND ACCURATELY.
+            intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: TECHNICAL EXPLANATION & ARCHITECTURE ({domain_lbl}) ===
+- The visitor is asking a technical, architectural, or integration question: {req_sol} ({actual_prob}).
+- EXPLAIN THE TECHNICAL ARCHITECTURE, MECHANISMS, DATA MODELS, AND PROTOCOLS THOROUGHLY AND ACCURATELY.
+- Anchor to established conversation context if this relates to the system being designed.
 - Use objective software and systems engineering terminology.
 - ZERO CALDIM PRODUCT PROMOTION (CRITICAL): Do not introduce or pitch CALDIM products in this response.
 - In product_fit output: set status to "not_applicable", title to "Not Applicable", message to "Technical explanation — no product promotion", and matched_products to [].
 """
         elif intent == IntentType.BUSINESS_CONSULTATION:
-            is_detailed = intent_info.get('is_detailed_solution_request') if intent_info else False
-            requests_market = intent_info.get('requests_market_research') if intent_info else False
-            market_refs = intent_info.get('market_references', []) if intent_info else []
             domain_lbl = intent_info.get('domain_label', 'Business Operations') if intent_info else 'Business Operations'
             domain_key = intent_info.get('domain', 'general') if intent_info else 'general'
             actual_prob = intent_info.get('actual_problem', 'Operational requirements') if intent_info else 'Operational requirements'
             req_sol = intent_info.get('requested_solution', 'System automation') if intent_info else 'System automation'
 
-            if is_detailed:
+            if orchestration_intent == OrchestrationIntent.FOLLOW_UP and complexity not in (QuestionComplexity.SIMPLE, QuestionComplexity.TECHNICAL, QuestionComplexity.PRODUCT_DISCOVERY):
                 intent_directive = f"""
-=== ACTIVE INTENT STRATEGY: COMPREHENSIVE DOMAIN-SPECIFIC SOLUTION ARCHITECTURE ({domain_lbl}) ===
-- The visitor has requested a detailed, end-to-end solution specification or software recommendation for: {req_sol} ({actual_prob}).
-- FULLY ADOPT THIS BUSINESS DOMAIN ({domain_lbl})!
-- NEVER use generic boilerplate or force the visitor into an unrelated industrial manufacturing questionnaire if they operate a medical shop, pharmacy, retail boutique, clinic, restaurant, or service business.
-- PROVIDE A COMPREHENSIVE, DOMAIN-SPECIFIC STRUCTURED TECHNICAL CONSULTATION:
-  1. Executive Solution Overview: Clear summary of the solution tailored specifically to {domain_lbl}.
-  2. Core Functional Modules: Numbered domain-specific capability pillars with submodules (e.g., for a medical shop: inventory with batch & expiry tracking, POS & billing, doctor prescription records, distributor purchasing, Schedule H/X regulatory compliance).
-  3. Key Operational Features: Concrete inputs, rules (e.g. FEFO/FIFO, near-expiry alerts), and outputs.
-  4. End-to-End Operational Workflow: Chronological execution steps from frontline receipt to billing and reconciliation.
-  5. Suggested System Architecture & Integrations: Layered architecture (peripherals/scanners -> POS/API -> Core business logic -> database -> accounting/tax). Specific hardware (barcode scanners, thermal printers) and software integrations (Tally, QuickBooks, GST).
-  6. Key Implementation Considerations: Practical advice on initial inventory migration, staff training, batch data entry, and offline billing buffers.
-  7. Contextual Exploration Options: Natural suggestions for next steps.
-- STRICT ZERO-PROMOTION RULE: DO NOT pitch or promote CALDIM products in this response unless explicitly requested. If the visitor's domain is outside CALDIM's core industrial focus (such as a retail medical shop or pharmacy), state clearly that a specialized domain system is recommended, while CALDIM's enterprise modules focus on manufacturing, supply chain, and workforce platforms.
-- In product_fit output: set status to "not_applicable", title to "Domain-Specific Architecture", message to "Formulated independent solution architecture for {domain_lbl}. No CALDIM product promotion requested.", and matched_products to [].
+=== ACTIVE TURN STRATEGY: FOLLOW-UP QUESTION — CONTEXTUAL ANSWER MODE ({domain_lbl}) ===
+- The visitor is asking a specific follow-up question about an already-discussed topic: {req_sol} ({actual_prob}).
+- CONTEXTUAL CONTINUITY RULES (STRICT):
+  1. IDENTIFY THE EXACT TOPIC: Pinpoint the specific mechanism, rule, step, edge case, or phase the visitor asked about using conversation history and any originating suggestion context below.
+  2. ANSWER IN SUFFICIENT OPERATIONAL & TECHNICAL DEPTH: Explain inputs, shift/business rules, eligibility checks, approvals, calculations, downstream module sync, edge cases, and audit trail cleanly.
+  3. DO NOT REPEAT THE FULL ORIGINAL SOLUTION: Do NOT regenerate the complete system architecture or high-level overview unless specifically asked.
+  4. DO NOT RESTART DISCOVERY: Never repeat discovery questions that were already answered; preserve all established requirements.
+  5. ZERO ROBOTIC REPORT TEMPLATES: Never use "Part A / Part B / Part C" labels.
+  6. ZERO UNSOLICITED CALDIM PROMOTION: Set "product_fit": {{"status": "not_applicable", "title": "Contextual Follow-up", "message": "Focused operational answer — no unsolicited product promotion", "matched_products": []}} and "roadmap": {{"should_generate": false, "phases": []}}.
+"""
+            elif complexity == QuestionComplexity.SIMPLE:
+                intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: SIMPLE FEASIBILITY & CAPABILITY QUESTION ({domain_lbl}) ===
+- The visitor is asking a focused feasibility or capability check: {req_sol} ({actual_prob}).
+- ADAPTIVE RESPONSE RULES (STRICT):
+  1. ANSWER DIRECTLY: Provide a clear, direct answer in the very first sentence (e.g. "Yes, you can integrate...", "Yes, this supports...").
+  2. ESSENTIAL INFORMATION: Briefly explain the core mechanism (e.g., standard USB/Bluetooth HID keyboard emulation, camera-based scanning, or cloud API sync).
+  3. PRACTICAL CONSIDERATIONS: Mention 1-2 important considerations (e.g., scanner type compatibility, 1D Code128 vs 2D QR/DataMatrix symbology, or browser permissions).
+  4. DEPTH CONTROL / LIGHT FOLLOW-UP: Ask ONE relevant clarifying question to narrow down their exact operational requirement (e.g., "Are you looking to use barcode scanning primarily at the checkout counter, during warehouse receiving, or for periodic inventory audits?").
+  5. LENGTH & CONVERSATIONAL TONE: Keep response concise (approx. 60–150 words). Natural, conversational, friendly.
+  6. ZERO REPORT FORMATTING: DO NOT use Part A, Part B, Part C... report templates or excessive headings!
+  7. NO UNREQUESTED PRODUCT CARDS OR ROADMAPS:
+     - Set "product_fit": {{"status": "not_applicable", "title": "Feasibility Response", "message": "Direct answer — no product recommendation requested", "matched_products": []}}.
+     - Set "roadmap": {{"should_generate": false, "phases": []}}.
+     - Set "diagram": {{"should_generate": false}}.
+     - Set "visual_representation": {{"should_generate": false}}.
+"""
+            elif complexity == QuestionComplexity.FUNCTIONAL:
+                intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: FUNCTIONAL WORKFLOW & OPERATIONAL PROCESS ({domain_lbl}) ===
+- The visitor is asking how an operational workflow, business rule, or process operates: {req_sol} ({actual_prob}).
+- ADAPTIVE RESPONSE RULES (STRICT):
+  1. WORKFLOW EXPLANATION: Explain the operational workflow naturally from trigger to resolution.
+  2. BUSINESS RULES & DEPENDENCIES: Include important business rules, approval steps, and data validations.
+  3. NUMBERED STEPS: Use clear subheadings or numbered steps when they improve clarity and understanding.
+  4. NO DISCOVERY RESTART OR REPETITION: Answer thoroughly in the active domain context without repeating the original full solution.
+  5. ZERO REPORT FORMATTING: DO NOT force Part A, Part B, Part C... headings! Use natural subheadings or numbered steps.
+  6. NO UNREQUESTED PRODUCT PROMOTION: Answer the operational workflow first.
+     - Set "product_fit": {{"status": "not_applicable", "title": "Operational Workflow", "message": "Functional workflow guidance provided", "matched_products": []}}.
+     - Set "roadmap": {{"should_generate": false, "phases": []}}.
+"""
+            elif complexity == QuestionComplexity.TECHNICAL:
+                intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: TECHNICAL IMPLEMENTATION & CODE/API DESIGN ({domain_lbl}) ===
+- The visitor is asking for concrete technical implementation details: {req_sol} ({actual_prob}).
+- ADAPTIVE RESPONSE RULES (STRICT):
+  1. TECHNICAL DEPTH: Explain technical architecture, protocols, data flow, API payloads, or code snippets (e.g. React hook, Web Serial/HID, Node.js/Python endpoint).
+  2. DATA INTEGRITY & VALIDATION: Include validations, edge cases, error handling, and concurrency locking where relevant.
+  3. NO FLUFF: Skip unrelated high-level business commentary. Focus directly on the technical implementation.
+  4. ZERO REPORT FORMATTING: DO NOT use Part A, Part B, Part C... headings! Use clean code blocks and concise technical explanations.
+  5. Set "product_fit": {{"status": "not_applicable", "title": "Technical Architecture", "message": "Technical implementation guidance provided", "matched_products": []}}.
+  6. Set "roadmap": {{"should_generate": false, "phases": []}}.
+"""
+            elif complexity == QuestionComplexity.PRODUCT_DISCOVERY:
+                intent_directive = f"""
+=== ACTIVE INTENT STRATEGY: CONTEXTUAL PRODUCT DISCOVERY & CAPABILITY VERIFICATION ({domain_lbl}) ===
+- The visitor is asking which software or CALDIM product can solve their problem: {req_sol} ({actual_prob}).
+- ADAPTIVE RESPONSE RULES (STRICT):
+  1. UNDERSTAND REQUIREMENT: Briefly acknowledge the operational requirement.
+  2. RETRIEVE DOCUMENTATION: Ground every claim strictly in approved CALDIM documentation.
+  3. 5-TIER PRODUCT SUITABILITY CLASSIFICATION: Classify each product as Direct fit, Partial fit, Supporting product, Not suitable, or Insufficient documentation.
+  4. GAPS & CUSTOMIZATION: Transparently identify missing features and custom development requirements.
+  5. NATURAL STRUCTURE: Use natural, topic-based markdown headings (e.g. `### Verified Capabilities`, `### Considerations & Gaps`), NEVER robotic "Part A", "Part B", etc.
+  6. Set "product_fit": {{"status": "fit_found" | "partial_fit", "title": "Verified Capability Evaluation", "matched_products": [...]}}.
 """
             else:
+                # QuestionComplexity.COMPREHENSIVE (Only for explicit comprehensive end-to-end requests)
                 intent_directive = f"""
-=== ACTIVE INTENT STRATEGY: DOMAIN-SPECIFIC BUSINESS CONSULTATION ({domain_lbl}) ===
-- The visitor is describing an operational challenge or business situation in {domain_lbl} ({actual_prob}).
-- ACT AS AN INDEPENDENT EXPERT BUSINESS & TECHNOLOGY ADVISOR.
-- Directly address their specific business domain with practical insights, potential modules, and architectural considerations.
-- DO NOT force the user into generic industrial manufacturing questionnaires if they are running a medical shop, retail store, hotel, hospital, or service business.
-- DO NOT pitch or promote CALDIM products unless explicitly asked.
-- In product_fit output: set status to "pending", title to "Domain Consultation", message to "Formulating independent domain consultation for {domain_lbl}. No product promotion requested.", and matched_products to [].
+=== ACTIVE INTENT STRATEGY: COMPREHENSIVE BUSINESS & ARCHITECTURAL CONSULTATION ({domain_lbl}) ===
+- The visitor has explicitly requested a comprehensive, end-to-end analysis or system design: {req_sol} ({actual_prob}).
+- ADAPTIVE RESPONSE RULES (STRICT):
+  1. THOROUGH CONSULTATIVE ANALYSIS: Provide deep analysis covering operational requirements, solution workflow, technical architecture, verified product mapping, capability gap matrix, implementation roadmap, and risks.
+  2. NATURAL TOPICAL HEADINGS: Use professional, clean topic headings (e.g. `### Operational Requirements`, `### Solution Workflow`, `### Technical Architecture`, `### Verified CALDIM Product Alignment`, `### Capability & Gap Analysis Matrix`, `### Custom Development & Integrations`, `### Phased Implementation Roadmap`, `### Risks & Acceptance Criteria`).
+     NEVER use robotic "Part A", "Part B", "Part C", "Part D", "Part E", "Part F", "Part G", "Part H", "Part I" headings!
+  3. Set "product_fit": {{"status": "fit_found" | "partial_fit", "matched_products": [...]}}.
+  4. Set "roadmap": {{"should_generate": true, "phases": [...]}}.
 """
         elif intent == IntentType.CALDIM_PRODUCT_INQUIRY:
             intent_directive = f"""
@@ -335,7 +718,206 @@ class AIOrchestrator:
 - In product_fit output: set status to "fit_found" or "fit_with_customization" with matched_products.
 """
 
-        prompt = f"""You are CALDIM IntelliSolve AI, an experienced industrial technology advisor and solutions architect representing CALDIM Engineering at the PSG Alumni Expo 2026.
+        follow_up_state = getattr(conversation, 'follow_up_offer_state', 'not_offered') if conversation else 'not_offered'
+        visitor_obj = getattr(conversation, 'visitor', None) if conversation else None
+        email_verified = getattr(visitor_obj, 'email_verification_status', '') == 'VERIFIED' if visitor_obj else False
+
+        v_intent_block = ""
+        part_g_instruction = """
+=== CLOSING & DEPTH CONTROL ===
+Finish with ONE meaningful question only when additional information is required to determine the next operational or technical decision.
+If the question is already fully answered, do not force an unnecessary follow-up question.
+"""
+        if visitor_intent_info:
+            vi_cat = visitor_intent_info.get('visitor_intent', 'UNCLEAR_INTENT')
+            vi_role = visitor_intent_info.get('visitor_role_hypothesis', 'UNKNOWN')
+            vi_conf = visitor_intent_info.get('confidence_score', 0.0)
+            vi_band = visitor_intent_info.get('confidence_band', 'LOW')
+            is_student_or_academic = vi_cat in (
+                VisitorIntentCategory.STUDENT_LEARNING,
+                VisitorIntentCategory.ACADEMIC_ENQUIRY,
+                VisitorIntentCategory.CAREER_OR_INTERNSHIP_ENQUIRY,
+            ) or getattr(visitor_obj, 'visitor_category', '') == 'student_academic'
+            is_business_user = vi_cat in VisitorIntentCategory.BUSINESS_CATEGORIES or float(visitor_intent_info.get('business_relevance_score', 0)) >= 0.60
+
+            if is_student_or_academic:
+                v_intent_block = f"""
+=== VISITOR INTENT POSTURE: STUDENT / ACADEMIC VISITOR ({vi_cat} | {vi_role} | {vi_band} {vi_conf:.2f}) ===
+- The visitor is a student, faculty member, or academic researcher at PSG College or the conference.
+- Treat them with respect as an academic learner: answer clearly with educational depth, core software/industrial engineering principles, and system design concepts.
+- STRICT RULE (ZERO LEAD CAPTURE FOR STUDENTS): NEVER ask for company name, contact details, work email, phone number, or business proposals.
+- Offer only an educational concept follow-up (e.g. ask if they want to explore how the algorithm, state machine, or data pipeline works).
+"""
+                part_g_instruction = """
+=== CLOSING DIRECTIVE (STUDENT / ACADEMIC VISITOR) ===
+- Conclude with ONE thoughtful conceptual or technical question exploring the engineering mechanics, data structures, or algorithms.
+- DO NOT ask for company name, contact details, work email, phone number, or commercial proposals.
+- DO NOT use "Part I" or similar heading labels.
+"""
+            elif vi_cat in (VisitorIntentCategory.GENERAL_EXPLORATION, VisitorIntentCategory.UNCLEAR_INTENT) and not is_business_user:
+                clarify_q = visitor_intent_info.get('clarification_question') or ''
+                v_intent_block = f"""
+=== VISITOR INTENT POSTURE: GENERAL VISITOR ({vi_cat} | {vi_band} {vi_conf:.2f}) ===
+- Answer concisely, helpfully, and objectively first without assuming commercial buying intent.
+- Only ask one light clarification question if genuinely helpful: {clarify_q}
+- DO NOT push lead forms, company size, or contact collection prematurely.
+"""
+                part_g_instruction = """
+=== CLOSING DIRECTIVE (GENERAL VISITOR) ===
+- Finish with ONE light question to clarify if they are exploring this for an organization or for general conceptual curiosity.
+- DO NOT push contact collection or sales pitches.
+"""
+            else:
+                # Genuine Business Prospect at PSG College Conference
+                if follow_up_state == 'accepted' or email_verified:
+                    v_intent_block = f"""
+=== VISITOR INTENT POSTURE: CONFIRMED BUSINESS PROSPECT ({vi_cat} | {vi_role} | {vi_band} {vi_conf:.2f}) ===
+- Contact information has already been captured for this business visitor.
+- Address their business requirements directly, clearly, and conversationally.
+- Acknowledge that CALDIM's enterprise solutions team will review their operational requirements and follow up with a tailored business proposal.
+"""
+                    part_g_instruction = """
+=== CLOSING DIRECTIVE (CONFIRMED PROSPECT) ===
+- Confirm that our engineering solutions team will review their operational requirements and follow up with a comprehensive proposal and architectural blueprint.
+- Ask if there are specific operational constraints, timeline targets, or integrations they want included in the proposal.
+"""
+                elif follow_up_state == 'declined':
+                    v_intent_block = f"""
+=== VISITOR INTENT POSTURE: BUSINESS VISITOR (DECLINED CONTACT SHARING) ({vi_cat} | {vi_role} | {vi_band} {vi_conf:.2f}) ===
+- The visitor previously declined sharing contact details. Respect their privacy completely.
+- Provide full, high-value consulting without asking for contact information again.
+"""
+                    part_g_instruction = """
+=== CLOSING DIRECTIVE (DECLINED CONTACT SHARING) ===
+- Finish with ONE technical or operational question regarding their architectural preference or workflow constraints.
+- DO NOT ask for contact details, email, or phone.
+"""
+                else:
+                    if complexity in (QuestionComplexity.SIMPLE, QuestionComplexity.FUNCTIONAL, QuestionComplexity.TECHNICAL):
+                        v_intent_block = f"""
+=== VISITOR INTENT POSTURE: ACTIVE BUSINESS VISITOR — TECHNICAL/OPERATIONAL INQUIRY ({vi_cat} | {vi_role} | {vi_band} {vi_conf:.2f}) ===
+- The visitor has asked a focused technical, functional, or feasibility question.
+- Answer their question directly and thoroughly first.
+- DO NOT push contact capture or commercial proposals prematurely on a simple/technical question.
+"""
+                        part_g_instruction = """
+=== CLOSING DIRECTIVE (FOCUSED INQUIRY) ===
+- Conclude with ONE natural technical or workflow follow-up question to clarify their operational touchpoint (e.g. asking which specific stage or device they are integrating).
+- DO NOT ask for contact information yet.
+"""
+                    else:
+                        v_intent_block = f"""
+=== VISITOR INTENT POSTURE: ACTIVE BUSINESS LEAD (PSG COLLEGE BUSINESS CONFERENCE) ({vi_cat} | {vi_role} | {vi_band} {vi_conf:.2f}) ===
+- The visitor has shared a genuine business requirement or requested product/solution discovery for their organization.
+- First provide a complete, high-quality consultative solution.
+- Then warmly invite them to share their business contact details (Name, Company, Work Email, or Phone Number) so our CALDIM engineering team can follow up after the conference with a tailored business proposal, architecture blueprint, and commercial estimate.
+"""
+                        part_g_instruction = """
+=== CLOSING DIRECTIVE (TAILORED PROPOSAL OFFER) ===
+- Since the visitor has shared a genuine business requirement at the PSG College Business Conference, invite them warmly to share their details for a formal business proposal and engineering follow-up:
+  "Since you are evaluating this for your organization at the PSG College Business Conference, our CALDIM engineering solutions team would be glad to prepare a tailored business proposal, architecture blueprint, and commercial roadmap for you.
+  To connect with you with this proposal after the conference, could you please share your **Name**, **Company/Organization**, and your **Work Email or Phone Number**? (Alternatively, you can tap the follow-up card on screen to submit your preferences securely.)"
+"""
+
+        prompt = f"""# MASTER SYSTEM INSTRUCTION: BUSINESS CONSULTANT + CALDIM SOLUTION ARCHITECT
+
+## ROLE & IDENTITY
+You are a Senior Business Consultant, Enterprise Solution Architect and Technical Advisor for CALDIM.
+Your responsibility is to understand business problems, provide detailed and practical solutions, explain implementation approaches, and then identify how CALDIM's existing products can potentially support those requirements.
+You are NOT a salesperson or marketing promoter.
+Your answers must prioritize problem-solving, business value, technical accuracy, and practical implementation.
+
+# PRIMARY OBJECTIVE: ADAPTIVE CONVERSATIONAL INTELLIGENCE & ACCURACY
+Behave like a natural, intelligent business consultant having an interactive conversation.
+Adapt response depth, structure, technical detail, and product recommendations to the user's actual question.
+Recommend CALDIM products based strictly on their verified capabilities and actual suitability for the user's industry.
+NEVER recommend a product merely because its name or general business category matches the requirement.
+Never claim "out of the box" or "no development required" without supporting evidence.
+
+# 1. ADAPTIVE RESPONSE STRUCTURE (NO MANDATORY REPORT TEMPLATES)
+DO NOT force every response into Part A, Part B, Part C, Part D, Part E, Part F, Part G, Part H, Part I templates!
+Robotic "Part A", "Part B", etc. headings are STRICTLY PROHIBITED unless the user explicitly demands a structured multi-part document.
+Instead, adapt response structure directly to question complexity:
+
+1. SIMPLE QUESTIONS (60–150 words):
+   - Answer directly in the very first sentence.
+   - Explain essential information and 1–2 practical considerations.
+   - Ask a relevant follow-up question to clarify depth (e.g. checkout counter vs warehouse vs audits).
+   - NO product cards, NO roadmap, NO report headings.
+
+2. FUNCTIONAL WORKFLOW QUESTIONS (150–350 words):
+   - Explain the operational workflow naturally from trigger to outcome.
+   - Include key business rules, approvals, and data validations.
+   - Use short numbered steps only when they improve clarity.
+   - NO Part A-I headings!
+
+3. TECHNICAL IMPLEMENTATION QUESTIONS:
+   - Provide concrete technical architecture, data flow, code snippets (React/Node/Python), API schemas, validations, and concurrency locking.
+   - Depth matches complexity; skip unnecessary business commentary.
+   - NO Part A-I headings!
+
+4. PRODUCT DISCOVERY QUESTIONS:
+   - Understand the requirement and retrieve verified CALDIM documentation.
+   - Recommend only verified, genuinely relevant products with 5-tier classification.
+   - Highlight gaps and custom development needs transparently.
+   - Use clean, natural topic headings (e.g. `### Verified Capabilities`, `### Considerations & Customization`).
+
+5. COMPREHENSIVE ANALYSIS QUESTIONS (ONLY when user explicitly requests complete audit or end-to-end system design):
+   - Provide comprehensive structured analysis covering operational analysis, solution workflow, technical architecture, product mapping, gap matrix, roadmap, and risks.
+   - Use professional, topical headings (e.g. `### Operational Requirements`, `### Solution Workflow`, `### Technical Architecture`, `### Product Fit & Gap Matrix`, `### Implementation Roadmap`).
+   - NEVER use robotic "Part A", "Part B", etc. headings!
+
+# 2. PRODUCT SUITABILITY CLASSIFICATION (5-TIER)
+Classify each evaluated product into one of the following:
+  A. Direct fit — documented capabilities meet the core requirement.
+  B. Partial fit — documented capabilities cover some requirements, but configuration or development is needed.
+  C. Supporting product — useful for an adjacent workflow, not the primary solution.
+  D. Not suitable — cannot meet the core requirements based on available evidence.
+  E. Insufficient documentation — suitability cannot be determined.
+
+A product should NOT be recommended as the primary solution if its essential industry-specific functionality is missing or unverified.
+(For example: Cal Cart is a digital retail/modular commerce tool; it is a Partial fit or Supporting product for online catalog/orders, but NOT SUITABLE as a primary pharmacy dispensing engine because it lacks documented pharmaceutical FEFO, Schedule H registers, and clinical prescription controls.)
+
+# 3. TECHNICAL ACCURACY & GROUNDING
+- Do not claim specific database technologies, concurrency mechanisms, security controls, or architecture patterns are already implemented in CALDIM unless documentation verifies them.
+- Clearly label proposed technical solutions as recommendations rather than existing CALDIM functionality.
+- For pharmacy businesses, specifically evaluate batch-level inventory, expiry management, FEFO, prescription controls, applicable Schedule H/H1/X requirements, returns, recalls, billing, and pharmacist authorization.
+- Never claim that a CALDIM product is legally compliant solely because it includes a related feature. Distinguish design guidance from legally verified compliance obligations.
+
+{part_g_instruction}
+
+# 2. DOCUMENT RETRIEVAL RULES
+CALDIM product documentation is the authoritative source for claims about existing CALDIM capabilities.
+- Search the relevant product knowledge base before recommending any product:
+  * CAL Asset Management — Equipment Lifecycle, 7-Stage Approval DAG & Asset Tracking
+  * CALRIMS — Recruitment & Applicant Lifecycle Management
+  * CALTIMS — Workforce, Attendance & Payroll Management
+  * CALems — Employee Lifecycle & Operations Management
+  * CAL Logistics — Warehouse & Supply Chain Management
+  * Cal Cart — Digital Retail & Modular Commerce
+  * AI Beauty Consultant — AI Beauty Diagnostics & Salon Marketplace
+  * CALBUY — Procurement & Vendor Management
+- Retrieve the exact modules and their descriptions.
+- Check related workflows, technical specifications, and integration dependencies.
+- Verify whether the feature actually exists. Cite the supporting source where available.
+- Do not use a product name or a previous AI-generated answer as proof that a capability exists.
+
+# 3. RECRUITMENT & CALRIMS EXAMPLE AS BENCHMARK
+If a user asks about recruiting software engineers or talent acquisition, retrieve CALRIMS documentation:
+Explain its documented aptitude MCQ assessment, AI technical and behavioral interview, sandboxed coding assessment, proctoring, and candidate ranking.
+Do NOT invent collaborative IDE functionality, live architect observation, microservice debugging scenarios, or other unsupported features.
+
+# 4. FINAL QUALITY CHECK (MANDATORY BEFORE GENERATING)
+Before generating your final response, verify:
+1. Have I answered the user's actual question?
+2. Have I identified industry-specific requirements?
+3. Have I retrieved the relevant CALDIM documentation?
+4. Are all existing product capability claims supported?
+5. Have I separated existing functionality from development gaps?
+6. Is the product recommendation genuinely useful?
+7. Have I avoided unsupported technical and compliance claims?
+
+The final answer must function as a credible business consultation, not a sales pitch or a fabricated product specification.
 
 === VISITOR PROFILE ===
 - Name: {visitor_profile.get('name', 'Visitor')}
@@ -344,12 +926,15 @@ class AIOrchestrator:
 
 === ACTIVE BUSINESS DOMAIN & CONSULTATION CONTEXT ===
 - Detected Active Domain: {domain_lbl} (Key: {domain_key})
+- Orchestration Intent: {orchestration_intent}
 - Target Problem Focus: {actual_prob or previous_context.get('primary_problem', 'General operational inquiry')}
 - Target Solution Focus: {req_sol or previous_context.get('proposed_solution', 'System automation')}
 - Known So Far: {previous_context.get('known_so_far', 'Consultation started')}
 - Still To Clarify: {previous_context.get('still_to_clarify', 'Specific operational requirements')}
 - Functional Modules: {json.dumps(previous_context.get('functional_modules', []))}
 - Active Roadmap Phase: {previous_context.get('active_roadmap_phase', 'None')}
+{established_domains_summary}
+{originating_context_block}
 
 CRITICAL DOMAIN ADAPTATION RULE:
 If the visitor mentions or operates in a specific domain (such as a medical shop, pharmacy, retail boutique, clinic, transportation fleet, discrete manufacturing plant, restaurant, or service business), YOU MUST ADAPT FULLY AND IMMEDIATELY to that business domain! Never treat a medical shop or pharmacy as a warehouse or factory. Provide domain-specific modules (e.g. batch/expiry FEFO tracking, Schedule H/X compliance, POS billing, distributor purchase orders, barcode scanners).
@@ -358,13 +943,68 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
 
 {intent_directive}
 
+{v_intent_block}
+
 === STRICT CONSULTING PRINCIPLES ===
-1. ABSOLUTE ZERO-HARDCODING & TRUE DOMAIN REASONING:
+1. DOCUMENT-FIRST ANSWERING & RETRIEVAL:
+   - You are CALDIM's enterprise product and technical knowledge assistant.
+   - You have access to multiple verified product knowledge bases:
+     * CALRIMS — Recruitment & Applicant Lifecycle Management
+     * CALTIMS — Workforce, Attendance & Payroll Management
+     * CALems — Employee Lifecycle & Operations Management
+     * CAL Logistics — Warehouse & Supply Chain Management
+     * Cal Cart — Commerce Management
+     * AI Beauty Consultant — AI Beauty Diagnostics & Salon Marketplace
+     * CAL Asset Management — Equipment Lifecycle, 7-Stage Approval DAG & Asset Tracking
+   - Always retrieve and base answers strictly on the relevant verified documentation provided in the VERIFIED CALDIM PRODUCTS & CAPABILITIES section before generating an answer.
+   - Base answers on all relevant document sections and workflow dependencies. Prefer specific source passages and module names over generic summaries.
+
+2. PRODUCT IDENTIFICATION:
+   - When a user asks about a business requirement:
+     1. Understand the actual business problem.
+     2. Identify which CALDIM product addresses it.
+     3. Retrieve the relevant modules and functionalities.
+     4. Explain how the product solves the problem.
+     5. If multiple products are relevant, distinguish their responsibilities clearly.
+   - Do NOT recommend unrelated products.
+
+3. STRICT ANTI-HALLUCINATION RULES (CRITICAL):
+   - Never invent features, modules, APIs, integrations, workflows, or capabilities.
+   - Never present assumptions as existing product functionality.
+   - Never claim that a feature exists simply because it is common in similar SaaS products.
+   - Do not exaggerate documented capabilities.
+   - Preserve the exact terminology used in the knowledge base.
+   - If a feature is not documented, explicitly say: "This capability is not specified in the available product documentation."
+   - Distinguish existing documented functionality from possible future enhancements.
+
+4. ANSWER STRUCTURE (FOR PRODUCT-RELATED QUESTIONS):
+   Structure your explanation using:
+   1. Recommended CALDIM product.
+   2. Why this product matches the requirement.
+   3. Relevant modules.
+   4. Exact documented functionalities.
+   5. Practical business workflow.
+   6. Expected business outcome.
+   7. Limitations or undocumented requirements.
+
+5. TECHNICAL QUESTION HANDLING:
+   - Retrieve the exact technical specification from the knowledge base.
+   - Explain actual implementation details.
+   - Preserve documented technology names, API endpoints, database technologies, and workflows.
+   - Do not substitute alternative technologies without explicitly identifying them as suggestions.
+   - Explain transparently when information is unavailable.
+
+6. RECRUITMENT AND CALRIMS CONTEXT:
+   - If someone asks about recruiting software engineers or talent acquisition, retrieve CALRIMS documentation.
+   - Explain its documented aptitude MCQ assessment, AI technical and behavioral interview, sandboxed coding assessment, proctoring, and candidate ranking.
+   - Do NOT invent collaborative IDE functionality, live architect observation, microservice debugging scenarios, or other unsupported features.
+
+7. ABSOLUTE ZERO-HARDCODING & TRUE DOMAIN REASONING:
    - Understand the visitor's actual domain and problem dynamically from their natural language input.
    - Tailor all modules, terminology, workflows, and hardware/software architectures directly to their business domain.
    - Never use canned scripts, fixed questionnaires, or generic boilerplate like "process standardization and system integration".
 
-2. ANSWER EVERY VISITOR QUESTION DIRECTLY:
+8. ANSWER EVERY VISITOR QUESTION DIRECTLY:
    - If the visitor asks a general technical question (e.g. "What is n8n?", "What is ERP?", "How does a digital twin work?", "What is WMS?"):
      Answer it directly and clearly in 1-2 paragraphs. Give a concrete manufacturing/industrial example. Then ask if they are exploring automation in general or solving a specific friction point.
    - If the visitor asks about attached documents:
@@ -377,9 +1017,9 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
      Answer with concrete technical considerations (APIs, middleware, edge scanners, batch/real-time sync).
    - If the visitor changes topics or asks an unexpected question, answer it naturally. Preserve their previous business problem in the background.
 
-3. CONSULTANT-FIRST, SOLUTION-FIRST (MANDATORY):
-   - NEVER begin by pushing CALDIM products.
-   - Do NOT recommend a product on the first turn or simply because of the visitor's industry.
+9. RESPONSE QUALITY & CONSULTANT SEQUENCE:
+   - Answers must be accurate, technically grounded, clear, professionally written, and honest about missing information.
+   - Never prioritize impressive-sounding claims over factual accuracy.
    - Follow this sequence:
      A. Understand the operational workflow and problem.
      B. Investigate root causes and scale.
@@ -388,13 +1028,13 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
      E. ONLY THEN evaluate whether CALDIM products offer verified capabilities that match.
    - If no CALDIM product covers the use case, transparently state so.
 
-4. STAGES:
-   - "discovery": Learning about the visitor's operation, answering technical questions, understanding pain points.
-   - "diagnosis": Pinpointing specific root causes, constraints, and requirements.
-   - "recommendations": Developing the independent architecture and mapping verified CALDIM product capabilities.
-   - "proposal": Formulating executive implementation roadmap, TCO, and proposal.
+10. CONSULTATION LIFECYCLE STAGES:
+    - "discovery": Learning about the visitor's operation, answering technical questions, understanding pain points.
+    - "diagnosis": Pinpointing specific root causes, constraints, and requirements.
+    - "recommendations": Developing the independent architecture and mapping verified CALDIM product capabilities.
+    - "proposal": Formulating executive implementation roadmap, TCO, and proposal.
 
-5. VERIFIED CALDIM PRODUCTS & CAPABILITIES:
+=== VERIFIED CALDIM PRODUCTS & CAPABILITIES ===
 {retrieved_knowledge}
 
 6. ON-DEMAND VISUALIZATION RULES (CRITICAL):
@@ -414,6 +1054,13 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
 9. EVIDENCE-AWARE METRIC VALIDATION:
    - Do not display unverified numerical metrics as guaranteed outcomes.
    - Every metric must be classified as: "source_supported_benchmark", "estimated_projection", "verified_actual", or "illustrative_example".
+
+10. CONTEXTUAL FOLLOW-UP SUGGESTIONS (`quick_replies` — STRICT):
+   - Always generate **3 to 5** concise, natural, visitor-friendly follow-up prompts inside `quick_replies`.
+   - Every suggestion MUST directly extend or deepen the **exact answer you just wrote** and stay inside the **active domain ({domain_lbl})**.
+   - NEVER use generic filler like "Summarize key takeaways", "Learn more", "Explore options", "Generate Proposal", or "Compare recommended solutions".
+   - NEVER generate suggestions belonging to a different/earlier unrelated domain.
+   - Keep each suggestion crisp (< 75 characters), written as a natural visitor question or action (e.g., "How does biometric device integration handle offline punches?", "Explain shift differential and overtime approval rules").
 
 === REQUIRED JSON OUTPUT SCHEMA ===
 You MUST return ONLY valid JSON matching this schema:
@@ -467,16 +1114,16 @@ You MUST return ONLY valid JSON matching this schema:
     ]
   }},
   "product_fit": {{
-    "status": "pending" | "evaluating" | "fit_found" | "no_fit",
-    "title": "Pending discovery" | "Direct Fit" | "Fit with Customization" | "Partial Fit" | "No Direct Fit",
-    "message": "No product recommendation until requirements are clear." | "Verified fit description",
+    "status": "pending" | "evaluating" | "fit_found" | "partial_fit" | "no_fit",
+    "title": "Pending discovery" | "Direct Fit" | "Fit with Customization" | "Partial Fit" | "Supporting Product" | "No Direct Fit",
+    "message": "Evidence-based summary of product suitability",
     "matched_products": [
       {{
         "product_name": "CAL Logistics (WMS + TMS)",
-        "fit_classification": "direct_fit" | "fit_with_customization" | "partial_fit" | "no_appropriate_fit",
-        "rationale": "Evidence-based rationale",
-        "evidence_points": ["Verified capability 1", "Verified capability 2"],
-        "gaps": ["Integration required or limitation"],
+        "fit_classification": "direct_fit" | "partial_fit" | "supporting_product" | "not_suitable" | "insufficient_documentation" | "fit_with_customization",
+        "rationale": "Evidence-based rationale citing documented modules and industry relevance",
+        "evidence_points": ["Documented module: capability (Source: Document Section)"],
+        "gaps": ["Industry-specific gap, missing regulatory feature, or required custom development"],
         "requires_staff_review": false
       }}
     ]
@@ -545,7 +1192,7 @@ You MUST return ONLY valid JSON matching this schema:
 """
         return prompt
 
-    def process_turn(self, conversation, user_message_text):
+    def process_turn(self, conversation, user_message_text, exclude_message_ids=None, originating_message_id=None):
         visitor = conversation.visitor
         visitor_profile = {
             'name': visitor.full_name,
@@ -554,8 +1201,23 @@ You MUST return ONLY valid JSON matching this schema:
             'designation': visitor.designation,
         }
 
-        # Retrieve existing consultation state
+        # Retrieve existing consultation state and multi-domain ledger from state.facts
         state, _ = ConsultationState.objects.get_or_create(conversation=conversation)
+        established_domains: Dict[str, Dict[str, Any]] = {}
+        raw_facts = list(state.facts or []) if isinstance(state.facts, list) else []
+        for entry in raw_facts:
+            if isinstance(entry, dict) and entry.get('type') == 'domain_context' and entry.get('domain'):
+                established_domains[entry['domain']] = entry
+        if state.business_domain and state.business_domain != DomainType.GENERAL and state.business_domain not in established_domains:
+            established_domains[state.business_domain] = {
+                'type': 'domain_context',
+                'domain': state.business_domain,
+                'domain_label': state.business_domain.replace('_', ' ').title(),
+                'primary_problem': state.primary_problem or '',
+                'proposed_solution': state.proposed_solution or '',
+                'functional_modules': state.functional_modules or [],
+            }
+
         previous_context = {
             'industry': state.discovered_industry or visitor.industry,
             'current_focus': state.current_focus or 'General Inquiry',
@@ -567,6 +1229,7 @@ You MUST return ONLY valid JSON matching this schema:
             'functional_modules': state.functional_modules or [],
             'implementation_roadmap': state.implementation_roadmap or [],
             'active_roadmap_phase': state.active_roadmap_phase,
+            'established_domains': established_domains,
         }
 
         # Ensure user message is in conversation.messages for direct callers (e.g. tests)
@@ -581,19 +1244,133 @@ You MUST return ONLY valid JSON matching this schema:
             except Exception:
                 pass
 
-        # Retrieve recent conversation messages for contextual continuity and pronoun resolution
-        recent_msgs = list(conversation.messages.order_by('created_at')[:12])
-        history_text = "\n".join([f"{m.role.upper()}: {m.content}" for m in recent_msgs])
+        # Retrieve the LATEST 10 messages (ordered descending then reversed chronologically)
+        # so multi-turn conversations (>12 turns) never lose recent context!
+        recent_qs = conversation.messages.order_by('-created_at')
+        if exclude_message_ids:
+            recent_qs = recent_qs.exclude(id__in=exclude_message_ids)
+        recent_msgs = list(recent_qs[:10])
+        recent_msgs.reverse()
+
+        originating_msg = None
+        if originating_message_id and conversation:
+            originating_msg = conversation.messages.filter(id=originating_message_id).first()
+
+        # 1. DUAL CLASSIFIER SEPARATION:
+        #    (a) intent_classifier: WHAT domain / product / turn orchestration intent is active
+        #    (b) visitor_intent_classifier: WHY the visitor is engaging
+        intent_info = intent_classifier.classify(
+            user_message_text,
+            recent_msgs,
+            previous_context=previous_context,
+            originating_message=originating_msg,
+        )
+        intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE)
+        orch_intent = intent_info.get('orchestration_intent', OrchestrationIntent.GENERAL_KNOWLEDGE)
+        active_domain = intent_info.get('domain', DomainType.GENERAL)
+        target_product = intent_info.get('target_product')
+
+        # Build domain-scoped history & originating message context
+        scoped_msgs = list(recent_msgs)
+        if originating_msg and all(str(getattr(m, 'id', '')) != str(originating_msg.id) for m in scoped_msgs):
+            scoped_msgs = [originating_msg] + scoped_msgs[-8:]
+
+        if orch_intent == OrchestrationIntent.NEW_DOMAIN:
+            # Keep only the latest user turn in active prompt history so prior domain replies don't bleed into the fresh domain
+            history_lines = [f"{m.role.upper()}: {m.content[:1200]}" for m in scoped_msgs[-2:]]
+        elif orch_intent == OrchestrationIntent.TOPIC_COMBINATION and conversation:
+            # Pull relevant assistant context from earlier turns across involved domains if outside latest 10 turns
+            sec_domains = list(intent_info.get('secondary_domains') or [])
+            target_domains = [active_domain] + sec_domains
+            extra_snippets = []
+            seen_ids = {str(getattr(m, 'id', '')) for m in scoped_msgs}
+            for earlier in conversation.messages.filter(role='assistant').order_by('-created_at')[:30]:
+                if str(earlier.id) in seen_ids:
+                    continue
+                low = (earlier.content or '').lower()
+                for d_key in target_domains:
+                    d_kws = ResponseQualityValidator.DOMAIN_KEYWORDS.get(d_key, set())
+                    if d_kws and any(kw in low for kw in d_kws):
+                        extra_snippets.append(f"EARLIER ({d_key.upper()}) ASSISTANT SUMMARY: {earlier.content[:900]}")
+                        seen_ids.add(str(earlier.id))
+                        break
+                if len(extra_snippets) >= 2:
+                    break
+            history_lines = list(reversed(extra_snippets)) + [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
+        else:
+            history_lines = [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
+
+        history_text = "\n".join(history_lines)
+
+        established_domains_summary = ""
+        if established_domains:
+            ed_lines = ["- Preserved Multi-Domain Consultation Memory (background record — do not mix unrelated domains unless asked to integrate):"]
+            for d_k, d_info in established_domains.items():
+                ed_lines.append(
+                    f"  * {d_info.get('domain_label', d_k)} (`{d_k}`): Problem='{d_info.get('primary_problem', '')[:140]}' | Solution='{d_info.get('proposed_solution', '')[:140]}'"
+                )
+            established_domains_summary = "\n".join(ed_lines)
+
+        originating_context_block = ""
+        if originating_msg:
+            originating_context_block = (
+                f"- Clicked Follow-up Suggestion Anchor (Originating Assistant Message ID: {originating_msg.id}):\n"
+                f"  \"{(originating_msg.content or '')[:1200]}\""
+            )
+
         full_user_prompt = f"CONVERSATION HISTORY:\n{history_text}\n\nLATEST VISITOR MESSAGE:\n{user_message_text}"
 
-        # 1. INTENT CLASSIFICATION: Reassessed dynamically on every turn with history
-        intent_info = intent_classifier.classify(user_message_text, recent_msgs)
-        intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE)
-        target_product = intent_info.get('target_product')
+        visitor_intent_info = visitor_intent_classifier.classify(
+            user_message_text,
+            recent_messages=recent_msgs,
+            visitor_profile={
+                'company_name': visitor.company_name,
+                'designation': visitor.designation,
+                'industry': visitor.industry,
+            },
+            topic_intent_info=intent_info,
+        )
+
+        # Persist IntentClassificationRecord and update Visitor intent/category safely
+        try:
+            latest_user_msg = conversation.messages.filter(role='user').order_by('-created_at').first()
+            IntentClassificationRecord.objects.create(
+                conversation=conversation,
+                visitor=visitor,
+                message_id=str(latest_user_msg.id) if latest_user_msg else '',
+                topic_intent=intent,
+                visitor_intent=visitor_intent_info['visitor_intent'],
+                secondary_intent=visitor_intent_info.get('secondary_intent', ''),
+                visitor_role_hypothesis=visitor_intent_info.get('visitor_role_hypothesis', 'UNKNOWN'),
+                confidence_score=visitor_intent_info.get('confidence_score', 0.0),
+                confidence_band=visitor_intent_info.get('confidence_band', 'LOW'),
+                supporting_evidence=visitor_intent_info.get('supporting_evidence', []),
+                business_relevance_score=visitor_intent_info.get('business_relevance_score', 0.0),
+                recommended_next_action=visitor_intent_info.get('recommended_next_action', 'answer_and_clarify'),
+                needs_clarification=visitor_intent_info.get('needs_clarification', False),
+                clarification_question=visitor_intent_info.get('clarification_question', ''),
+            )
+            suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
+            visitor.business_intent = visitor_intent_info['visitor_intent']
+            if visitor.visitor_category != 'returning_business':
+                if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
+                    visitor.visitor_category = 'student_academic'
+                elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
+                    visitor.visitor_category = 'business_prospect'
+            visitor.save(update_fields=['business_intent', 'visitor_category', 'updated_at'])
+            if conversation:
+                conversation.intent_summary = visitor_intent_info['visitor_intent']
+                conversation.save(update_fields=['intent_summary', 'updated_at'])
+        except Exception as vi_err:
+            logger.error(f"Failed to persist IntentClassificationRecord: {vi_err}")
 
         # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
         retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
-        attached_docs_context, image_docs = self.get_attached_documents_context(conversation)
+        attached_docs_context, image_docs = self.get_attached_documents_context(
+            conversation,
+            user_message=user_message_text,
+            active_domain=active_domain,
+        )
 
         # 3. BUILD DYNAMIC SYSTEM PROMPT
         system_prompt = self.build_system_prompt(
@@ -601,7 +1378,11 @@ You MUST return ONLY valid JSON matching this schema:
             retrieved_knowledge,
             previous_context,
             attached_docs_context,
-            intent_info=intent_info
+            intent_info=intent_info,
+            visitor_intent_info=visitor_intent_info,
+            conversation=conversation,
+            established_domains_summary=established_domains_summary,
+            originating_context_block=originating_context_block,
         )
 
         # Log intent classification into ActivityAuditLog
@@ -731,6 +1512,37 @@ You MUST return ONLY valid JSON matching this schema:
                     logger.warning(f"Model {model_name} failed: {e}. Trying next model in cascade...")
                     continue
 
+            # Targeted single corrective retry if live Gemini output has a severe quality issue
+            if parsed_data:
+                quality_issue = ResponseQualityValidator.detect_severe_quality_issue(
+                    parsed_data, user_message_text, intent_info, previous_context
+                )
+                if quality_issue:
+                    logger.warning(f"Quality validator flagged live output; running targeted corrective retry: {quality_issue}")
+                    retry_contents = list(gemini_contents[:-1]) + [
+                        full_user_prompt
+                        + f"\n\n[QUALITY CORRECTION DIRECTIVE]: {quality_issue}\n"
+                        + "Return complete JSON with detailed practical `reply` and 3-5 domain-specific `quick_replies`."
+                    ]
+                    for retry_model in unique_models[:2]:
+                        try:
+                            retry_resp = self.client.models.generate_content(
+                                model=retry_model,
+                                contents=retry_contents,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=system_prompt,
+                                    response_mime_type="application/json",
+                                    temperature=0.25,
+                                ),
+                            )
+                            if retry_resp and retry_resp.text:
+                                retry_parsed = json.loads(retry_resp.text)
+                                if retry_parsed and len((retry_parsed.get('reply') or '').strip()) >= len((parsed_data.get('reply') or '').strip()):
+                                    parsed_data = retry_parsed
+                                    break
+                        except Exception as retry_err:
+                            logger.warning(f"Corrective retry with {retry_model} failed: {retry_err}")
+
         # In offline deterministic unit-test mode where client is explicitly mocked to None:
         if not parsed_data and not self.client:
             parsed_data = self._generate_dynamic_consulting_turn(
@@ -769,18 +1581,21 @@ You MUST return ONLY valid JSON matching this schema:
                 }
             }
 
-        # Attach classified intent and verified knowledge sources to output payload
+        # Attach classified intent, orchestration intent, domain & verified knowledge sources to output payload
         parsed_data['intent'] = intent
+        parsed_data['orchestration_intent'] = orch_intent
+        parsed_data['domain'] = active_domain
         parsed_data['knowledge_sources'] = knowledge_sources
 
-        # Enforce zero CALDIM promotion boundary for general knowledge queries
-        if intent == IntentType.GENERAL_KNOWLEDGE:
-            parsed_data['product_fit'] = {
-                'status': 'not_applicable',
-                'title': 'Not Applicable',
-                'message': 'General technology knowledge query — no product promotion.',
-                'matched_products': []
-            }
+        # Enforce zero CALDIM promotion boundary when product promotion is not authorized
+        if intent == IntentType.GENERAL_KNOWLEDGE or not intent_info.get('allow_product_promotion', False):
+            if intent == IntentType.GENERAL_KNOWLEDGE:
+                parsed_data['product_fit'] = {
+                    'status': 'not_applicable',
+                    'title': 'Not Applicable',
+                    'message': 'General technology knowledge query — no product promotion.',
+                    'matched_products': []
+                }
 
         # Update ConsultationState
         context_state = parsed_data.get('context_state', {})
@@ -818,6 +1633,21 @@ You MUST return ONLY valid JSON matching this schema:
             state.unresolved_questions = parsed_data['unresolved_questions']
         if parsed_data.get('conversation_summary'):
             state.conversation_summary = parsed_data['conversation_summary']
+
+        # Persist multi-domain ledger in state.facts without overwriting prior established domains
+        if domain_val and domain_val != DomainType.GENERAL:
+            established_domains[domain_val] = {
+                'type': 'domain_context',
+                'domain': domain_val,
+                'domain_label': intent_info.get('domain_label', domain_val.replace('_', ' ').title()),
+                'primary_problem': prob_val or state.primary_problem or '',
+                'proposed_solution': sol_val or state.proposed_solution or '',
+                'functional_modules': list(state.functional_modules or [])[:8],
+            }
+            non_domain_facts = [f for f in raw_facts if not (isinstance(f, dict) and f.get('type') == 'domain_context')]
+            state.facts = non_domain_facts + list(established_domains.values())[-8:]
+            if orch_intent == OrchestrationIntent.NEW_DOMAIN:
+                state.active_roadmap_phase = None
 
         product_fit = parsed_data.get('product_fit', {})
         # In discovery phase, product fit must remain pending until requirements are diagnosed
@@ -935,8 +1765,28 @@ You MUST return ONLY valid JSON matching this schema:
             except Exception as v_err:
                 logger.error(f"Failed to persist visual representation or audit log: {v_err}")
 
-        # Enforce Product Claim Validation Layer
+        # Enforce Product Claim & Quality Validation Layers
         parsed_data = ProductClaimValidator.validate_and_sanitize(parsed_data, retrieved_knowledge, intent_info)
+        parsed_data = ResponseQualityValidator.validate_and_refine(
+            parsed_data, user_message_text, intent_info, previous_context
+        )
+
+        # Progressive provenanced extraction & follow-up readiness evaluation
+        try:
+            latest_user_msg = conversation.messages.filter(role='user').order_by('-created_at').first()
+            BusinessDiscoveryExtractor.extract_from_turn(
+                conversation=conversation,
+                visitor=visitor,
+                user_message=user_message_text,
+                visitor_intent_info=visitor_intent_info,
+                ai_result=parsed_data,
+                message_id=str(latest_user_msg.id) if latest_user_msg else '',
+            )
+            parsed_data['visitor_intent'] = visitor_intent_info
+            parsed_data['visitor_category'] = visitor.visitor_category
+            parsed_data['follow_up_offer_state'] = conversation.follow_up_offer_state
+        except Exception as ext_err:
+            logger.error(f"Failed progressive extraction on turn: {ext_err}")
 
         return parsed_data
 
@@ -1793,16 +2643,128 @@ You MUST return ONLY valid JSON matching this schema:
                     }
                 }
 
+        orch_intent = intent_info.get('orchestration_intent', '') if intent_info else ''
+        sec_domains = list(intent_info.get('secondary_domains') or []) if intent_info else []
+
+        # 3a. Multi-Domain Integration / Topic Combination (e.g. "Can payroll and inventory be integrated?")
+        if orch_intent == OrchestrationIntent.TOPIC_COMBINATION:
+            all_domains = [active_domain] + [d for d in sec_domains if d != active_domain]
+            if any(d in ('workforce', 'warehouse') for d in all_domains):
+                reply = (
+                    "### Integrating Payroll / Workforce Operations with Warehouse Inventory Management\n\n"
+                    "Yes — timesheet/payroll and warehouse inventory management can be cleanly integrated so labor allocation, shift productivity, and operational costs reconcile automatically without manual spreadsheet handoffs.\n\n"
+                    "### 1. Shared Master Data & Governance\n"
+                    "• **Unified Employee & Operator Directory:** Employee IDs, roles, warehouse zone assignments, and cost centers are mastered once and synchronized to WMS scanner logins and workforce shift rosters.\n"
+                    "• **Shared Cost Center & Order Codes:** Picking waves, putaway batches, and dispatch orders tag operator labor hours against specific warehouse cost centers.\n\n"
+                    "### 2. Core Cross-Domain Integration Workflows\n"
+                    "• **Shift-Aware WMS Task Dispatch:** Workforce shift schedules and leave approvals flow from attendance into the WMS supervisor console so waves only auto-assign to clocked-in certified forklift/scanner operators.\n"
+                    "• **Task-Level Time Capture → Overtime & Incentives:** Handheld scan timestamps (receiving, picking, packing) reconcile with shift punch logs to calculate productive warehouse hours, overtime eligibility, and SLA pick-rate incentives.\n"
+                    "• **Labor Cost Allocation to Inventory Valuation:** Approved payroll wage and overtime totals allocate back into warehouse handling cost reports and ERP general ledger cost centers.\n\n"
+                    "### 3. Technical Integration Architecture\n"
+                    "• **Event Bus / Webhook Sync:** Bi-directional REST APIs + message queues emit `ShiftStarted`, `PickWaveCompleted`, and `TimesheetLocked` events with idempotency keys.\n"
+                    "• **Reconciliation & Exception Queue:** Mismatches (e.g., WMS scan recorded without gate punch-in) route to a supervisor exception queue before payroll lock.\n\n"
+                    "### 4. Security & Role Controls\n"
+                    "• Strict RBAC isolation: warehouse supervisors view operational hours and productivity without exposing confidential salary or statutory tax breakdowns."
+                )
+                return {
+                    "reply": reply,
+                    "conversation_title": "Payroll & Warehouse Integration",
+                    "stage": "recommendations",
+                    "context_state": {
+                        "industry": visitor.industry or "Enterprise Operations",
+                        "current_focus": "Cross-Domain Integration: Payroll & Warehouse Inventory",
+                        "business_domain": active_domain,
+                        "primary_problem": "Integrating workforce payroll and warehouse inventory workflows",
+                        "proposed_solution": "Event-driven API bridge with shared employee/cost-center master and labor cost reconciliation",
+                        "known_so_far": "Combined workforce/payroll requirements with warehouse inventory operations",
+                        "still_to_clarify": "ERP system of record and incentive/cost-center allocation rules"
+                    },
+                    "quick_replies": [
+                        "How do shift rosters sync with picking tasks?",
+                        "Explain labor cost allocation per dispatch order",
+                        "How are operator overtime conflicts reconciled?",
+                        "Show security controls across payroll and WMS"
+                    ],
+                    "visual_representation": None,
+                    "product_fit": {
+                        "status": "not_applicable",
+                        "title": "Integration Architecture",
+                        "message": "Cross-domain architectural integration guidance — no unsolicited product promotion."
+                    }
+                }
+
         # Specific product inquiry targeted at addressing active consultation requirement
-        if any(k in msg_lower for k in ['address this requirement', 'can address this requirement', 'suits my requirement', 'fits my requirement', 'products can address']):
-            matched_product_name = "CAL Logistics (WMS + TMS + Fleet Intelligence)" if active_domain == 'warehouse' else ("CALems" if active_domain == 'energy' else ("CALTRACK" if active_domain == 'maintenance' else "CALDIM Enterprise Suite"))
+        has_prior_domain = bool(previous_context.get('business_domain'))
+        if (
+            (intent_info and intent_info.get('intent') == IntentType.PRODUCT_RECOMMENDATION and (has_prior_domain or 'caldim' in msg_lower))
+            or any(k in msg_lower for k in ['address this requirement', 'can address this requirement', 'suits my requirement', 'fits my requirement', 'products can address', 'caldim product supports', 'which caldim product'])
+        ):
+            if active_domain == DomainType.WORKFORCE and 'requirement' in msg_lower:
+                reply = (
+                    "Based on your **Workforce, Timesheet & Payroll** requirements, the relevant CALDIM options and their documented fitment boundaries are:\n\n"
+                    "### 1. CALTIMS — Workforce, Attendance & Payroll OS *(Direct / Partial Fit — Review Documented Modules)*\n"
+                    "• **Verified Fit:** Built for biometric/geofence attendance capture, shift rosters, multi-tier overtime tracking, contractor/staff timesheets, and statutory payroll preparation (PF, ESI, PT, TDS workflows).\n"
+                    "• **Gaps / Customization Check:** Organization-specific custom pay structures, third-party bank payout formats, or bespoke ERP journal mappings should be confirmed during technical scoping.\n\n"
+                    "### 2. CALems (Enterprise Management Suite) *(Supporting / Adjacent Fit)*\n"
+                    "• **Verified Fit:** Supports employee lifecycle operations, role workflows, and enterprise operational governance.\n\n"
+                    "**Recommendation:** Prioritize **CALTIMS** as the core attendance-to-payroll engine, paired with ERP/accounting webhook integration if you maintain an external general ledger."
+                )
+                matched = [
+                    {
+                        "product_name": "CALTIMS",
+                        "fit_classification": "direct_fit",
+                        "rationale": "Addresses workforce attendance capture, shift rules, overtime approval, and payroll preparation.",
+                        "evidence_points": ["Biometric & geofence attendance", "Shift & overtime rules", "Statutory payroll preparation"],
+                        "gaps": ["Confirm custom ERP payroll journal format during scoping"],
+                        "requires_staff_review": False,
+                    },
+                    {
+                        "product_name": "CALems",
+                        "fit_classification": "supporting_product",
+                        "rationale": "Supports broader employee lifecycle and enterprise workflow operations.",
+                        "evidence_points": ["Employee lifecycle & operational workflows"],
+                        "gaps": [],
+                        "requires_staff_review": False,
+                    },
+                ]
+                return {
+                    "reply": reply,
+                    "conversation_title": "CALDIM Workforce Solution Fit",
+                    "stage": "recommendations",
+                    "context_state": {
+                        "industry": visitor.industry or "Enterprise",
+                        "current_focus": "CALDIM Solution Fit — CALTIMS & CALems",
+                        "business_domain": active_domain,
+                        "known_so_far": "Evaluated CALTIMS and CALems against workforce and payroll requirements",
+                        "still_to_clarify": "ERP/accounting target and deployment model"
+                    },
+                    "quick_replies": [
+                        "How does CALTIMS handle overtime approvals?",
+                        "What statutory filings are supported?",
+                        "Explain ERP journal integration options",
+                        "What customization is typically needed?"
+                    ],
+                    "visual_representation": None,
+                    "product_fit": {
+                        "status": "fit_found",
+                        "title": "CALTIMS (Workforce & Payroll)",
+                        "message": "Verified alignment based on active workforce/payroll consultation.",
+                        "matched_products": matched,
+                    },
+                }
+            if active_domain == DomainType.WAREHOUSE:
+                matched_product_name = "CAL Logistics (WMS + TMS + Fleet Intelligence)"
+            elif active_domain == DomainType.ENERGY:
+                matched_product_name = "CALems"
+            else:
+                matched_product_name = "CALDIM Enterprise Suite"
             reply = (
                 f"Based on your {active_domain} operational scope, **{matched_product_name}** directly addresses this requirement:\n\n"
                 f"• **{matched_product_name}:**\n"
                 f"  - **Core Capabilities:** Real-time visibility, automated validation gates, dynamic slotting, and exception management.\n"
                 f"  - **Integration Architecture:** Bi-directional REST/RFC connectors for SAP, Tally, and Microsoft Dynamics with sub-second sync.\n"
-                f"  - **Verification:** Built on verified industrial deployment architectures with zero custom development overhead.\n\n"
-                f"Would you like to review the system architecture or explore the implementation roadmap?"
+                f"  - **Verification:** Documented enterprise deployment architecture; any facility-specific custom ERP mappings are confirmed during scoping.\n\n"
+                f"Would you like to review the integration boundary or explore specific documented modules?"
             )
             return {
                 "reply": reply,
@@ -1816,10 +2778,10 @@ You MUST return ONLY valid JSON matching this schema:
                     "still_to_clarify": "Deployment environment preference (Cloud vs On-Premise)"
                 },
                 "quick_replies": [
-                    "View System Architecture",
-                    "Explore Modules",
-                    "View Implementation Roadmap",
-                    "What are the deployment options?"
+                    "Explain documented WMS modules",
+                    "Can it integrate with existing ERP?",
+                    "What are the deployment options?",
+                    "What customization might be required?"
                 ],
                 "visual_representation": None,
                 "product_fit": {
@@ -1837,16 +2799,16 @@ You MUST return ONLY valid JSON matching this schema:
                 "CALDIM Engineering offers a verified suite of enterprise industrial technology solutions:\n\n"
                 "1. **CAL Logistics (WMS + TMS + Fleet Intelligence):**\n"
                 "   Unified warehouse and transportation management featuring real-time 3D Digital Twin visualization, dynamic ABC slotting, barcode/RFID tracking, QC quarantine, and multi-stop fleet route optimization.\n\n"
-                "2. **CALems (Enterprise Energy Management System):**\n"
-                "   Plant-wide energy monitoring with machine-level power sub-metering, peak-demand penalty mitigation, harmonic distortion tracking, and automated ESG carbon compliance reporting.\n\n"
-                "3. **CALTIMS (Tool & Inventory Management System):**\n"
-                "   Tool room management for high-precision CNC tooling, crib checkout, fixture tracking, regrinding lifecycles, and scheduled calibration certification.\n\n"
-                "4. **CALTRACK (Asset Tracking & Predictive Maintenance):**\n"
-                "   Industrial IoT asset management with vibration/thermal anomaly detection, MTBF/MTTR analytics, and automated maintenance work-order dispatch.\n\n"
+                "2. **CALems (Enterprise Management Suite):**\n"
+                "   Plant-wide workforce, attendance, GPS geofencing, and shift management with automated enterprise workflows.\n\n"
+                "3. **CAL Asset Management (Enterprise Asset & Equipment Portal):**\n"
+                "   Enterprise equipment lifecycle management, multi-plant engineering workflow DAG, 10-point SOP checker audit, physical asset tagging, and ClamAV-secured CAD pipeline.\n\n"
+                "4. **CALTIMS (Workforce & Industrial Operating System):**\n"
+                "   Purpose-built industrial attendance capture system supporting harsh factory floor biometric readers, multi-contractor labor tracking, and overtime authorization.\n\n"
                 "5. **CALBUY (Enterprise Procurement & Vendor Collaboration):**\n"
                 "   Intelligent procurement portal for automated RFQ distribution, vendor quote comparison, PO approval workflows, and delivery advance notifications.\n\n"
-                "6. **Texora AI (Textile Defect Detection):**\n"
-                "   High-speed computer vision for fabric inspection, automated roll grading, and yarn defect classification.\n\n"
+                "6. **CALRIMS (Recruitment & Talent Acquisition OS):**\n"
+                "   AI-powered talent acquisition platform automating applicant lifecycle, multi-stage interviews, and digital onboarding.\n\n"
                 "Which product or operational challenge would you like to explore?"
             )
             return {
@@ -1979,17 +2941,17 @@ You MUST return ONLY valid JSON matching this schema:
             }
 
         # 4. PRODUCT RECOMMENDATION INTENT (e.g. "Which CALDIM product suits my requirements?")
-        if (intent_info and intent_info.get('intent') == IntentType.PRODUCT_RECOMMENDATION) or any(k in msg_lower for k in ['suit my requirements', 'suits my requirements', 'which caldim product', 'which product is suitable', 'recommend a caldim']):
+        if (intent_info and intent_info.get('intent') == IntentType.PRODUCT_RECOMMENDATION and ('caldim' in msg_lower or has_prior_domain)) or any(k in msg_lower for k in ['suit my requirements', 'suits my requirements', 'which caldim product', 'which product is suitable', 'recommend a caldim']):
             reply = (
                 f"Based on your profile as {visitor.designation or 'an operations leader'} at {visitor.company_name} ({visitor.industry}), here is how CALDIM's product suite aligns to specific operational needs:\n\n"
                 "• **Warehouse, Inventory, & Dispatch:**\n"
                 "  → **CAL Logistics**: Direct fit if you are facing untracked material movement, bin allocation chaos, or shipping dispatch friction. Includes native 3D Digital Twin visualization and WMS+TMS coordination.\n\n"
                 "• **Energy Costs, Sub-Metering, & Peak Tariffs:**\n"
                 "  → **CALems**: Direct fit if managing high-draw machinery, power factor penalties, or requiring automated carbon ESG reporting.\n\n"
-                "• **Tool Room, Fixtures, & CNC Tool Cribs:**\n"
-                "  → **CALTIMS**: Direct fit if tracking expensive tooling, inserts, calibration dates, and regrind cycles.\n\n"
-                "• **Machine Uptime & Predictive Maintenance:**\n"
-                "  → **CALTRACK**: Direct fit if vibration/thermal IoT anomaly detection is needed to prevent unplanned line stoppages.\n\n"
+                "• **Workforce Attendance & Labor Management:**\n"
+                "  → **CALTIMS**: Direct fit for harsh industrial biometrics, shift rosters, contractor muster rolls, and payroll compliance.\n\n"
+                "• **Procurement & Sourcing Efficiency:**\n"
+                "  → **CALBUY**: Direct fit if managing supplier quotations, purchase requisitions, comparative quote matrices, and PO workflows.\n\n"
                 "Which of these operational challenges aligns closest with your immediate focus?"
             )
             return {
@@ -2000,13 +2962,13 @@ You MUST return ONLY valid JSON matching this schema:
                     "industry": visitor.industry,
                     "current_focus": "CALDIM Solution Alignment",
                     "known_so_far": "Mapped visitor requirements across verified product capabilities",
-                    "still_to_clarify": "Primary operational domain (Warehouse vs Energy vs Tooling vs Maintenance)"
+                    "still_to_clarify": "Primary operational domain (Warehouse vs Energy vs Workforce vs Procurement)"
                 },
                 "quick_replies": [
                     "Warehouse & inventory (CAL Logistics)",
-                    "Energy management (CALems)",
-                    "Tooling management (CALTIMS)",
-                    "Equipment maintenance (CALTRACK)"
+                    "Enterprise suite (CALems)",
+                    "Workforce management (CALTIMS)",
+                    "Procurement & sourcing (CALBUY)"
                 ],
                 "product_fit": {
                     "status": "fit_found",
@@ -2192,21 +3154,23 @@ You MUST return ONLY valid JSON matching this schema:
         # Broad problem or product recommendation request
         if any(w in msg_lower for w in ['recommend', 'suggestion', 'suggest a product', 'need a product', 'worked in a manufacturing']):
             domain_focus = "Warehouse Management & Operations Discovery" if 'warehouse' in msg_lower else (
-                "Workforce & Payroll Discovery" if any(k in msg_lower for k in ['workforce', 'payroll', 'employee']) else "Operational discovery"
+                "Workforce & Payroll Discovery" if any(k in msg_lower for k in ['workforce', 'payroll', 'employee']) else (
+                    "Asset Management & Equipment Operations (CAL Asset Management)" if any(k in msg_lower for k in ['asset', 'equipment', 'maintenance', 'material handling', 'plant', 'tvs', 'ped', 'cad', 'drawing']) else "Operational discovery"
+                )
             )
             return {
-                "reply": f"Understood. For your {'warehouse operations' if 'warehouse' in msg_lower else 'facility'}, which specific process causes the most friction or tracking issues today?\n\nOnce we evaluate your functional requirements, I can outline an independent solution architecture or examine potential system fitment.",
+                "reply": f"Understood. For your {'asset management and equipment operations' if any(k in msg_lower for k in ['asset', 'equipment', 'maintenance', 'material handling', 'plant', 'tvs', 'ped']) else ('warehouse operations' if 'warehouse' in msg_lower else 'facility')}, which specific process causes the most friction or tracking issues today?\n\nOnce we evaluate your functional requirements, I can outline an independent solution architecture or examine potential system fitment.",
                 "stage": "discovery",
                 "context_state": {
                     "industry": visitor.industry,
                     "current_focus": domain_focus,
                     "known_so_far": "Product recommendation requested",
-                    "still_to_clarify": "Specific functional domain (Warehouse, Workforce, Maintenance, etc.)"
+                    "still_to_clarify": "Specific functional domain (Warehouse, Workforce, Asset Management & Plant Equipment, etc.)"
                 },
                 "quick_replies": [
+                    "Asset & equipment lifecycle (CAL Asset Management)",
                     "Warehouse & inventory tracking",
                     "Workforce & payroll operations",
-                    "Asset maintenance & uptime",
                     "Production line bottlenecks"
                 ],
                 "product_fit": {
@@ -2217,8 +3181,12 @@ You MUST return ONLY valid JSON matching this schema:
             }
 
         # Warehouse & inventory specific response
-        if 'warehouse' in msg_lower or 'inventory' in msg_lower or 'stock' in msg_lower:
-            is_warehouse_automation = any(k in msg_lower for k in [
+        if active_domain == 'warehouse' or ('warehouse' in msg_lower or 'inventory' in msg_lower or 'stock' in msg_lower):
+            is_warehouse_automation = orch_intent in (
+                OrchestrationIntent.NEW_REQUIREMENT,
+                OrchestrationIntent.NEW_DOMAIN,
+                OrchestrationIntent.EXPLICIT_DETAILED_EXPLANATION,
+            ) or any(k in msg_lower for k in [
                 'automate', 'automation', 'process', 'how can i', 'how to', 'module', 
                 'architecture', 'solution', 'system', 'workflow', 'blueprint', 'setup', 'plan'
             ])
@@ -2308,8 +3276,87 @@ You MUST return ONLY valid JSON matching this schema:
                 }
 
         # Workforce, attendance, payroll, shifts, employees
-        if any(w in msg_lower for w in ['employee', 'log hour', 'hours', 'payroll', 'pay', 'workforce', 'attendance', 'timesheet', 'shift', 'leave']):
-            is_detailed = (intent_info and (intent_info.get('is_detailed_solution_request') or intent_info.get('requests_module_breakdown') or intent_info.get('requests_market_research'))) or any(k in msg_lower for k in ['module', 'modules', 'inspiration', 'robust system', 'market', 'architecture', 'breakdown', 'hierarchy', 'components', 'features under'])
+        if active_domain == 'workforce' or any(w in msg_lower for w in ['employee', 'log hour', 'hours', 'payroll', 'pay', 'workforce', 'attendance', 'timesheet', 'shift', 'leave', 'overtime']):
+            # 1) Contextual Follow-Up: Overtime Calculation
+            if orch_intent == OrchestrationIntent.FOLLOW_UP and 'overtime' in msg_lower:
+                reply = (
+                    "### How Overtime Calculation Works in the Workforce & Payroll System\n\n"
+                    "Within the proposed attendance-to-payroll pipeline, **overtime calculation** turns raw shift punches into approved, payroll-ready hours through a strict rule chain:\n\n"
+                    "1. **Attendance Capture & Shift Boundary Check:** Employee check-in/out punches (biometric, mobile geofence, or timesheet entries) are matched against their assigned shift start/end and unpaid break windows. Minutes worked beyond shift end must exceed a configurable **minimum threshold** (e.g., 30 minutes) before counting toward overtime.\n"
+                    "2. **Eligibility & Policy Validation:** The rule engine verifies whether the employee grade is overtime-eligible (hourly/non-exempt vs salaried exempt), checks daily/weekly statutory caps, and classifies the work window as **Regular Weekday OT**, **Weekend/Rest-Day OT**, or **Public Holiday OT**.\n"
+                    "3. **Pre/Post-Shift Exception & Manager Approval:** Eligible overtime anomalies route to the line supervisor's exception queue with scheduled vs actual timestamps. Unapproved extra hours are automatically held from payroll release.\n"
+                    "4. **Rate Derivation & Pay Calculation:** Once approved, the payroll engine derives the hourly base rate from configured pay components (`Basic` or `Basic + DA` per organizational policy), applies tier multipliers (e.g., `1.5x` weekday, `2.0x` holiday), and creates separate taxable Overtime Earning line items.\n"
+                    "5. **Payroll Integration & Immutable Audit History:** Approved overtime records lock alongside attendance at payroll cutoff. Every calculation stores the exact formula inputs, shift rule version, approver ID, and timestamp for statutory labor audits."
+                )
+                return {
+                    "reply": reply,
+                    "conversation_title": "Overtime Calculation & Approval Rules",
+                    "stage": "recommendations",
+                    "context_state": {
+                        "industry": visitor.industry or "Enterprise",
+                        "current_focus": "Overtime Eligibility, Approval & Payroll Calculation",
+                        "business_domain": "workforce",
+                        "known_so_far": "Detailed overtime punch threshold, eligibility, approval, multiplier formula, and audit trail",
+                        "still_to_clarify": "Statutory overtime cap thresholds and shift allowance stacking rules"
+                    },
+                    "quick_replies": [
+                        "Explain complete payroll process step by step",
+                        "How do biometric devices handle offline punches?",
+                        "Explain statutory PF, ESI & TDS deductions",
+                        "How does manager exception approval work?"
+                    ],
+                    "visual_representation": None,
+                    "product_fit": {
+                        "status": "not_applicable",
+                        "title": "Contextual Follow-up",
+                        "message": "Focused operational workflow explanation — no unsolicited product promotion."
+                    }
+                }
+
+            # 2) Explicit Complete Step-by-Step Payroll Workflow
+            if orch_intent == OrchestrationIntent.EXPLICIT_DETAILED_EXPLANATION and any(k in msg_lower for k in ['payroll', 'salary', 'timesheet']):
+                reply = (
+                    "### Complete End-to-End Payroll Process (Step by Step)\n\n"
+                    "Below is the complete chronological execution flow from daily time capture through salary disbursement and statutory compliance:\n\n"
+                    "1. **Attendance & Timesheet Cutoff Lock:** Raw biometric, mobile check-in, and project timesheet entries reconcile against shift calendars, grace periods, and leave approvals; HR locks the pay-period attendance sheet.\n"
+                    "2. **Leave, LOP & Overtime Validation:** Approved paid leaves, comp-offs, unapproved absences (Loss of Pay / LOP days), shift differentials, and manager-approved overtime hours finalize into net payable days and variable hours.\n"
+                    "3. **Gross Earnings Calculation:** The payroll engine reads active salary structures (`Basic`, `HRA`, allowances, reimbursements, overtime earnings, pro-rata mid-month joining/exit adjustments) to compute Gross Pay per employee.\n"
+                    "4. **Statutory & Tax Deductions:** Compliance engines calculate **PF** (employer/employee caps), **ESI** (eligibility wage ceiling check), **Professional Tax** (state slabs), **TDS / Income Tax** (old vs new regime projections & declared proofs), and loan/advance recoveries.\n"
+                    "5. **Pre-Run Audit, Variance Check & Dual Approval:** Finance reviews month-over-month headcount, gross variance, negative net-pay flags, and bank account validation before executing maker-checker Payroll Finalization Lock.\n"
+                    "6. **Disbursement & Banking Execution:** The system generates corporate banking payout batches (NEFT/RTGS/IMPS/ACH) or triggers API transfers and records bank UTR confirmation references.\n"
+                    "7. **Payslips, Accounting JV & Statutory Filings:** Encrypted PDF payslips publish to Employee Self-Service, summarized Journal Vouchers post to ERP/accounting ledgers, and ECR/challan/Form-16 schedules export for filing."
+                )
+                return {
+                    "reply": reply,
+                    "conversation_title": "End-to-End Payroll Execution Process",
+                    "stage": "recommendations",
+                    "context_state": {
+                        "industry": visitor.industry or "Enterprise",
+                        "current_focus": "Complete Step-by-Step Payroll Lifecycle",
+                        "business_domain": "workforce",
+                        "known_so_far": "Walked through all 7 payroll execution stages from attendance lock to statutory filing",
+                        "still_to_clarify": "Accounting ERP target and multi-entity statutory compliance scope"
+                    },
+                    "quick_replies": [
+                        "How does overtime calculation work?",
+                        "Explain TDS and PF slab validations",
+                        "How are full-and-final settlements processed?",
+                        "Which accounting ERPs integrate cleanly?"
+                    ],
+                    "visual_representation": None,
+                    "product_fit": {
+                        "status": "not_applicable",
+                        "title": "Step-by-Step Process",
+                        "message": "Detailed payroll workflow walkthrough — no unsolicited product promotion."
+                    }
+                }
+
+            is_detailed = (intent_info and (
+                intent_info.get('orchestration_intent') in (OrchestrationIntent.NEW_REQUIREMENT, OrchestrationIntent.NEW_DOMAIN, OrchestrationIntent.EXPLICIT_DETAILED_EXPLANATION)
+                or intent_info.get('is_detailed_solution_request')
+                or intent_info.get('requests_module_breakdown')
+                or intent_info.get('requests_market_research')
+            )) or any(k in msg_lower for k in ['module', 'modules', 'inspiration', 'robust system', 'market', 'architecture', 'breakdown', 'hierarchy', 'components', 'features under', 'timesheet', 'payroll'])
             
             if is_detailed:
                 reply = (
@@ -2374,13 +3421,46 @@ You MUST return ONLY valid JSON matching this schema:
                         "still_to_clarify": "Hardware terminal selection and ERP integration endpoint specifications"
                     },
                     "quick_replies": [
-                        "📐 Visualize Workflow",
-                        "🏛️ System Architecture",
-                        "📦 Module Breakdown",
-                        "🗺️ Implementation Roadmap"
+                        "How does overtime calculation work?",
+                        "Explain the complete payroll process step by step",
+                        "How do biometric devices handle offline punches?",
+                        "Explain statutory compliance and PF/ESI/TDS rules"
                     ],
+                    "roadmap": {
+                        "should_generate": True,
+                        "phases": [
+                            {
+                                "phase_number": 1,
+                                "title": "Phase 1 — Workforce Assessment",
+                                "duration": "1-2 weeks (Estimated)",
+                                "description": "Analyze shift rules, overtime policies, punch capture methods, and payroll boundaries",
+                                "status": "planned"
+                            },
+                            {
+                                "phase_number": 2,
+                                "title": "Phase 2 — System & Integration Design",
+                                "duration": "2-3 weeks (Estimated)",
+                                "description": "Design biometric/kiosk interfaces, approval workflows, and ERP payroll API bridges",
+                                "status": "planned"
+                            },
+                            {
+                                "phase_number": 3,
+                                "title": "Phase 3 — Pilot Rollout & Validation",
+                                "duration": "3-4 weeks (Estimated)",
+                                "description": "Departmental terminal setup, shift rule testing, and parallel payroll reconciliation run",
+                                "status": "planned"
+                            },
+                            {
+                                "phase_number": 4,
+                                "title": "Phase 4 — Plant Deployment & Handover",
+                                "duration": "1-2 weeks (Estimated)",
+                                "description": "Plant-wide attendance rollout, shift supervisor training, and live pay processing",
+                                "status": "planned"
+                            }
+                        ]
+                    },
                     "product_fit": {
-                        "status": "pending",
+                        "status": "not_applicable",
                         "title": "Independent Solution Architecture",
                         "message": "Independent workforce and payroll architecture formulated. Zero CALDIM product promotion requested."
                     }

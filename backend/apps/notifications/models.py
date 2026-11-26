@@ -10,15 +10,31 @@ class EmailNotification(BaseModel):
         ('sent', 'Sent Successfully'),
         ('failed', 'Delivery Failed'),
     )
+    EMAIL_DELIVERY_STATUS_CHOICES = (
+        ('not_sent', 'Not Sent'),
+        ('queued', 'Queued'),
+        ('accepted_by_provider', 'Accepted by Provider'),
+        ('delivered', 'Delivered'),
+        ('bounced', 'Bounced'),
+        ('failed', 'Failed'),
+    )
     visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='emails')
     proposal = models.ForeignKey(GeneratedProposal, on_delete=models.SET_NULL, null=True, blank=True, related_name='emails')
     email_type = models.CharField(max_length=50, default='consultation_summary')
+    template_key = models.CharField(max_length=50, blank=True, default='general')
     recipient_email = models.EmailField()
     subject = models.CharField(max_length=255)
     body_text = models.TextField()
     body_html = models.TextField(blank=True, default='')
     idempotency_key = models.CharField(max_length=100, unique=True, db_index=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='queued')
+    email_delivery_status = models.CharField(
+        max_length=30,
+        choices=EMAIL_DELIVERY_STATUS_CHOICES,
+        default='queued',
+    )
+    consent_verified_at = models.DateTimeField(null=True, blank=True)
+    failure_reason = models.TextField(blank=True, default='')
     sent_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):

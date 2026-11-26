@@ -7,7 +7,24 @@ class VisitorSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Visitor
-        fields = ['id', 'full_name', 'company_name', 'industry', 'designation', 'mobile', 'email', 'created_at']
+        fields = [
+            'id',
+            'full_name',
+            'company_name',
+            'industry',
+            'designation',
+            'company_size',
+            'operational_scale',
+            'preferred_contact_method',
+            'visitor_mode',
+            'visitor_category',
+            'business_intent',
+            'email_verification_status',
+            'is_anonymized',
+            'mobile',
+            'email',
+            'created_at',
+        ]
 
 class VisitorRegistrationSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=255)

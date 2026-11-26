@@ -6,9 +6,9 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 # Views from domain apps
-from apps.visitors.views import RegisterVisitorView, VisitorProfileView
+from apps.visitors.views import RegisterVisitorView, VisitorProfileView, UpgradeVisitorContactView
 from apps.visitors.otp_views import RequestOtpView, VerifyOtpView
-from apps.sessions_app.views import RestoreSessionView, EndSessionView
+from apps.sessions_app.views import RestoreSessionView, EndSessionView, AnonymousSessionView
 from apps.conversations.views import (
     CreateConversationView,
     ConversationMessagesView,
@@ -16,6 +16,9 @@ from apps.conversations.views import (
     ConversationDetailView,
     ConversationQueueStatusView,
     RetryQueuedMessageView,
+    RegenerateMessageView,
+    FollowUpDecisionView,
+    CompleteConversationView,
 )
 from apps.consultations.views import ConsultationStateView
 from apps.products.views import ProductListView, ProductDetailView
@@ -40,6 +43,25 @@ from apps.staff.views import (
     DashboardExportHistoryView,
     DashboardSystemDiagnosticsView,
     DashboardExpoConfigView
+)
+from apps.expo.views import (
+    ActiveAccessModeView,
+    PublicAccessConfigView,
+    PublicEventDaysView,
+    CompleteVisitorProfileView,
+    VisitorRegistrationListCreateView,
+    VisitorRegistrationDetailView,
+    CancelVisitorRegistrationView,
+    QrEntryCreateView,
+    QrEntryStatusView,
+    QrEntryConnectView,
+    QrEntryCompleteWalkInView,
+    AdminAccessConfigView,
+    AdminEventDayListCreateView,
+    AdminEventDayDetailView,
+    AdminRegistrationFieldsView,
+    AdminRegistrationListView,
+    AdminRegistrationAnalyticsView,
 )
 from apps.knowledge.views import KnowledgeDocumentListView, KnowledgeUploadView, KnowledgeDocumentDetailView
 
@@ -84,7 +106,9 @@ urlpatterns = [
 
     # Visitor Lifecycle & Continuity
     path('api/v1/visitors/register/', RegisterVisitorView.as_view(), name='visitor_register'),
+    path('api/v1/visitors/upgrade-contact/', UpgradeVisitorContactView.as_view(), name='visitor_upgrade_contact'),
     path('api/v1/visitors/me/', VisitorProfileView.as_view(), name='visitor_profile'),
+    path('api/v1/sessions/anonymous/', AnonymousSessionView.as_view(), name='session_anonymous'),
     path('api/v1/sessions/restore/', RestoreSessionView.as_view(), name='session_restore'),
     path('api/v1/sessions/<str:session_id>/end/', EndSessionView.as_view(), name='session_end'),
 
@@ -93,6 +117,9 @@ urlpatterns = [
     path('api/v1/conversations/create/', CreateConversationView.as_view(), name='conversation_create'),
     path('api/v1/conversations/<uuid:conversation_id>/', ConversationDetailView.as_view(), name='conversation_detail'),
     path('api/v1/conversations/<uuid:conversation_id>/messages/', ConversationMessagesView.as_view(), name='conversation_messages'),
+    path('api/v1/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/regenerate/', RegenerateMessageView.as_view(), name='conversation_message_regenerate'),
+    path('api/v1/conversations/<uuid:conversation_id>/followup-decision/', FollowUpDecisionView.as_view(), name='conversation_followup_decision'),
+    path('api/v1/conversations/<uuid:conversation_id>/complete/', CompleteConversationView.as_view(), name='conversation_complete'),
     path('api/v1/conversations/<uuid:conversation_id>/queue/', ConversationQueueStatusView.as_view(), name='conversation_queue_status'),
     path('api/v1/conversations/<uuid:conversation_id>/queue/<uuid:queued_id>/retry/', RetryQueuedMessageView.as_view(), name='conversation_queue_retry'),
     path('api/v1/consultations/<uuid:conversation_id>/state/', ConsultationStateView.as_view(), name='consultation_state'),
@@ -141,6 +168,28 @@ urlpatterns = [
 
     # Mobile QR & File Uploads
     path('api/v1/uploads/', include('apps.uploads.urls')),
+
+    # Dynamic Expo Access Mode, Schedule & Registration
+    path('api/v1/expo/access-mode/', ActiveAccessModeView.as_view(), name='expo_access_mode'),
+    path('api/v1/expo/access-config/', PublicAccessConfigView.as_view(), name='expo_access_config'),
+    path('api/v1/expo/days/', PublicEventDaysView.as_view(), name='expo_days'),
+    path('api/v1/expo/profile/complete/', CompleteVisitorProfileView.as_view(), name='expo_profile_complete'),
+    path('api/v1/expo/registrations/', VisitorRegistrationListCreateView.as_view(), name='expo_registrations'),
+    path('api/v1/expo/registrations/<uuid:registration_id>/', VisitorRegistrationDetailView.as_view(), name='expo_registration_detail'),
+    path('api/v1/expo/registrations/<uuid:registration_id>/cancel/', CancelVisitorRegistrationView.as_view(), name='expo_registration_cancel'),
+    path('api/v1/expo/qr-entry/create/', QrEntryCreateView.as_view(), name='expo_qr_entry_create'),
+    path('api/v1/expo/qr-entry/<uuid:channel_token>/status/', QrEntryStatusView.as_view(), name='expo_qr_entry_status'),
+    path('api/v1/expo/qr-entry/<uuid:channel_token>/connect/', QrEntryConnectView.as_view(), name='expo_qr_entry_connect'),
+    path('api/v1/expo/qr-entry/<uuid:channel_token>/complete-walkin/', QrEntryCompleteWalkInView.as_view(), name='expo_qr_entry_walkin'),
+
+    # Admin Expo Access & Registration Configuration
+    path('api/v1/dashboard/expo-access-config/', AdminAccessConfigView.as_view(), name='dashboard_expo_access_config'),
+    path('api/v1/dashboard/expo-days/', AdminEventDayListCreateView.as_view(), name='dashboard_expo_days'),
+    path('api/v1/dashboard/expo-days/<uuid:day_id>/', AdminEventDayDetailView.as_view(), name='dashboard_expo_day_detail'),
+    path('api/v1/dashboard/expo-fields/', AdminRegistrationFieldsView.as_view(), name='dashboard_expo_fields'),
+    path('api/v1/dashboard/registrations/', AdminRegistrationListView.as_view(), name='dashboard_registrations'),
+    path('api/v1/dashboard/registrations/analytics/', AdminRegistrationAnalyticsView.as_view(), name='dashboard_registration_analytics'),
+    path('api/v1/dashboard/registrations/<uuid:registration_id>/cancel/', CancelVisitorRegistrationView.as_view(), name='dashboard_registration_cancel'),
 ]
 
 if settings.DEBUG:

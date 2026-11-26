@@ -54,7 +54,9 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
     }
   };
 
-  const downloadUrl = `http://localhost:8000/api/v1/proposals/${proposal.id}/download/?token=${proposal.access_token}`;
+  const downloadUrl = api.resolveBackendUrl(
+    `/api/v1/proposals/${proposal.id}/download/?token=${encodeURIComponent(proposal.access_token)}`
+  );
 
   return (
     <div className="fixed inset-0 z-50 bg-[#191D1B]/40 backdrop-blur-xs flex items-center justify-center p-4">

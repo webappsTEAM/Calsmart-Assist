@@ -14,9 +14,14 @@ import {
   CheckCircle2,
   Table,
   Layers,
-  ChevronRight
+  ChevronRight,
+  TrendingUp,
+  PieChart,
+  DollarSign,
+  Activity,
+  Calendar
 } from 'lucide-react';
-import { api, formatLocalTimestamp } from '../../services/api';
+import { api } from '../../services/api';
 
 export const CommandCenterReports: React.FC = () => {
   const [selectedReport, setSelectedReport] = useState<string>('visitors');
@@ -30,11 +35,15 @@ export const CommandCenterReports: React.FC = () => {
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const reportTypes = [
-    { id: 'visitors', label: 'Visitors & Users', icon: Users, desc: 'Verified attendees, contact credentials, company, and visit continuity' },
-    { id: 'conversations', label: 'Conversations & Audits', icon: MessageSquare, desc: 'Consultation transcripts, diagnosed bottlenecks, and AI roadmaps' },
-    { id: 'leads', label: 'Commercial Pipeline', icon: Briefcase, desc: '9-stage lead pipeline, assigned staff, priority, and follow-up' },
-    { id: 'api_usage', label: 'API Usage Logs', icon: Code, desc: 'Provider inference, latency, token consumption, and response codes' },
-    { id: 'emails', label: 'Email Dispatches', icon: Mail, desc: 'Transactional Zoho SMTP deliveries, retry events, and recipient logs' }
+    { id: 'visitors', label: '1. User Registration Report', icon: Users, desc: 'Verified attendees, contact credentials, company, and visit continuity' },
+    { id: 'user_engagement', label: '2. User Engagement Report', icon: Activity, desc: 'Session continuity, consultations volume, attachments, and proposal milestones' },
+    { id: 'industry_distribution', label: '3. Industry Distribution Report', icon: PieChart, desc: 'Cross-sector breakdown, market representation, and conversion share' },
+    { id: 'conversations', label: '4. Conversation Activity Report', icon: MessageSquare, desc: 'Consultation transcripts, dialogue depth, diagnostic summaries, and status' },
+    { id: 'api', label: '5. AI Usage Report', icon: Code, desc: 'Model inference, endpoint telemetry, latencies, tokens, and response status codes' },
+    { id: 'api_cost', label: '6. API Cost & Token Report', icon: DollarSign, desc: 'Token consumption breakdown, prompt vs. completion, and estimated USD expenditure' },
+    { id: 'emails', label: '7. Email Communication Report', icon: Mail, desc: 'Transactional Zoho SMTP deliveries, accepted attempts, and retry events' },
+    { id: 'leads', label: '8. Lead Conversion Report', icon: Briefcase, desc: '9-stage commercial pipeline, priority weighting, staff ownership, and win rates' },
+    { id: 'expo_performance', label: '9. Expo Performance Report', icon: Calendar, desc: 'Day-by-day attendance, cross-channel engagement, and holistic expo KPIs' }
   ];
 
   useEffect(() => {
@@ -72,19 +81,21 @@ export const CommandCenterReports: React.FC = () => {
     }
   };
 
-  const handleTriggerExport = (format: 'csv' | 'json') => {
-    const url = api.getReportsExportUrl(selectedReport, format);
-    window.open(url, '_blank');
-    // Refresh export history after brief delay
-    setTimeout(() => {
-      loadExportHistory();
-    }, 1500);
+  const handleTriggerExport = async (format: 'csv' | 'json') => {
+    try {
+      await api.downloadDashboardExport(selectedReport, format);
+      setTimeout(() => {
+        loadExportHistory();
+      }, 600);
+    } catch (err) {
+      console.error('Export failed:', err);
+    }
   };
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-5">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-5">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
           <div>
             <div className="flex items-center gap-2">
@@ -114,8 +125,8 @@ export const CommandCenterReports: React.FC = () => {
           </div>
         </div>
 
-        {/* Report Selector Pills */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        {/* Report Selector Cards (9 Structured Domain Reports) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {reportTypes.map((r) => {
             const Icon = r.icon;
             const isSelected = selectedReport === r.id;
@@ -218,7 +229,7 @@ export const CommandCenterReports: React.FC = () => {
       </div>
 
       {/* Export Audit History Table */}
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-4">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-4">
         <div className="flex items-center justify-between pb-3 border-b border-[#DDE2DE]">
           <div>
             <h3 className="text-sm font-bold text-[#191D1B] flex items-center gap-2">
@@ -247,7 +258,7 @@ export const CommandCenterReports: React.FC = () => {
                 <th className="py-2.5 px-3">Report Scope</th>
                 <th className="py-2.5 px-3">File Format</th>
                 <th className="py-2.5 px-3 text-right">Records</th>
-                <th className="py-2.5 px-3 text-right">Export Size</th>
+                <th className="py-2.5 px-3 text-right">File / Size</th>
                 <th className="py-2.5 px-3 text-center">Status</th>
               </tr>
             </thead>
@@ -268,19 +279,19 @@ export const CommandCenterReports: React.FC = () => {
                 exportHistory.map((item) => (
                   <tr key={item.id} className="hover:bg-[#F9FAF8]">
                     <td className="py-2.5 px-3 font-mono text-[#191D1B]">
-                      {item.exported_at}
+                      {item.exported_at || item.created_at || '—'}
                     </td>
                     <td className="py-2.5 px-3 capitalize font-semibold text-[#191D1B]">
-                      {item.report_type.replace(/_/g, ' ')}
+                      {(item.report_type || '').replace(/_/g, ' ')}
                     </td>
                     <td className="py-2.5 px-3 uppercase font-mono text-[11px]">
-                      {item.file_format}
+                      {item.file_format || item.export_format || 'CSV'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono">
-                      {item.record_count.toLocaleString()}
+                      {(item.record_count ?? 0).toLocaleString()}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-[#68716D]">
-                      {item.file_size_kb ? `${item.file_size_kb} KB` : '—'}
+                      {item.file_size_kb ? `${item.file_size_kb} KB` : (item.file_name || '—')}
                     </td>
                     <td className="py-2.5 px-3 text-center">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">

@@ -341,8 +341,11 @@ class DownloadDocumentView(APIView):
         if not doc.file or not os.path.exists(doc.file.path):
             return Response({'error': 'File not found on server storage'}, status=status.HTTP_404_NOT_FOUND)
 
-        response = FileResponse(open(doc.file.path, 'rb'), content_type=doc.file_type)
-        response['Content-Disposition'] = f'inline; filename="{doc.original_filename}"'
+        safe_name = (doc.original_filename or 'document').replace('"', '').replace('\n', '').replace('\r', '')
+        response = FileResponse(open(doc.file.path, 'rb'), content_type=doc.normalized_mime_type)
+        response['Content-Disposition'] = f'inline; filename="{safe_name}"'
+        response['Cache-Control'] = 'private, no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
         return response
 
 

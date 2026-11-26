@@ -4,11 +4,11 @@ import {
   Lightbulb, 
   Layers, 
   Calendar, 
-  BarChart3, 
-  Eye, 
-  Maximize2 
+  BarChart3 
 } from 'lucide-react';
 import type { VisualInspection } from '../../types';
+import { api } from '../../services/api';
+import prodLogisticsWarehouse from '../../assets/prod_logistics_warehouse.jpg';
 
 interface VisualInspectionCardProps {
   inspection?: VisualInspection;
@@ -23,8 +23,9 @@ export const VisualInspectionCard: React.FC<VisualInspectionCardProps> = ({
   onOpenRoadmap,
   onOpenBenefits
 }) => {
-  // Fallbacks matching image if not dynamic
-  const imageUrl = inspection?.image_url || '/src/assets/hero.png';
+  const imageUrl = inspection?.image_url
+    ? api.resolveBackendUrl(inspection.image_url)
+    : prodLogisticsWarehouse;
   
   const observations = inspection?.observations || [
     'Racks are not location-coded.',
@@ -42,13 +43,16 @@ export const VisualInspectionCard: React.FC<VisualInspectionCardProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
         {/* Left: Image with Overlaid Badges */}
         <div className="relative rounded-xl overflow-hidden border border-[#DDE2DE] bg-[#191D1B] group aspect-video sm:aspect-4/3 flex items-center justify-center">
-          <img 
-            src="https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80" 
-            alt="Warehouse Inspection"
+          <img
+            src={imageUrl}
+            alt="Warehouse and Operations Inspection"
             className="w-full h-full object-cover opacity-90 transition-transform duration-300 group-hover:scale-105"
             onError={(e) => {
-              // fallback to styled placeholder if external image fails
-              e.currentTarget.style.display = 'none';
+              if (e.currentTarget.src !== prodLogisticsWarehouse) {
+                e.currentTarget.src = prodLogisticsWarehouse;
+              } else {
+                e.currentTarget.style.display = 'none';
+              }
             }}
           />
 

@@ -96,7 +96,7 @@ export const KnowledgeAdmin: React.FC = () => {
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. CALTRACK IoT Sensor Gateway Spec"
+                placeholder="e.g. CAL Logistics Gateway Specification"
                 className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg px-3 py-2 text-xs text-[#191D1B] placeholder-[#9CA3AF] focus:outline-none focus:border-[#126D65]"
               />
             </div>

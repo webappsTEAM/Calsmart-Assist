@@ -318,4 +318,52 @@ class MobileUploadIntegrationTests(TestCase):
         self.assertIn("inventory_report.txt", context_text)
         self.assertTrue(image_docs[0].is_image)
 
+    def test_11_pdf_upload_authorized_binary_download_and_idor_protection(self):
+        """Test 11: Uploaded PDF returns extracted_text, streams original %PDF bytes to owner, and blocks other visitors."""
+        minimal_pdf = (
+            b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+        )
+        create_res = self.client.post('/api/v1/uploads/sessions/create/', {
+            'conversation_id': str(self.conversation.id)
+        }, content_type='application/json').json()
+        session_id = create_res['session_id']
+        token = create_res['raw_token']
+
+        pdf_file = SimpleUploadedFile("spec_sheet.pdf", minimal_pdf, content_type="application/octet-stream")
+        upload_res = self.client.post(
+            f'/api/v1/uploads/sessions/{session_id}/upload/',
+            {'token': token, 'files': [pdf_file]}
+        )
+        self.assertEqual(upload_res.status_code, 201)
+        doc_data = upload_res.json()['documents'][0]
+        self.assertIn('extracted_text', doc_data)
+        download_url = doc_data['download_url']
+
+        # Owner downloads binary PDF
+        dl_res = self.client.get(download_url)
+        self.assertEqual(dl_res.status_code, 200)
+        self.assertEqual(dl_res['Content-Type'], 'application/pdf')
+        self.assertEqual(dl_res['X-Content-Type-Options'], 'nosniff')
+        self.assertIn('no-store', dl_res['Cache-Control'])
+        dl_bytes = b''.join(dl_res.streaming_content)
+        self.assertTrue(dl_bytes.startswith(b'%PDF'))
+
+        # Different visitor cannot access document (403)
+        other_visitor = Visitor.objects.create(
+            full_name='Other Visitor',
+            company_name='Other Co',
+            industry='Retail',
+            designation='Lead'
+        )
+        other_session = VisitorSession.objects.create(visitor=other_visitor, expo_event=self.event, expo_day=self.day)
+        other_client = APIClient()
+        other_client.credentials(HTTP_X_SESSION_TOKEN=str(other_session.session_token))
+        unauth_res = other_client.get(download_url)
+        self.assertEqual(unauth_res.status_code, 403)
+
+        # Unauthenticated request rejected (403)
+        anon_res = APIClient().get(download_url)
+        self.assertEqual(anon_res.status_code, 403)
+
+
 

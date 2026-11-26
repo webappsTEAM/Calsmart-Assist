@@ -19,8 +19,10 @@ class CommandCenterAnalyticsService:
     """
 
     def get_overview_data(self, day_number_param='all') -> dict:
-        event = ExpoEvent.objects.first()
-        days_qs = ExpoEventDay.objects.order_by('day_number')
+        from apps.expo.services import get_active_event, get_registration_analytics
+
+        event = get_active_event()
+        days_qs = ExpoEventDay.objects.filter(event=event, is_active=True).order_by('day_number')
         days_list = [
             {
                 'day_number': d.day_number,
@@ -59,6 +61,19 @@ class CommandCenterAnalyticsService:
             .values_list('visitor_id', 'first_day')
         )
 
+        day_obj = None
+        if not is_all_days:
+            day_obj = ExpoEventDay.objects.filter(day_number=target_day).first()
+
+        # Decouple Total Users from unique visitors:
+        # Total Users: registered visitor accounts according to the selected scope
+        if is_all_days:
+            total_users = Visitor.objects.filter(is_active=True).count()
+        else:
+            # Registered visitors participating on or before target_day
+            users_up_to_day = sum(1 for vid, fday in first_session_days.items() if fday is not None and fday <= target_day)
+            total_users = max(total_unique_users, users_up_to_day)
+
         if is_all_days:
             # Over the whole event:
             # Returning users = visitors who attended > 1 session across different times/days
@@ -77,9 +92,6 @@ class CommandCenterAnalyticsService:
             new_users_count = sum(1 for vid in active_visitor_ids if first_session_days.get(vid) == target_day)
             # Returning users: first attendance day < D
             returning_users_count = sum(1 for vid in active_visitor_ids if first_session_days.get(vid) is not None and first_session_days.get(vid) < target_day)
-
-        # Total Users active in scope (or total registered if looking at all)
-        total_users = total_unique_users
 
         # 4. Email Communication Metrics
         email_qs = EmailNotification.objects.all()
@@ -136,7 +148,9 @@ class CommandCenterAnalyticsService:
                     return {'change_label': f"+{curr} vs. Day {prev_day}", 'trend': 'up'}
                 return {'change_label': f"0 vs. Day {prev_day}", 'trend': 'neutral'}
 
-            t_users_trend = calc_trend(total_users, prev_unique, 'users')
+            prev_total_users = max(prev_unique, sum(1 for vid, fday in first_session_days.items() if fday is not None and fday <= prev_day))
+
+            t_users_trend = calc_trend(total_users, prev_total_users, 'users')
             new_users_trend = calc_trend(new_users_count, prev_new, 'new')
             ret_users_trend = calc_trend(returning_users_count, prev_returning, 'ret')
             uniq_users_trend = calc_trend(total_unique_users, prev_unique, 'uniq')
@@ -264,10 +278,14 @@ class CommandCenterAnalyticsService:
             if it in intent_counts:
                 intent_counts[it] += 1
 
+        reg_analytics = get_registration_analytics(event, day_number_param)
+
         return {
             'expo_name': event.name if event else 'PSG Alumni Expo 2026',
             'current_day_number': target_day or 1,
             'selected_scope': 'all' if is_all_days else str(target_day),
+            'registration_mode': reg_analytics['registration_mode'],
+            'registration_analytics': reg_analytics,
             'total_unique_visitors': total_unique_users,
             'days': days_list,
             'kpis': {
@@ -277,12 +295,13 @@ class CommandCenterAnalyticsService:
                 'unique_users': {'value': total_unique_users, 'change_label': uniq_users_trend['change_label'], 'trend': uniq_users_trend['trend']},
                 'total_sessions': {'value': total_sessions, 'change_label': sess_trend['change_label'], 'trend': sess_trend['trend']},
                 'emails_sent': {
-                    'value': emails_total,
+                    'value': emails_accepted,
                     'accepted': emails_accepted,
                     'failed': emails_failed,
                     'pending': emails_pending,
-                    'change_label': f"{delivery_pct}% accepted" if emails_total > 0 else "0 emails",
-                    'trend': 'neutral'
+                    'total_attempts': emails_total,
+                    'change_label': f"{delivery_pct}% accepted ({emails_accepted}/{emails_total})" if emails_total > 0 else "0 emails",
+                    'trend': 'up' if delivery_pct >= 90 else ('down' if delivery_pct < 50 and emails_total > 0 else 'neutral')
                 },
                 'api_usage': {
                     'used': scope_api_used if not is_all_days else actual_global_requests,

@@ -9,7 +9,8 @@ from rest_framework import status
 from django.shortcuts import get_object_or_404
 from apps.conversations.models import Conversation, ConversationMessage, QueuedMessage
 from apps.sessions_app.models import VisitorSession
-from apps.consultations.models import ConsultationState
+from apps.consultations.models import ConsultationState, ExtractedBusinessField
+from apps.consultations.services import BusinessDiscoveryExtractor
 from apps.recommendations.models import ProductRecommendation, SolutionComparison
 from apps.diagrams.models import GeneratedDiagram
 from apps.ai.service import ai_orchestrator
@@ -150,25 +151,104 @@ class VisitorConversationListView(APIView):
         })
 
 
+def serialize_message_attachments(message: ConversationMessage) -> list:
+    """Serializes attachments linked to a ConversationMessage with complete preview metadata."""
+    attachments_list = []
+    for doc in message.attachments.all():
+        attachments_list.append({
+            'id': str(doc.id),
+            'original_filename': doc.original_filename,
+            'file_type': doc.normalized_mime_type,
+            'file_extension': doc.file_extension,
+            'file_size': doc.file_size,
+            'file_size_formatted': doc.file_size_formatted,
+            'download_url': f"/api/v1/uploads/documents/{doc.id}/download/",
+            'is_image': doc.is_image,
+            'text_summary': doc.text_summary,
+            'extracted_text': doc.extracted_text,
+            'validation_status': doc.validation_status,
+            'processing_status': doc.processing_status,
+            'created_at': doc.created_at.isoformat(),
+        })
+    if not attachments_list and message.metadata.get('user_attachments'):
+        attachments_list = message.metadata.get('user_attachments')
+    return attachments_list
+
+
+def serialize_conversation_message(m: ConversationMessage, extra: dict = None) -> dict:
+    """Canonical JSON serializer for ConversationMessage across GET, POST, and Regenerate views."""
+    meta = m.metadata or {}
+    attachments_list = serialize_message_attachments(m)
+    payload = {
+        'id': str(m.id),
+        'role': m.role,
+        'content': m.content,
+        'created_at': m.created_at.isoformat(),
+        'quick_replies': meta.get('quick_replies', []),
+        'diagram': meta.get('diagram'),
+        'chart': meta.get('chart'),
+        'recommendations': meta.get('recommendations'),
+        'cost_comparison': meta.get('cost_comparison'),
+        'context_state': meta.get('context_state'),
+        'visual_inspection': meta.get('visual_inspection'),
+        'visual_representation': meta.get('visual_representation'),
+        'intent': meta.get('intent'),
+        'knowledge_sources': meta.get('knowledge_sources', []),
+        'user_message_id': meta.get('user_message_id'),
+        'sequence_number': meta.get('sequence_number'),
+        'feedback': meta.get('feedback'),
+        'is_error': bool(meta.get('is_error', False)),
+        'is_fallback': bool(meta.get('is_fallback', False)),
+        'is_initial_greeting': bool(meta.get('is_initial_greeting', False)),
+        'regenerated_at': meta.get('regenerated_at'),
+        'regenerate_count': meta.get('regenerate_count', 0),
+        'attachments': attachments_list,
+        'user_attachments': attachments_list,
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
 class ConversationDetailView(APIView):
-    """Allows renaming, archiving, and deleting conversations with authorization enforcement."""
+    """Allows renaming, archiving, deleting conversations and persisting message feedback with ownership enforcement."""
 
     def patch(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
         if not check_conversation_ownership(request, conv):
             return Response({'error': 'Unauthorized: You do not have permission to modify this conversation.'}, status=status.HTTP_403_FORBIDDEN)
 
-        if 'title' in request.data:
+        if 'title' in request.data and isinstance(request.data['title'], str):
             conv.title = request.data['title'].strip()
         if 'status' in request.data:
             conv.status = request.data['status']
         conv.save(update_fields=['title', 'status', 'updated_at'])
 
+        # Persist helpful / not_helpful feedback on an assistant message inside this conversation
+        feedback_payload = request.data.get('message_feedback')
+        updated_feedback = None
+        if isinstance(feedback_payload, dict) and feedback_payload.get('message_id'):
+            msg = ConversationMessage.objects.filter(id=feedback_payload['message_id'], conversation=conv).first()
+            if not msg:
+                return Response({'error': 'Message not found in this conversation.'}, status=status.HTTP_404_NOT_FOUND)
+            fb_val = feedback_payload.get('feedback')
+            if fb_val not in ('helpful', 'not_helpful', None, ''):
+                return Response({'error': 'Invalid feedback value.'}, status=status.HTTP_400_BAD_REQUEST)
+            meta = dict(msg.metadata or {})
+            if fb_val:
+                meta['feedback'] = fb_val
+            else:
+                meta.pop('feedback', None)
+            msg.metadata = meta
+            msg.save(update_fields=['metadata', 'updated_at'])
+            updated_feedback = {'message_id': str(msg.id), 'feedback': meta.get('feedback')}
+
         return Response({
             'success': True,
             'id': str(conv.id),
             'title': conv.title,
-            'status': conv.status
+            'status': conv.status,
+            **({'message_feedback': updated_feedback} if updated_feedback is not None else {})
         })
 
     def delete(self, request, conversation_id):
@@ -216,17 +296,32 @@ class CreateConversationView(APIView):
                 }, status=status.HTTP_200_OK)
 
         # Create distinct new conversation
+        company_suffix = f" ({session.visitor.company_name})" if session.visitor.company_name else ""
+        default_title = "New AI Consultation" if topic == "Operations Consultation" and not company_suffix else f"{topic}{company_suffix}"
         conv = Conversation.objects.create(
             visitor=session.visitor,
             session=session,
-            title=f"{topic} ({session.visitor.company_name})"
+            title=default_title,
         )
         ConsultationState.objects.create(conversation=conv, current_phase='discovery')
 
-        greeting_text = f"Hello {session.visitor.full_name}. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?"
+        is_anon_visitor = (
+            getattr(session.visitor, 'visitor_mode', 'registered') == 'anonymous'
+            or session.visitor.full_name == 'Expo Visitor'
+        )
+        if is_anon_visitor:
+            greeting_text = (
+                "Hi there! Welcome to CALDIM IntelliSolve AI. "
+                "Feel free to ask anything—I'm happy to help you explore our platforms, bounce around ideas, or answer any questions."
+            )
+        else:
+            greeting_text = (
+                f"Hi {session.visitor.full_name}! Great to see you here at CALDIM IntelliSolve AI. "
+                "Feel free to share what you're curious about or working on today."
+            )
         quick_replies = []
 
-        metadata = {'quick_replies': quick_replies, 'sequence_number': 1}
+        metadata = {'quick_replies': quick_replies, 'sequence_number': 1, 'is_initial_greeting': True}
         if idempotency_key:
             metadata['idempotency_key'] = idempotency_key
 
@@ -246,6 +341,7 @@ class CreateConversationView(APIView):
                 'role': 'assistant',
                 'content': greeting_text,
                 'quick_replies': quick_replies,
+                'is_initial_greeting': True,
                 'created_at': assistant_msg.created_at.isoformat()
             }
         }, status=status.HTTP_201_CREATED)
@@ -260,44 +356,7 @@ class ConversationMessagesView(APIView):
             return Response({'error': 'Unauthorized: You do not have permission to view messages in this conversation.'}, status=status.HTTP_403_FORBIDDEN)
 
         messages = conv.messages.order_by('created_at')
-        results = []
-        for m in messages:
-            msg_data = {
-                'id': str(m.id),
-                'role': m.role,
-                'content': m.content,
-                'created_at': m.created_at.isoformat(),
-                'quick_replies': m.metadata.get('quick_replies', []),
-                'diagram': m.metadata.get('diagram'),
-                'chart': m.metadata.get('chart'),
-                'recommendations': m.metadata.get('recommendations'),
-                'cost_comparison': m.metadata.get('cost_comparison'),
-                'context_state': m.metadata.get('context_state'),
-                'visual_inspection': m.metadata.get('visual_inspection'),
-                'visual_representation': m.metadata.get('visual_representation'),
-                'intent': m.metadata.get('intent'),
-                'knowledge_sources': m.metadata.get('knowledge_sources', []),
-                'user_attachments': m.metadata.get('user_attachments', []),
-                'sequence_number': m.metadata.get('sequence_number'),
-            }
-
-            attachments_list = []
-            for doc in m.attachments.all():
-                attachments_list.append({
-                    'id': str(doc.id),
-                    'original_filename': doc.original_filename,
-                    'file_type': doc.file_type,
-                    'file_size_formatted': doc.file_size_formatted,
-                    'download_url': f"/api/v1/uploads/documents/{doc.id}/download/",
-                    'is_image': doc.is_image
-                })
-            if not attachments_list and m.metadata.get('user_attachments'):
-                attachments_list = m.metadata.get('user_attachments')
-
-            msg_data['attachments'] = attachments_list
-            msg_data['user_attachments'] = attachments_list
-            results.append(msg_data)
-
+        results = [serialize_conversation_message(m) for m in messages]
         return Response(results)
 
     def post(self, request, conversation_id):
@@ -311,14 +370,23 @@ class ConversationMessagesView(APIView):
 
         attachments = request.data.get('attachments', [])
         idempotency_key = request.data.get('idempotency_key')
+        originating_message_id = request.data.get('originating_message_id')
+        selected_suggestion = request.data.get('selected_suggestion')
         wait_seconds = float(request.data.get('wait_seconds', 8.0))
+
+        extra_user_metadata = {}
+        if originating_message_id:
+            extra_user_metadata['originating_message_id'] = str(originating_message_id)
+        if selected_suggestion:
+            extra_user_metadata['selected_suggestion'] = str(selected_suggestion)
 
         # Enqueue the message atomically in FIFO queue
         queued_item = queue_service.enqueue_message(
             conversation=conv,
             user_text=user_text,
             attachments=attachments,
-            idempotency_key=idempotency_key
+            idempotency_key=idempotency_key,
+            extra_user_metadata=extra_user_metadata,
         )
 
         user_msg = queued_item.user_message
@@ -330,26 +398,18 @@ class ConversationMessagesView(APIView):
                 queued_item.refresh_from_db()
                 if queued_item.status in ['completed', 'failed'] and queued_item.assistant_message:
                     m = queued_item.assistant_message
-                    meta = m.metadata or {}
-                    return Response({
-                        'id': str(m.id),
-                        'role': m.role,
-                        'content': m.content,
-                        'created_at': m.created_at.isoformat(),
-                        'quick_replies': meta.get('quick_replies', []),
-                        'diagram': meta.get('diagram'),
-                        'chart': meta.get('chart'),
-                        'recommendations': meta.get('recommendations'),
-                        'cost_comparison': meta.get('cost_comparison'),
-                        'visual_inspection': meta.get('visual_inspection'),
-                        'visual_representation': meta.get('visual_representation'),
-                        'intent': meta.get('intent'),
-                        'knowledge_sources': meta.get('knowledge_sources', []),
-                        'context_state': meta.get('context_state'),
-                        'sequence_number': queued_item.sequence_number,
-                        'queue_status': queued_item.status,
-                        'user_message_id': str(user_msg.id) if user_msg else None,
-                    }, status=status.HTTP_201_CREATED)
+                    return Response(
+                        serialize_conversation_message(
+                            m,
+                            extra={
+                                'sequence_number': queued_item.sequence_number,
+                                'queue_status': queued_item.status,
+                                'user_message_id': str(user_msg.id) if user_msg else None,
+                                'user_attachments': serialize_message_attachments(user_msg) if user_msg else [],
+                            },
+                        ),
+                        status=status.HTTP_201_CREATED,
+                    )
 
                 if queued_item.status == 'queued':
                     break
@@ -358,6 +418,7 @@ class ConversationMessagesView(APIView):
 
         # If still queued or processing after wait, return 202 Accepted with queue details
         queued_item.refresh_from_db()
+        serialized_user_atts = serialize_message_attachments(user_msg) if user_msg else queued_item.attachments
         return Response({
             'status': queued_item.status,
             'queued_id': str(queued_item.id),
@@ -367,7 +428,7 @@ class ConversationMessagesView(APIView):
                 'role': 'user',
                 'content': queued_item.content,
                 'sequence_number': queued_item.sequence_number,
-                'user_attachments': queued_item.attachments,
+                'user_attachments': serialized_user_atts,
                 'created_at': queued_item.created_at.isoformat(),
             },
             'message': 'Message queued for sequential FIFO processing.'
@@ -398,3 +459,167 @@ class RetryQueuedMessageView(APIView):
         if success:
             return Response({'success': True, 'message': 'Message scheduled for retry.', 'queued_id': str(queued_id)})
         return Response({'success': False, 'error': 'Could not retry message (not found or not in failed state).'}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class RegenerateMessageView(APIView):
+    """Regenerates an assistant response in place from its preceding user prompt."""
+
+    def post(self, request, conversation_id, message_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response(
+                {'error': 'Unauthorized: You do not have permission to regenerate messages in this conversation.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        target_msg = ConversationMessage.objects.filter(
+            id=message_id,
+            conversation=conv,
+            role='assistant',
+        ).first()
+        if not target_msg:
+            return Response(
+                {'error': 'Assistant message not found in this conversation.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        updated_msg, error_msg, http_status = queue_service.regenerate_assistant_message(conv, target_msg)
+        if error_msg or not updated_msg:
+            return Response({'success': False, 'error': error_msg or 'Regeneration failed.'}, status=http_status)
+
+        return Response(
+            serialize_conversation_message(updated_msg, extra={'regenerated': True}),
+            status=status.HTTP_200_OK,
+        )
+
+
+class FollowUpDecisionView(APIView):
+    """Records visitor follow-up opt-in ('accept') or opt-out ('decline') cleanly with provenance."""
+
+    def post(self, request, conversation_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
+        decision = (request.data.get('decision') or '').strip().lower()
+        if decision not in ('accept', 'decline'):
+            return Response({'error': "decision must be 'accept' or 'decline'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if decision == 'decline':
+            conv.follow_up_offer_state = 'declined'
+            conv.save(update_fields=['follow_up_offer_state', 'updated_at'])
+            BusinessDiscoveryExtractor.upsert_extracted_field(
+                conv,
+                conv.visitor,
+                field_name='contact_follow_up_preference',
+                field_value='Continue without sharing details',
+                provenance='DECLINED',
+                confidence=1.0,
+                evidence_excerpt='Visitor selected Continue without sharing details in UI',
+            )
+            return Response({
+                'success': True,
+                'follow_up_offer_state': conv.follow_up_offer_state,
+                'message': 'Understood. We have noted that you prefer to explore without sharing contact details.',
+            })
+
+        conv.follow_up_offer_state = 'accepted'
+        conv.save(update_fields=['follow_up_offer_state', 'updated_at'])
+        return Response({
+            'success': True,
+            'follow_up_offer_state': conv.follow_up_offer_state,
+        })
+
+
+class CompleteConversationView(APIView):
+    """Computes and records the 4 tailored humanized consultation completion states."""
+
+    def post(self, request, conversation_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
+        visitor = conv.visitor
+        latest_intent = conv.intent_records.order_by('-created_at').first()
+        visitor_intent = latest_intent.visitor_intent if latest_intent else (conv.intent_summary or visitor.business_intent)
+
+        is_academic = (
+            visitor.visitor_category == 'student_academic'
+            or visitor_intent in ('STUDENT_LEARNING', 'ACADEMIC_ENQUIRY', 'CAREER_OR_INTERNSHIP_ENQUIRY')
+        )
+        has_declined_followup = (
+            conv.follow_up_offer_state == 'declined'
+            or ExtractedBusinessField.objects.filter(
+                conversation=conv,
+                field_name='contact_follow_up_preference',
+                is_current=True,
+                provenance='DECLINED',
+            ).exists()
+        )
+        has_contact = visitor.visitor_mode == 'registered' and bool(visitor.primary_email or visitor.primary_mobile)
+        is_business_context = (
+            visitor.visitor_category in ('business_prospect', 'returning_business')
+            or visitor_intent in (
+                'BUSINESS_ENQUIRY',
+                'PRODUCT_EXPLORATION',
+                'PARTNERSHIP_ENQUIRY',
+                'PRICING_OR_PROPOSAL_ENQUIRY',
+                'DEMO_REQUEST',
+            )
+        )
+
+        if is_academic:
+            c_state = 'completed_academic'
+            c_title = 'Thank You for Exploring with CALDIM'
+            c_message = (
+                "Thank you for visiting the CALDIM booth at PSG Alumni Expo 2026. "
+                "We hope these architectural insights and industrial examples help your learning and research journey."
+            )
+            next_steps = ['Download Architecture / Solution Overview', 'Explore more topics anytime']
+        elif has_contact and is_business_context:
+            c_state = 'completed_business_verified'
+            c_title = 'Consultation & Follow-Up Preferences Saved'
+            if visitor.email_verification_status == 'VERIFIED':
+                c_message = (
+                    f"Thank you for sharing your requirements, {visitor.full_name}. "
+                    "Your verified contact preferences and consultation notes have been recorded for follow-up by our CALDIM solutions team."
+                )
+            else:
+                c_message = (
+                    f"Thank you, {visitor.full_name}. Your business requirements and contact preferences have been recorded "
+                    "(email ownership verification pending)."
+                )
+            next_steps = ['Generate Consultation Proposal PDF', 'Finish & Clear Booth Screen']
+        elif is_business_context or has_declined_followup:
+            c_state = 'completed_business_no_followup'
+            c_title = 'Consultation Summary Ready (No Contact Shared)'
+            c_message = (
+                "Thank you for discussing your operational requirements with CALDIM IntelliSolve AI. "
+                "We respect your privacy—no personal contact details were collected. Feel free to revisit or ask questions anytime."
+            )
+            next_steps = ['Download Session PDF Summary', 'Finish & Clear Booth Screen']
+        else:
+            c_state = 'completed_anonymous'
+            c_title = 'Thanks for Exploring CALDIM IntelliSolve AI'
+            c_message = (
+                "Thank you for exploring our industrial technology platforms at PSG Alumni Expo 2026. "
+                "Feel free to start another question whenever you need!"
+            )
+            next_steps = ['Ask Another Question', 'Finish & Clear Booth Screen']
+
+        conv.status = 'completed'
+        conv.completion_state = c_state
+        conv.completed_at = timezone.now()
+        conv.save(update_fields=['status', 'completion_state', 'completed_at', 'updated_at'])
+
+        return Response({
+            'success': True,
+            'conversation_id': str(conv.id),
+            'completion_state': c_state,
+            'completion_title': c_title,
+            'completion_message': c_message,
+            'next_steps': next_steps,
+            'visitor_category': visitor.visitor_category,
+            'email_verification_status': visitor.email_verification_status,
+            'follow_up_offer_state': conv.follow_up_offer_state,
+        })

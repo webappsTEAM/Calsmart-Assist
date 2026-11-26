@@ -64,7 +64,7 @@ export const CommandCenterConversations: React.FC = () => {
   };
 
   return (
-    <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-5">
+    <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
         <div>
@@ -77,14 +77,14 @@ export const CommandCenterConversations: React.FC = () => {
           </p>
         </div>
 
-        <a
-          href={api.getReportsExportUrl('conversations', 'csv')}
-          download="CALDIM_Conversations_Audit.csv"
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
+        <button
+          type="button"
+          onClick={() => api.downloadDashboardExport('conversations', 'csv').catch((err) => console.error('Export failed:', err))}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5 text-[#126D65]" />
+          <Download className="w-3.5 h-3.5 text-[#0B5A42]" />
           <span>Export Audit (CSV)</span>
-        </a>
+        </button>
       </div>
 
       {/* KPI Summary Cards */}

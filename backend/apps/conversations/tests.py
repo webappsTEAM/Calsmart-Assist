@@ -386,3 +386,171 @@ class ConversationAndContextLifecycleTests(TestCase):
         msgs_b = resp_b.json()
         self.assertEqual(len(msgs_b), 0, "Conv B must not receive Conv A messages or visuals")
 
+    def test_message_feedback_persistence_and_attachment_metadata(self):
+        """Verify message helpful/not_helpful feedback persists in metadata and enriched attachment metadata is serialized."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.uploads.models import UploadedDocument
+
+        conv = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Feedback Test")
+        doc = UploadedDocument.objects.create(
+            visitor=self.visitor,
+            conversation=conv,
+            original_filename='blueprint.pdf',
+            file=SimpleUploadedFile("blueprint.pdf", b"%PDF-1.4\n%%EOF", content_type="application/pdf"),
+            file_type='application/pdf',
+            file_extension='.pdf',
+            file_size=15,
+            checksum='chk-bp-123',
+            processing_status='ready',
+            validation_status='valid',
+            text_summary='PDF Document with 1 page(s).',
+            extracted_text='Extracted page 1 details'
+        )
+        q_item = queue_service.enqueue_message(
+            conv,
+            "Review attached PDF",
+            attachments=[{'id': str(doc.id)}],
+            trigger_worker=False
+        )
+        assistant_msg = ConversationMessage.objects.create(
+            conversation=conv,
+            role='assistant',
+            content='Here is the review of blueprint.pdf'
+        )
+
+        # Persist helpful feedback
+        patch_res = self.client.patch(
+            f'/api/v1/conversations/{conv.id}/',
+            {'message_feedback': {'message_id': str(assistant_msg.id), 'feedback': 'helpful'}},
+            format='json',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()['message_feedback']['feedback'], 'helpful')
+
+        # Retrieve messages and inspect feedback + enriched attachment fields
+        get_res = self.client.get(
+            f'/api/v1/conversations/{conv.id}/messages/',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token)
+        )
+        self.assertEqual(get_res.status_code, 200)
+        msgs = get_res.json()
+        user_m = next(m for m in msgs if m['id'] == str(q_item.user_message.id))
+        att = user_m['attachments'][0]
+        self.assertEqual(att['file_extension'], '.pdf')
+        self.assertEqual(att['file_size'], 15)
+        self.assertEqual(att['extracted_text'], 'Extracted page 1 details')
+        asst_m = next(m for m in msgs if m['id'] == str(assistant_msg.id))
+        self.assertEqual(asst_m['feedback'], 'helpful')
+
+        # Switch to not_helpful and then clear feedback
+        patch_not_helpful = self.client.patch(
+            f'/api/v1/conversations/{conv.id}/',
+            {'message_feedback': {'message_id': str(assistant_msg.id), 'feedback': 'not_helpful'}},
+            format='json',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token),
+        )
+        self.assertEqual(patch_not_helpful.status_code, 200)
+        self.assertEqual(patch_not_helpful.json()['message_feedback']['feedback'], 'not_helpful')
+
+        patch_clear = self.client.patch(
+            f'/api/v1/conversations/{conv.id}/',
+            {'message_feedback': {'message_id': str(assistant_msg.id), 'feedback': None}},
+            format='json',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token),
+        )
+        self.assertEqual(patch_clear.status_code, 200)
+        self.assertIsNone(patch_clear.json()['message_feedback']['feedback'])
+
+    def test_regenerate_assistant_message_in_place_and_guards(self):
+        """Verify regenerate replaces an assistant response in place, clears stale feedback, and enforces guards."""
+        conv = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Regen Test")
+        greeting_msg = ConversationMessage.objects.create(
+            conversation=conv,
+            role='assistant',
+            content='Welcome to CALDIM IntelliSolve AI.',
+            metadata={'sequence_number': 1},
+        )
+        user_msg = ConversationMessage.objects.create(
+            conversation=conv,
+            role='user',
+            content='How can we automate warehouse dispatch?',
+            metadata={'sequence_number': 2},
+        )
+        assistant_msg = ConversationMessage.objects.create(
+            conversation=conv,
+            role='assistant',
+            content='Original response',
+            metadata={
+                'sequence_number': 2,
+                'user_message_id': str(user_msg.id),
+                'feedback': 'not_helpful',
+            },
+        )
+
+        # 1. Cannot regenerate an initial greeting with no preceding user prompt
+        bad_res = self.client.post(
+            f'/api/v1/conversations/{conv.id}/messages/{greeting_msg.id}/regenerate/',
+            format='json',
+            HTTP_X_SESSION_TOKEN=str(self.session.session_token),
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+        # 2. Unauthorized access is blocked
+        unauth_res = self.client.post(
+            f'/api/v1/conversations/{conv.id}/messages/{assistant_msg.id}/regenerate/',
+            format='json',
+        )
+        self.assertEqual(unauth_res.status_code, 403)
+
+        # 3. Valid regenerate replaces assistant response in place and clears stale feedback
+        mock_ai_turn = {
+            'reply': 'Regenerated CALDIM Logistics recommendation with WMS/TMS dispatch optimization.',
+            'intent': 'caldim_product_inquiry',
+            'stage': 'recommendation',
+            'quick_replies': ['Compare implementation phases'],
+            'knowledge_sources': ['CAL Logistics Spec'],
+            'context_state': {
+                'industry': 'Automotive',
+                'current_focus': 'Warehouse Dispatch Automation',
+                'known_so_far': 'Dispatch bottlenecks',
+                'still_to_clarify': 'Daily shipment volume',
+            },
+            'product_fit': {
+                'status': 'fit_found',
+                'title': 'CAL Logistics Fit',
+                'message': 'Strong fit for integrated WMS/TMS workflows.',
+                'matched_products': [
+                    {
+                        'product_name': 'CAL Logistics',
+                        'fit_classification': 'direct_fit',
+                        'rationale': 'Unifies warehouse dispatch and fleet tracking.',
+                        'evidence_points': ['Real-time dispatch visibility'],
+                        'gaps': [],
+                        'requires_staff_review': False,
+                    }
+                ],
+            },
+            'is_error': False,
+        }
+
+        with patch('apps.conversations.queue_service.ai_orchestrator.process_turn', return_value=mock_ai_turn) as mock_turn:
+            regen_res = self.client.post(
+                f'/api/v1/conversations/{conv.id}/messages/{assistant_msg.id}/regenerate/',
+                format='json',
+                HTTP_X_SESSION_TOKEN=str(self.session.session_token),
+            )
+
+        self.assertEqual(regen_res.status_code, 200)
+        mock_turn.assert_called_once()
+        data = regen_res.json()
+        self.assertEqual(data['id'], str(assistant_msg.id))
+        self.assertEqual(data['content'], mock_ai_turn['reply'])
+        self.assertEqual(data['regenerate_count'], 1)
+        self.assertIsNone(data['feedback'])
+        self.assertEqual(data['recommendations'][0]['product_name'], 'CAL Logistics')
+        # Ensure no duplicate user messages were created
+        self.assertEqual(conv.messages.filter(role='user').count(), 1)
+        self.assertEqual(conv.messages.filter(role='assistant').count(), 2)
+
+

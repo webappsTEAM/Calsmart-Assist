@@ -1,515 +1,1005 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import type { Product } from '../../types';
 import { api } from '../../services/api';
-import caldimAiHeroImage from '../../assets/caldim_ai_industrial_hero.png';
-import cardWms from '../../assets/card_wms.png';
-import cardCms from '../../assets/card_cms.png';
-import cardTims from '../../assets/card_tims.png';
-import cardTrack from '../../assets/card_track.png';
-import cardBuy from '../../assets/card_buy.png';
-import cardTexora from '../../assets/card_texora.png';
+import caldimLogoWhite from '../../assets/caldim_logo_white.png';
+import heroSmartFactory from '../../assets/hero_smart_factory.jpg';
+import catManufacturing from '../../assets/cat_manufacturing.jpg';
+import catLogistics from '../../assets/cat_logistics.jpg';
+import catWorkforce from '../../assets/cat_workforce.jpg';
+import catIndustrialAi from '../../assets/cat_industrial_ai.jpg';
 
-import { 
-  MessageSquare, 
-  LayoutGrid, 
-  Boxes, 
-  Users, 
-  Building2, 
-  Cpu, 
-  Wrench, 
-  Sparkles, 
-  Play, 
-  BookOpen, 
-  Check, 
-  CheckCircle2, 
-  ChevronRight, 
-  X,
+import {
+  Activity,
+  ArrowRight,
+  BarChart3,
+  BookOpen,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
   Factory,
-  Truck
+  Layers,
+  LayoutGrid,
+  MessageSquare,
+  Package,
+  QrCode,
+  RotateCcw,
+  Sparkles,
+  TrendingUp,
+  UserCheck,
+  Users,
+  Wrench,
+  X,
 } from 'lucide-react';
+import { resolveProductWebsiteUrl } from '../../utils/productCatalog';
 
 interface ProductShowcaseProps {
   onStartConsultation: () => void;
   onContinuePreviousVisit: () => void;
+  onOpenQrEntry?: () => void;
+  onSelectTab?: (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => void;
+  onResetKiosk?: () => void;
+  activeVisitorName?: string;
+  expoDayNumber?: number;
 }
+
+interface SolutionCategoryConfig {
+  id: string;
+  title: string;
+  description: string;
+  filter: string;
+  icon: React.ComponentType<{ className?: string }>;
+  image: string;
+  bgTint: string;
+  borderTint: string;
+}
+
+const SOLUTION_CATEGORIES: SolutionCategoryConfig[] = [
+  {
+    id: 'manufacturing',
+    title: 'Manufacturing',
+    description: 'Production intelligence, quality management & shopfloor optimization',
+    filter: 'Manufacturing',
+    icon: Factory,
+    image: catManufacturing,
+    bgTint: '#EDF5F1',
+    borderTint: '#D8E6DF',
+  },
+  {
+    id: 'logistics',
+    title: 'Logistics & Warehouse',
+    description: 'Inventory management, warehouse & transportation optimization',
+    filter: 'Logistics & Warehouse',
+    icon: Package,
+    image: catLogistics,
+    bgTint: '#F4F1EB',
+    borderTint: '#E3DFD6',
+  },
+  {
+    id: 'workforce',
+    title: 'Workforce Operations',
+    description: 'Attendance, payroll & workforce management',
+    filter: 'Workforce Operations',
+    icon: Users,
+    image: catWorkforce,
+    bgTint: '#EEF2F1',
+    borderTint: '#DCE3E0',
+  },
+  {
+    id: 'ai',
+    title: 'Industrial AI',
+    description: 'Computer vision, diagnostics & process automation',
+    filter: 'Industrial AI',
+    icon: Sparkles,
+    image: catIndustrialAi,
+    bgTint: '#EBF4EF',
+    borderTint: '#D6E6DD',
+  },
+];
+
+const FILTER_PILLS = [
+  'All Solutions',
+  ...SOLUTION_CATEGORIES.map((c) => c.filter),
+];
 
 export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
   onStartConsultation,
-  onContinuePreviousVisit: _onContinuePreviousVisit
+  onContinuePreviousVisit,
+  onOpenQrEntry,
+  onSelectTab,
+  onResetKiosk,
+  activeVisitorName,
+  expoDayNumber = 1,
 }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All Solutions');
+  const [isSolutionsModalOpen, setIsSolutionsModalOpen] = useState<boolean>(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [isOverviewOpen, setIsOverviewOpen] = useState<boolean>(false);
-
-  // Filter pills matching Image 2 reference exactly
-  const filterPills = [
-    'All Solutions',
-    'Manufacturing',
-    'Logistics & Warehouse',
-    'Workforce',
-    'Asset & Maintenance',
-    'Industrial AI'
-  ];
-
-  // Top 5 floating category bar items matching Image 2
-  const topCategories = [
-    {
-      id: 'manufacturing',
-      title: 'Manufacturing',
-      subtitle: 'Production & shop floor solutions',
-      filter: 'Manufacturing',
-      icon: <Factory className="w-5 h-5 text-[#00A87E]" />
-    },
-    {
-      id: 'logistics',
-      title: 'Logistics & Warehouse',
-      subtitle: 'Inventory, fulfillment & fleet',
-      filter: 'Logistics & Warehouse',
-      icon: <Truck className="w-5 h-5 text-[#00A87E]" />
-    },
-    {
-      id: 'workforce',
-      title: 'Workforce Operations',
-      subtitle: 'Attendance, payroll & HR',
-      filter: 'Workforce',
-      icon: <Users className="w-5 h-5 text-[#00A87E]" />
-    },
-    {
-      id: 'maintenance',
-      title: 'Asset & Maintenance',
-      subtitle: 'Uptime, reliability & lifecycle',
-      filter: 'Asset & Maintenance',
-      icon: <Wrench className="w-5 h-5 text-[#00A87E]" />
-    },
-    {
-      id: 'ai',
-      title: 'Industrial AI',
-      subtitle: 'Vision AI, analytics & automation',
-      filter: 'Industrial AI',
-      icon: <Sparkles className="w-5 h-5 text-[#00A87E]" />
-    }
-  ];
-
-  // Specific 3D illustrations for each verified product
-  const productImages: Record<string, string> = {
-    'cal-logistics': cardWms,
-    'calems': cardCms,
-    'caltims': cardTims,
-    'caltrack': cardTrack,
-    'calbuy': cardBuy,
-    'texora-ai': cardTexora
-  };
-
-  // Specific category pill labels matching Image 2
-  const productCategoryDisplay: Record<string, string> = {
-    'cal-logistics': 'Logistics & Warehouse',
-    'calems': 'Enterprise Suite',
-    'caltims': 'Workforce Operations',
-    'caltrack': 'Asset & Maintenance',
-    'calbuy': 'Procurement',
-    'texora-ai': 'Industrial Vision AI'
-  };
-
-  // Specific subtitles matching Image 2
-  const productSubtitles: Record<string, string> = {
-    'cal-logistics': 'Integrated warehouse & transportation management for end-to-end visibility.',
-    'calems': 'Unified platform for workforce, finance, procurement and operations.',
-    'caltims': 'Industrial time & attendance management with policy-driven automation.',
-    'caltrack': 'Enterprise asset tracking and preventive maintenance for industrial operations.',
-    'calbuy': 'Strategic sourcing and procurement platform for manufacturing enterprises.',
-    'texora-ai': 'High-speed automated fabric and defect inspection using computer vision.'
-  };
-
-  // Specific 3 checklist items for each card matching Image 2
-  const productHighlights: Record<string, string[]> = {
-    'cal-logistics': [
-      'Real-time inventory & tracking',
-      'Inward, counting, picking & dispatch',
-      'Fleet & transport management'
-    ],
-    'calems': [
-      'HR, payroll & attendance',
-      'Finance & accounts',
-      'Procurement & vendor management'
-    ],
-    'caltims': [
-      'Biometric & multi-location attendance',
-      'Shift, overtime & leave management',
-      'Policy & approval workflows'
-    ],
-    'caltrack': [
-      'Asset registry & lifecycle tracking',
-      'Preventive & predictive maintenance',
-      'Work orders & service scheduling'
-    ],
-    'calbuy': [
-      'RFQ, bidding & vendor evaluation',
-      'Purchase order & contract management',
-      'Spend analytics & cost control'
-    ],
-    'texora-ai': [
-      'Real-time defect detection',
-      'Surface & dimensional analysis',
-      'AI-based quality classification'
-    ]
-  };
+  const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetchProducts();
+    let active = true;
+    (async () => {
+      try {
+        setLoading(true);
+        const data = await api.getProducts();
+        if (active) {
+          const raw = Array.isArray(data) ? data : [];
+          setProducts(raw.filter((p) => p.slug !== 'texora-ai' && p.slug !== 'caltrack'));
+        }
+      } catch (err) {
+        console.error('Failed to load products:', err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const fetchProducts = async () => {
-    try {
-      setLoading(true);
-      const data = await api.getProducts();
-      setProducts(data);
-    } catch (err) {
-      console.error('Failed to load products:', err);
-    } finally {
-      setLoading(false);
-    }
+  // Dismiss compact menu on outside click or Escape
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setIsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMenuOpen(false);
+        setSelectedProduct(null);
+        setIsSolutionsModalOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  const totalCapabilities = useMemo(
+    () => products.reduce((sum, p) => sum + (p.capabilities?.length || 0), 0),
+    [products]
+  );
+
+  const uniqueIndustriesCount = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => (p.industries || []).forEach((ind) => set.add(ind)));
+    return set.size;
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    if (selectedCategory === 'All Solutions') return products;
+
+    return products.filter((p) => {
+      const slug = (p.slug || '').toLowerCase();
+      const cat = (p.category || '').toLowerCase();
+      const tag = (p.tagline || '').toLowerCase();
+      const industries = (p.industries || []).map((i) => i.toLowerCase());
+      const capNames = (p.capabilities || []).map((c) => c.name.toLowerCase());
+
+      if (selectedCategory === 'Manufacturing') {
+        return (
+          ['cal-logistics', 'calems', 'calbuy', 'caltims', 'asset-management', 'cal-asset-management', 'tvs-ped-portal', 'tvs-ped'].includes(slug) ||
+          industries.some((i) =>
+            ['manufacturing', 'textiles', 'machining', 'foundries', 'automotive', 'metals', 'plant engineering', 'engineering', 'asset'].some((k) => i.includes(k))
+          )
+        );
+      }
+      if (selectedCategory === 'Logistics & Warehouse') {
+        return (
+          slug === 'cal-logistics' ||
+          slug === 'calbuy' ||
+          cat.includes('logistics') ||
+          cat.includes('supply') ||
+          tag.includes('warehouse') ||
+          tag.includes('fleet')
+        );
+      }
+      if (selectedCategory === 'Workforce Operations') {
+        return (
+          slug === 'calems' ||
+          slug === 'caltims' ||
+          slug === 'calrims' ||
+          cat.includes('workforce') ||
+          cat.includes('human capital') ||
+          cat.includes('talent') ||
+          tag.includes('attendance') ||
+          tag.includes('recruitment')
+        );
+      }
+      if (selectedCategory === 'Industrial AI') {
+        return (
+          slug === 'ai-beauty-consultant' ||
+          cat.includes('ai') ||
+          cat.includes('vision') ||
+          capNames.some((c) => c.includes('ai') || c.includes('diagnostics') || c.includes('mesh') || c.includes('digital twin'))
+        );
+      }
+      return true;
+    });
+  }, [products, selectedCategory]);
+
+  const openSolutionsModal = (category?: string) => {
+    setSelectedCategory(category || 'All Solutions');
+    setIsSolutionsModalOpen(true);
   };
 
-  // Category filter predicate matching Image 2 logic
-  const filteredProducts = products.filter(p => {
-    if (selectedCategory === 'All Solutions') return true;
-    if (selectedCategory === 'Manufacturing') {
-      return ['cal-logistics', 'calems', 'caltrack', 'texora-ai'].includes(p.slug) ||
-             p.industries?.some(ind => ind.toLowerCase().includes('manufacturing'));
-    }
-    if (selectedCategory === 'Logistics & Warehouse') {
-      return p.slug === 'cal-logistics' || p.category.toLowerCase().includes('logistics') || p.category.toLowerCase().includes('supply');
-    }
-    if (selectedCategory === 'Workforce') {
-      return ['calems', 'caltims'].includes(p.slug) || p.category.toLowerCase().includes('workforce');
-    }
-    if (selectedCategory === 'Asset & Maintenance') {
-      return p.slug === 'caltrack' || p.category.toLowerCase().includes('asset');
-    }
-    if (selectedCategory === 'Industrial AI') {
-      return p.slug === 'texora-ai' || p.category.toLowerCase().includes('ai') || p.category.toLowerCase().includes('vision');
-    }
-    return true;
-  });
+  const capabilityStripItems = [
+    {
+      icon: Factory,
+      primary: `${SOLUTION_CATEGORIES.length}`,
+      label: 'Industry Domains',
+      title: uniqueIndustriesCount > 0 ? `${uniqueIndustriesCount} specialized sectors covered` : 'Core industrial domains',
+    },
+    {
+      icon: Layers,
+      primary: products.length > 0 ? `${products.length}` : 'Enterprise',
+      label: 'Solution Platforms',
+      title: totalCapabilities > 0 ? `${totalCapabilities} verified product modules` : 'Verified CALDIM platforms',
+    },
+    {
+      icon: Cpu,
+      primary: 'Real-time',
+      label: 'AI Recommendations',
+      title: 'Live diagnostic product fit matching',
+    },
+    {
+      icon: BarChart3,
+      primary: 'End-to-end',
+      label: 'Implementation Support',
+      title: 'Consultation to phased deployment roadmap',
+    },
+  ];
 
   return (
-    <div className="w-full bg-[#F7F7F4] text-[#191D1B] overflow-x-hidden font-sans">
-      {/* 1. HERO SECTION — Full Width Dark Industrial AI Banner (Image 2 Match) */}
-      <section className="relative w-full bg-gradient-to-br from-[#011B18] via-[#022A26] to-[#01181A] text-white overflow-hidden border-b border-[#0A3D36]">
-        {/* Ambient Industrial Glow and Grid lines */}
-        <div 
-          className="absolute inset-0 pointer-events-none opacity-40 mix-blend-screen"
-          style={{
-            backgroundImage: `radial-gradient(circle at 75% 45%, rgba(0, 168, 126, 0.35) 0%, rgba(2, 42, 38, 0.1) 60%, transparent 80%)`
-          }}
-        />
-        <div 
-          className="absolute inset-0 pointer-events-none opacity-10"
-          style={{
-            backgroundImage: `linear-gradient(to right, #00A87E 1px, transparent 1px), linear-gradient(to bottom, #00A87E 1px, transparent 1px)`,
-            backgroundSize: '40px 40px'
-          }}
-        />
+    <div className="w-full min-h-screen bg-[#F7F7F4] text-[#141816] overflow-x-clip font-sans flex flex-col">
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-20 lg:pt-14 lg:pb-24 relative z-10">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-8 items-center">
-            
-            {/* Left Column: Heading, Subtext, Actions */}
-            <div className="lg:col-span-6 space-y-6">
-              {/* Event Badge */}
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#064E43]/70 border border-emerald-500/30 text-emerald-300 text-xs font-semibold tracking-wider uppercase backdrop-blur-sm">
-                <span>PSG ALUMNI EXPO 2026</span>
-              </div>
+      {/* ═══════════════════════════════════════════════════════
+          A. HEADER — Sticky Deep Forest Green fading cleanly to Off-White
+          ═══════════════════════════════════════════════════════ */}
+      <header
+        className="sticky top-0 z-40 w-full border-b border-[#DCE3DF]/80 expo-header-gradient shrink-0"
+      >
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 h-[60px] flex items-center justify-between gap-4">
+          {/* Left: Official CALDIM Logo + Wordmark | IntelliSolve AI */}
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="flex items-center gap-3 select-none min-h-[44px] cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-lg pr-2"
+            aria-label="CALDIM IntelliSolve AI Home"
+          >
+            <img
+              src={caldimLogoWhite}
+              alt="CALDIM official geometric logo"
+              className="h-7 w-auto object-contain shrink-0"
+            />
+            <span className="text-lg sm:text-xl font-extrabold tracking-tight text-white leading-none">
+              CALDIM
+            </span>
+            <span className="h-5 w-px bg-white/30 shrink-0" aria-hidden="true" />
+            <span className="text-sm sm:text-[15px] font-medium text-white/95 tracking-tight whitespace-nowrap">
+              IntelliSolve AI
+            </span>
+          </button>
 
-              {/* Main Headline matching Image 2 */}
-              <h1 className="text-3xl sm:text-4xl lg:text-[44px] font-black text-white tracking-tight leading-[1.12]">
-                Turn Industrial Operations<br />
-                into Intelligent, Scalable<br />
-                <span className="text-white">&amp; Efficient Systems</span>
-              </h1>
-
-              {/* Subtitle Body matching Image 2 */}
-              <p className="text-sm sm:text-base text-gray-300/90 leading-relaxed max-w-xl font-normal">
-                Explore CALDIM's industrial platforms — from warehouse and workforce operations to AI-driven industrial solutions. Get expert guidance, evaluate the right solution, and build a practical, cost-effective roadmap.
-              </p>
-
-              {/* Action Buttons matching Image 2 */}
-              <div className="flex flex-wrap items-center gap-3.5 pt-2">
-                {/* 1. Primary CTA: Start a Consultation */}
-                <button
-                  onClick={onStartConsultation}
-                  className="flex items-center gap-2 px-6 py-3 rounded-full font-bold text-sm bg-[#00A87E] hover:bg-[#00926C] text-white shadow-lg shadow-emerald-950/50 hover:shadow-emerald-900/60 transition-all cursor-pointer transform hover:-translate-y-0.5"
-                >
-                  <MessageSquare className="w-4 h-4" />
-                  <span>Start a Consultation</span>
-                  <span>→</span>
-                </button>
-
-                {/* 2. Secondary CTA: Explore Solutions */}
-                <button
-                  onClick={() => {
-                    const el = document.getElementById('solutions-section');
-                    el?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                  className="flex items-center gap-2 px-5 py-3 rounded-full font-semibold text-sm bg-white/10 hover:bg-white/15 text-white border border-white/20 hover:border-white/40 backdrop-blur-sm transition-all cursor-pointer"
-                >
-                  <LayoutGrid className="w-4 h-4 text-emerald-300" />
-                  <span>Explore Solutions</span>
-                </button>
-
-                {/* 3. Tertiary CTA: Watch Overview */}
-                <button
-                  onClick={() => setIsOverviewOpen(true)}
-                  className="flex items-center gap-2 px-3 py-3 rounded-full font-medium text-sm text-gray-200 hover:text-white transition-colors cursor-pointer group"
-                >
-                  <div className="w-7 h-7 rounded-full bg-white/15 group-hover:bg-emerald-500/30 flex items-center justify-center transition-colors">
-                    <Play className="w-3.5 h-3.5 fill-current text-white translate-x-0.5" />
-                  </div>
-                  <span>Watch Overview (2 min)</span>
-                </button>
-              </div>
+          {/* Right: PSG Alumni Expo 2026 Indicator & Compact Navigation Menu */}
+          <div className="flex items-center gap-2.5 shrink-0" ref={menuRef}>
+            <div className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#CBD5D0] bg-white/95 text-[#141816] text-xs sm:text-sm font-medium min-h-[44px] shadow-2xs">
+              <Calendar className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+              <span>PSG Alumni Expo 2026</span>
             </div>
 
-            {/* Right Column: AI & Intelligent Systems Hero Visual */}
-            <div className="lg:col-span-6 flex justify-center lg:justify-end">
-              <div className="relative w-full max-w-[620px] flex items-center justify-center">
-                <img
-                  src={caldimAiHeroImage}
-                  alt="CALDIM AI, Intelligent Systems & Industrial Automation"
-                  className="w-full h-auto object-contain block relative z-10 transition-transform duration-500 hover:scale-[1.01]"
-                  width={485}
-                  height={289}
-                />
-              </div>
-            </div>
-
-          </div>
-        </div>
-      </section>
-
-      {/* 2. FLOATING 5-PILL CATEGORY CONTAINER (Image 2 Match) */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-10 sm:-mt-12 relative z-20">
-        <div className="bg-white rounded-2xl shadow-md border border-gray-200/80 p-2 sm:p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 divide-y sm:divide-y-0 lg:divide-x divide-gray-100">
-          {topCategories.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => {
-                setSelectedCategory(cat.filter);
-                const el = document.getElementById('solutions-section');
-                el?.scrollIntoView({ behavior: 'smooth' });
-              }}
-              className="flex items-center gap-3 p-3 rounded-xl hover:bg-[#F2FAF7] transition-all text-left cursor-pointer group"
-            >
-              <div className="w-10 h-10 rounded-xl bg-[#E8F8F3] text-[#00A87E] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform border border-emerald-100/50">
-                {cat.icon}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-bold text-gray-900 group-hover:text-[#126D65] transition-colors leading-tight truncate">
-                  {cat.title}
-                </div>
-                <div className="text-[11px] text-gray-500 mt-0.5 leading-snug line-clamp-1">
-                  {cat.subtitle}
-                </div>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 3. VERIFIED SOLUTIONS SECTION (Image 2 Match) */}
-      <section id="solutions-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-12 space-y-8">
-        {/* Section Header & Category Filter Pills */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 pb-2">
-          {/* Section Heading with Teal Dash */}
-          <div className="flex items-center gap-3">
-            <span className="w-7 h-[3px] bg-[#126D65] rounded-full"></span>
-            <h2 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
-              Explore Our Verified Solutions
-            </h2>
-          </div>
-
-          {/* Filter Pills matching Image 2 */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-            {filterPills.map((pill) => (
+            {activeVisitorName && (
               <button
-                key={pill}
-                onClick={() => setSelectedCategory(pill)}
-                className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                  selectedCategory === pill
-                    ? 'bg-[#126D65] text-white shadow-sm'
-                    : 'bg-white hover:bg-gray-50 text-gray-700 border border-gray-200'
-                }`}
+                type="button"
+                onClick={() => onSelectTab?.('consultation')}
+                className="hidden lg:inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#0F5C4E]/30 bg-[#EDF5F1] hover:bg-[#E1EFE8] text-[#0B4635] text-xs font-semibold min-h-[44px] transition-colors cursor-pointer"
+                title="Resume Active Consultation"
               >
-                {pill}
+                <span className="w-2 h-2 rounded-full bg-[#0F5C4E]" />
+                <span className="max-w-[140px] truncate">{activeVisitorName}</span>
               </button>
-            ))}
-          </div>
-        </div>
+            )}
 
-        {/* 6 Solution Cards Grid */}
-        {loading ? (
-          <div className="py-24 text-center text-xs text-[#68716D] flex items-center justify-center gap-2">
-            <span className="w-5 h-5 border-2 border-[#126D65] border-t-transparent rounded-full animate-spin"></span>
-            Loading verified solutions...
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredProducts.map((prod) => (
-              <div
-                key={prod.id}
-                onClick={() => setSelectedProduct(prod)}
-                className="bg-white rounded-2xl border border-gray-200/90 hover:border-[#126D65]/40 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition-all duration-300 cursor-pointer group relative overflow-hidden"
+            {/* Compact Application Menu Trigger */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsMenuOpen((prev) => !prev)}
+                aria-expanded={isMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Open application menu"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border border-[#CBD5D0] bg-white/95 hover:bg-white text-[#0B3D2E] flex items-center justify-center transition-colors shadow-2xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E]"
               >
-                <div>
-                  {/* Category Pill and 3D Visual on Top Right */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1">
-                      <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold bg-[#E8F8F3] text-[#126D65]">
-                        {productCategoryDisplay[prod.slug] || prod.category}
-                      </span>
+                {isMenuOpen ? <X className="w-5 h-5" /> : <LayoutGrid className="w-5 h-5" />}
+              </button>
 
-                      <h3 className="text-lg font-extrabold text-gray-900 group-hover:text-[#126D65] transition-colors mt-3 leading-snug">
-                        {prod.name}
-                      </h3>
-
-                      <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                        {productSubtitles[prod.slug] || prod.tagline}
-                      </p>
+              {isMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-72 bg-white border border-[#DDE2DE] rounded-2xl shadow-xl p-2 z-50"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#ECEFEA]">
+                    <div className="text-xs font-bold text-[#141816]">CALDIM IntelliSolve AI</div>
+                    <div className="text-[11px] text-[#525B58] mt-0.5 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-[#0F5C4E]" />
+                      <span>PSG Alumni Expo 2026 · Day {expoDayNumber}</span>
                     </div>
+                  </div>
 
-                    {/* 3D Illustration Thumbnail */}
-                    {productImages[prod.slug] && (
-                      <div className="w-24 h-24 shrink-0 -mt-1 -mr-1 flex items-center justify-center">
-                        <img
-                          src={productImages[prod.slug]}
-                          alt={prod.name}
-                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                          loading="lazy"
-                        />
-                      </div>
+                  <div className="py-1.5 space-y-1">
+                    {activeVisitorName ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onSelectTab?.('consultation');
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold text-[#0B5546] bg-[#EDF5F1] hover:bg-[#E1EFE8] transition-colors cursor-pointer text-left"
+                      >
+                        <MessageSquare className="w-4 h-4 shrink-0" />
+                        <div className="min-w-0">
+                          <div>Resume Active Consultation</div>
+                          <div className="text-[11px] font-normal text-[#4E5954] truncate">{activeVisitorName}</div>
+                        </div>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onStartConsultation();
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold text-[#0B5546] bg-[#EDF5F1] hover:bg-[#E1EFE8] transition-colors cursor-pointer text-left"
+                      >
+                        <Sparkles className="w-4 h-4 shrink-0" />
+                        <span>Start Live Consultation</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onContinuePreviousVisit();
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium text-[#141816] hover:bg-[#F3F5F3] transition-colors cursor-pointer text-left"
+                    >
+                      <UserCheck className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                      <span>Existing User — Session Recovery</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        openSolutionsModal('All Solutions');
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium text-[#141816] hover:bg-[#F3F5F3] transition-colors cursor-pointer text-left"
+                    >
+                      <Layers className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                      <span>Explore Verified Solutions</span>
+                    </button>
+
+                    {onSelectTab && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            onSelectTab('dashboard');
+                          }}
+                          className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium text-[#141816] hover:bg-[#F3F5F3] transition-colors cursor-pointer text-left"
+                        >
+                          <TrendingUp className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                          <span>Staff Command Center</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            onSelectTab('knowledge');
+                          }}
+                          className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium text-[#141816] hover:bg-[#F3F5F3] transition-colors cursor-pointer text-left"
+                        >
+                          <BookOpen className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                          <span>Knowledge Base Admin</span>
+                        </button>
+                      </>
                     )}
                   </div>
 
-                  {/* 3 Checklist Items with Teal Checkmark in Circle */}
-                  <div className="pt-5 mt-4 border-t border-gray-100 space-y-2.5">
-                    {(productHighlights[prod.slug] || prod.capabilities?.slice(0, 3).map(c => c.name) || []).map((highlight, idx) => (
-                      <div key={idx} className="flex items-center gap-2.5 text-xs text-gray-700 font-medium">
-                        <div className="w-4 h-4 rounded-full bg-[#E8F8F3] text-[#126D65] flex items-center justify-center shrink-0">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </div>
-                        <span className="truncate">{highlight}</span>
+                  {activeVisitorName && onResetKiosk && (
+                    <div className="pt-1.5 border-t border-[#ECEFEA]">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onResetKiosk();
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer text-left"
+                      >
+                        <RotateCcw className="w-4 h-4 shrink-0" />
+                        <span>Reset Kiosk Session</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* ═══════════════════════════════════════════════════════
+          B. HERO SECTION — Landscape Tablet-First Split
+          ═══════════════════════════════════════════════════════ */}
+      <section className="relative w-full bg-[#F9FAF8] border-b border-[#E2E7E4] overflow-hidden">
+        <div className="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch">
+
+          {/* Left Column: Eyebrow, Headline, Description, CTAs */}
+          <div className="lg:col-span-5 xl:col-span-5 px-5 sm:px-8 lg:pl-10 lg:pr-6 py-7 sm:py-9 lg:py-8 flex flex-col justify-center relative z-10">
+            <div className="space-y-4 sm:space-y-5 max-w-[500px]">
+              {/* Eyebrow */}
+              <div className="flex items-center gap-3">
+                <span className="w-7 h-[1.5px] bg-[#0F5C4E]" aria-hidden="true" />
+                <span className="text-[11px] font-bold tracking-[0.2em] uppercase text-[#0F5C4E]">
+                  INDUSTRIAL AI SOLUTIONS
+                </span>
+              </div>
+
+              {/* Headline */}
+              <h1 className="text-[1.95rem] sm:text-[2.35rem] lg:text-[2.15rem] xl:text-[2.75rem] font-extrabold text-[#141816] leading-[1.08] tracking-tight">
+                Turn Industrial
+                <br />
+                Challenges into
+                <br />
+                <span className="text-[#0F5C4E]">Real Solutions</span>
+              </h1>
+
+              {/* Supporting Description */}
+              <p className="text-sm sm:text-[15px] text-[#525B58] leading-relaxed max-w-[440px]">
+                AI-powered industrial platforms to optimize operations, people, assets and compliance across your business.
+              </p>
+
+              {/* CTA Buttons — 48px touch targets, NO Video/Watch Overview */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={onStartConsultation}
+                  className="group inline-flex items-center justify-center gap-2.5 px-6 py-3 min-h-[48px] rounded-xl bg-[#0B5546] hover:bg-[#084236] text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] focus-visible:ring-offset-2"
+                >
+                  <Sparkles className="w-4 h-4 text-[#A7F3D0] shrink-0" />
+                  <span>{activeVisitorName ? 'Resume Consultation' : 'Start Live Consultation'}</span>
+                  <ArrowRight className="w-4 h-4 text-white/80 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onContinuePreviousVisit}
+                  className="inline-flex items-center justify-center gap-2.5 px-5 py-3 min-h-[48px] rounded-xl bg-white hover:bg-[#F1F5F3] text-[#141816] border border-[#C6CECA] hover:border-[#8BA097] text-sm font-semibold transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] focus-visible:ring-offset-2"
+                >
+                  <UserCheck className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                  <span>Existing User</span>
+                </button>
+
+                {!activeVisitorName && onOpenQrEntry && (
+                  <button
+                    type="button"
+                    onClick={onOpenQrEntry}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[48px] rounded-xl bg-white hover:bg-[#F1F5F3] text-[#0B5546] border border-[#C6CECA] hover:border-[#0F5C4E] text-sm font-semibold transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] focus-visible:ring-offset-2"
+                    title="Scan QR code from mobile phone"
+                  >
+                    <QrCode className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                    <span>QR Check-In</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column: Industrial Factory Image + AI Operations Panel */}
+          <div className="lg:col-span-7 xl:col-span-7 relative px-5 pb-6 sm:px-8 sm:pb-8 lg:p-0 flex items-stretch">
+            <div className="relative w-full h-[250px] sm:h-[310px] lg:h-[325px] xl:h-[355px] rounded-2xl lg:rounded-none overflow-hidden bg-[#102620]">
+              {/* Crisp Modern Manufacturing Photo (horizontally aligned so arm sits left-center) */}
+              <img
+                src={heroSmartFactory}
+                alt="Modern manufacturing facility with industrial robotic arm and automated conveyor line"
+                className="w-full h-full object-cover object-center scale-x-[-1]"
+              />
+
+              {/* Subtle natural vignette for legibility */}
+              <div
+                className="absolute inset-0 pointer-events-none"
+                style={{
+                  background:
+                    'linear-gradient(90deg, rgba(6,32,25,0.12) 0%, rgba(6,32,25,0.08) 45%, rgba(6,32,25,0.28) 100%)',
+                }}
+              />
+
+              {/* Curved Architectural Left Edge Transition on Landscape Tablet / Desktop */}
+              <svg
+                className="hidden lg:block absolute inset-y-0 left-0 h-full w-24 xl:w-28 text-[#F9FAF8] pointer-events-none z-10"
+                preserveAspectRatio="none"
+                viewBox="0 0 100 400"
+                aria-hidden="true"
+              >
+                <path
+                  d="M0 0 H98 C78 0 68 18 58 60 L12 342 C4 378 16 400 44 400 H0 Z"
+                  fill="currentColor"
+                />
+              </svg>
+
+              {/* Subtle Industrial Operations Analytics Overlay */}
+              <div className="absolute right-3 bottom-3 sm:bottom-auto sm:top-1/2 sm:-translate-y-1/2 sm:right-6 lg:right-8 z-20 w-auto max-w-[235px] sm:w-[calc(100%-24px)] sm:max-w-[335px] rounded-2xl bg-[#09362A]/88 backdrop-blur-sm border border-white/25 px-3.5 py-3 sm:px-5 sm:py-4 text-white shadow-lg">
+                {/* Panel Title */}
+                <div className="flex items-center justify-between gap-2 pb-2 sm:pb-2.5 border-b border-white/15">
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#6EE7B7] shrink-0" />
+                    <span className="text-xs sm:text-sm font-bold tracking-tight text-white">
+                      AI Operations
+                    </span>
+                  </div>
+                  <span className="hidden sm:inline-block text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-[#A7F3D0] border border-white/15">
+                    {products.length > 0 ? `${products.length} Active Platforms` : 'Enterprise Suite'}
+                  </span>
+                </div>
+
+                {/* Panel Body: Minimal Trend Graphic + Outcome Checklist */}
+                <div className="pt-2.5 sm:pt-3 flex items-center gap-4">
+                  {/* Minimal Structural Growth Graphic (Zero invented statistics) */}
+                  <div className="hidden sm:block w-24 sm:w-28 shrink-0" aria-hidden="true">
+                    <svg viewBox="0 0 112 68" className="w-full h-auto">
+                      <rect x="6" y="48" width="12" height="16" rx="2" fill="#34D399" fillOpacity="0.45" />
+                      <rect x="23" y="41" width="12" height="23" rx="2" fill="#34D399" fillOpacity="0.58" />
+                      <rect x="40" y="32" width="12" height="32" rx="2" fill="#34D399" fillOpacity="0.72" />
+                      <rect x="57" y="23" width="12" height="41" rx="2" fill="#34D399" fillOpacity="0.85" />
+                      <rect x="74" y="13" width="12" height="51" rx="2" fill="#6EE7B7" fillOpacity="0.95" />
+                      <path
+                        d="M8 46 L29 37 L46 28 L63 18 L86 7"
+                        fill="none"
+                        stroke="#D1FAE5"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M81 6 L87 6 L86 12"
+                        fill="none"
+                        stroke="#D1FAE5"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+
+                  {/* Operational Pillars */}
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    {[
+                      'Higher Productivity',
+                      'Lower Operating Cost',
+                      'Better Resource Utilization',
+                    ].map((point) => (
+                      <div key={point} className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-white/95">
+                        <span className="w-4 h-4 rounded-full bg-[#10B981]/25 border border-[#6EE7B7]/40 flex items-center justify-center shrink-0">
+                          <Check className="w-2.5 h-2.5 text-[#A7F3D0] stroke-[2.5]" />
+                        </span>
+                        <span className="truncate">{point}</span>
                       </div>
                     ))}
                   </div>
                 </div>
-
-                {/* Card Footer: View Details Link with Arrow */}
-                <div className="pt-5 mt-5 border-t border-gray-100 flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#126D65] flex items-center gap-1 group-hover:translate-x-1 transition-transform">
-                    View Details <span className="text-sm">→</span>
-                  </span>
-                </div>
               </div>
-            ))}
+            </div>
           </div>
-        )}
+
+        </div>
       </section>
 
-      {/* 4. BOTTOM CONSULTATION BANNER (Image 2 Match) */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
-        <div className="bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-sm">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-[#E8F8F3] text-[#126D65] flex items-center justify-center shrink-0 border border-emerald-100/60">
-              <MessageSquare className="w-7 h-7 text-[#126D65]" />
-            </div>
-            <div>
-              <h3 className="text-lg sm:text-xl font-bold text-gray-900">
-                Not sure which solution fits your needs?
-              </h3>
-              <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                Talk to our industrial technology advisor and get a tailored recommendation.
-              </p>
-            </div>
+      {/* ═══════════════════════════════════════════════════════
+          C. CAPABILITY METRICS STRIP — Factual / Descriptive Only
+          ═══════════════════════════════════════════════════════ */}
+      <section className="w-full bg-white border-b border-[#E2E7E4]" aria-label="Platform capabilities">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-[#E6EBE8]">
+            {capabilityStripItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.label}
+                  title={item.title}
+                  className="flex items-center gap-3.5 px-3 sm:px-5 py-3.5 lg:py-4 lg:first:pl-0 lg:last:pr-0"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-[#EFF5F3] border border-[#DCE6E1] flex items-center justify-center shrink-0">
+                    <Icon className="w-5 h-5 text-[#0F5C4E]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm sm:text-base font-extrabold text-[#141816] leading-tight">
+                      {item.primary}
+                    </div>
+                    <div className="text-xs text-[#525B58] font-medium mt-0.5 truncate">
+                      {item.label}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* ═══════════════════════════════════════════════════════
+          D. EXPLORE OUR SOLUTIONS — 5 Interactive Photo Categories
+          ═══════════════════════════════════════════════════════ */}
+      <section id="solutions-section" className="w-full bg-[#F7F7F4]">
+        <div className="max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-10 pt-6 sm:pt-7 pb-4 sm:pb-5">
+          {/* Header Row */}
+          <div className="flex items-center justify-between gap-4 mb-4">
+            <h2 className="text-lg sm:text-xl lg:text-[22px] font-extrabold text-[#141816] tracking-tight">
+              Explore Our Solutions
+            </h2>
+
+            <button
+              type="button"
+              onClick={() => openSolutionsModal('All Solutions')}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#0F5C4E] hover:text-[#084236] min-h-[44px] px-2 cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] rounded-lg"
+            >
+              <span>View All Solutions</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-start md:justify-end">
-            <button
-              onClick={onStartConsultation}
-              className="flex items-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm bg-[#0D5952] hover:bg-[#0A4842] text-white shadow-sm hover:shadow transition-all cursor-pointer"
-            >
-              <span>Start Live Consultation</span>
-              <span>→</span>
-            </button>
+          {/* 5 Category Cards Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 lg:grid-cols-5 gap-3 xl:gap-4">
+            {SOLUTION_CATEGORIES.map((cat, idx) => {
+              const Icon = cat.icon;
+              const isSelected = isSolutionsModalOpen && selectedCategory === cat.filter;
+              const spanClasses =
+                idx === 4
+                  ? 'sm:col-span-2 md:col-span-3 lg:col-span-1'
+                  : idx < 3
+                  ? 'md:col-span-2 lg:col-span-1'
+                  : 'md:col-span-3 lg:col-span-1';
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => openSolutionsModal(cat.filter)}
+                  style={{
+                    backgroundColor: cat.bgTint,
+                    borderColor: isSelected ? '#0F5C4E' : cat.borderTint,
+                  }}
+                  className={`group relative overflow-hidden rounded-xl border text-left p-4 min-h-[126px] sm:min-h-[134px] flex flex-col justify-between transition-all duration-200 hover:shadow-sm cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] ${spanClasses} ${
+                    isSelected ? 'ring-2 ring-[#0F5C4E]' : ''
+                  }`}
+                >
+                  {/* Right-Side Cropped Industrial Photography */}
+                  <img
+                    src={cat.image}
+                    alt={cat.title}
+                    className="absolute inset-y-0 right-0 w-[56%] h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-105"
+                    loading="lazy"
+                  />
 
-            <button
-              onClick={() => {
-                setSelectedCategory('All Solutions');
-                const el = document.getElementById('solutions-section');
-                el?.scrollIntoView({ behavior: 'smooth' });
-              }}
-              className="flex items-center gap-2 px-5 py-3 rounded-xl font-medium text-sm bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 transition-all cursor-pointer"
+                  {/* Smooth Horizontal Mask Blending Photo into Card Tone */}
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background: `linear-gradient(90deg, ${cat.bgTint} 0%, ${cat.bgTint} 44%, rgba(255,255,255,0) 100%)`,
+                    }}
+                  />
+
+                  {/* Card Content */}
+                  <div className="relative z-10 flex flex-col items-start max-w-[70%]">
+                    <div className="w-8 h-8 rounded-lg bg-white border border-[#DDE3E0] flex items-center justify-center shadow-2xs mb-2.5">
+                      <Icon className="w-4 h-4 text-[#0F5C4E]" />
+                    </div>
+                    <h3 className="text-[13px] xl:text-sm font-bold text-[#141816] group-hover:text-[#0B5546] leading-snug transition-colors">
+                      {cat.title}
+                    </h3>
+                    <p className="text-[11px] xl:text-[11.5px] text-[#4E5954] leading-snug mt-1 line-clamp-3">
+                      {cat.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* ═══════════════════════════════════════════════════════
+          E. AI CONSULTATION CTA — Prominent Dark Forest Banner
+          ═══════════════════════════════════════════════════════ */}
+      <section className="w-full bg-[#F7F7F4]">
+        <div className="max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-10 pb-7 sm:pb-8">
+          <div
+            className="relative overflow-hidden rounded-2xl px-5 sm:px-7 lg:px-8 py-4 sm:py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-[#0B4D3B]"
+            style={{
+              background: 'linear-gradient(95deg, #063327 0%, #0B4635 55%, #07382B 100%)',
+            }}
+          >
+            {/* Subtle Architectural Curve Background */}
+            <svg
+              className="absolute right-0 inset-y-0 h-full w-1/2 pointer-events-none opacity-20"
+              viewBox="0 0 600 120"
+              preserveAspectRatio="none"
+              aria-hidden="true"
             >
-              <BookOpen className="w-4 h-4 text-gray-500" />
-              <span>View Solution Catalogue</span>
+              <path
+                d="M0 110 C180 120 260 20 440 45 C520 55 565 25 600 10 L600 120 L0 120 Z"
+                fill="#10B981"
+              />
+            </svg>
+
+            {/* Left Text Block */}
+            <div className="relative z-10 flex items-start sm:items-center gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5 text-[#6EE7B7]" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-white leading-snug">
+                  Have an industrial challenge?
+                </h2>
+                <p className="text-xs sm:text-sm text-white/80 mt-0.5 leading-relaxed max-w-2xl">
+                  Describe your requirement and get an AI-powered solution, product recommendation and next steps.
+                </p>
+              </div>
+            </div>
+
+            {/* Right CTA Button */}
+            <button
+              type="button"
+              onClick={onStartConsultation}
+              className="relative z-10 inline-flex items-center justify-center gap-2 px-6 py-3 min-h-[48px] rounded-xl bg-white hover:bg-[#EFF5F3] text-[#073326] text-sm font-bold shadow-xs transition-colors whitespace-nowrap cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white shrink-0 w-full sm:w-auto"
+            >
+              <span>Ask CALDIM AI</span>
+              <ArrowRight className="w-4 h-4 text-[#0B5546]" />
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Product Detail Modal */}
+      {/* Clean Sticky Enterprise Footer */}
+      <footer className="sticky bottom-0 z-30 mt-auto shrink-0 border-t border-[#DDE2DE] bg-[#F7F7F4]/95 backdrop-blur-xs shadow-[0_-1px_8px_rgba(20,24,22,0.04)] px-5 sm:px-8 lg:px-10 py-3.5 text-xs text-[#5E6864]">
+        <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>© 2026 CALDIM Engineering &amp; Technology. All rights reserved.</span>
+          <span className="text-[11px]">PSG Alumni Expo 2026 — IntelliSolve AI Business Advisory System</span>
+        </div>
+      </footer>
+
+      {/* ═══════════════════════════════════════════════════════
+          SOLUTIONS EXPLORER MODAL — Triggered On-Demand Only
+          ═══════════════════════════════════════════════════════ */}
+      {isSolutionsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#141816]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsSolutionsModalOpen(false);
+          }}
+        >
+          <div className="bg-white border border-[#DCE2DE] rounded-2xl max-w-5xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#E2E7E4] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-5 h-[2.5px] bg-[#0F5C4E] rounded-full" aria-hidden="true" />
+                  <h2 className="text-base sm:text-lg font-extrabold text-[#141816] tracking-tight">
+                    {selectedCategory === 'All Solutions'
+                      ? 'CALDIM Solution Platforms'
+                      : `${selectedCategory} Platforms`}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSolutionsModalOpen(false)}
+                  aria-label="Close solutions explorer"
+                  className="lg:hidden w-10 h-10 rounded-xl bg-[#F2F4F3] hover:bg-[#E4E8E6] text-[#525B58] hover:text-[#141816] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
+                {FILTER_PILLS.map((pill) => {
+                  const active = selectedCategory === pill;
+                  return (
+                    <button
+                      key={pill}
+                      type="button"
+                      onClick={() => setSelectedCategory(pill)}
+                      className={`px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#0B5546] text-white shadow-2xs'
+                          : 'bg-[#F7F7F4] hover:bg-[#EDF2EF] text-[#37413E] border border-[#DCE2DE]'
+                      }`}
+                    >
+                      {pill}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setIsSolutionsModalOpen(false)}
+                  aria-label="Close solutions explorer"
+                  className="hidden lg:flex w-10 h-10 shrink-0 rounded-xl bg-[#F2F4F3] hover:bg-[#E4E8E6] text-[#525B58] hover:text-[#141816] items-center justify-center transition-colors cursor-pointer ml-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6">
+              {loading ? (
+                <div className="py-16 text-center text-sm text-[#525B58] flex items-center justify-center gap-2.5">
+                  <span className="w-5 h-5 border-2 border-[#0F5C4E] border-t-transparent rounded-full animate-spin" />
+                  <span>Loading platforms...</span>
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <div className="py-14 px-6 rounded-2xl bg-[#F7F7F4] border border-[#E2E7E4] text-center space-y-3">
+                  <p className="text-sm font-semibold text-[#141816]">
+                    No platforms currently matched "{selectedCategory}".
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('All Solutions')}
+                    className="px-5 py-2.5 min-h-[44px] rounded-xl bg-[#0B5546] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Show All Platforms
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredProducts.map((prod) => (
+                    <div
+                      key={prod.id}
+                      onClick={() => {
+                        setIsSolutionsModalOpen(false);
+                        setSelectedProduct(prod);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setIsSolutionsModalOpen(false);
+                          setSelectedProduct(prod);
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      className="bg-[#FAFBFA] hover:bg-white rounded-xl border border-[#DFE5E2] hover:border-[#0F5C4E]/45 p-5 flex flex-col justify-between transition-all duration-200 cursor-pointer group hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E]"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-block px-3 py-1 rounded-md text-[11px] font-semibold bg-[#EDF5F1] text-[#0F5C4E]">
+                            {prod.category}
+                          </span>
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#5E6864]">
+                            {prod.maturity === 'ga' ? 'Production Ready' : prod.maturity}
+                          </span>
+                        </div>
+
+                        <h3 className="text-base font-bold text-[#141816] group-hover:text-[#0B5546] transition-colors mt-3 leading-snug">
+                          {prod.name}
+                        </h3>
+
+                        <p className="text-xs text-[#525B58] mt-1.5 leading-relaxed line-clamp-2">
+                          {prod.tagline || prod.description}
+                        </p>
+
+                        {prod.capabilities && prod.capabilities.length > 0 && (
+                          <div className="pt-3.5 mt-3.5 border-t border-[#E6EBE8] space-y-2">
+                            {prod.capabilities.slice(0, 3).map((cap) => (
+                              <div key={cap.id} className="flex items-center gap-2 text-xs text-[#2B3330] font-medium">
+                                <span className="w-4 h-4 rounded-full bg-[#EDF5F1] text-[#0F5C4E] flex items-center justify-center shrink-0">
+                                  <Check className="w-2.5 h-2.5 stroke-[2.5]" />
+                                </span>
+                                <span className="truncate">{cap.name}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-3.5 mt-3.5 border-t border-[#E6EBE8] flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#0F5C4E] inline-flex items-center gap-1.5 min-h-[36px] group-hover:translate-x-0.5 transition-transform">
+                          <span>View Architecture &amp; Modules</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════
+          PRODUCT DETAIL MODAL
+          ═══════════════════════════════════════════════════════ */}
       {selectedProduct && (
-        <div className="fixed inset-0 z-50 bg-[#191D1B]/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-gray-200 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 md:p-8 space-y-6 shadow-2xl">
-            <div className="flex items-start justify-between">
+        <div
+          className="fixed inset-0 z-50 bg-[#141816]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedProduct(null);
+          }}
+        >
+          <div className="bg-white border border-[#DCE2DE] rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 md:p-8 space-y-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
               <div>
-                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-[#E8F8F3] text-[#126D65]">
-                  {productCategoryDisplay[selectedProduct.slug] || selectedProduct.category}
+                <span className="px-3 py-1 rounded-md text-[11px] font-semibold bg-[#EDF5F1] text-[#0F5C4E]">
+                  {selectedProduct.category}
                 </span>
-                <h3 className="text-2xl font-bold text-gray-900 mt-2">{selectedProduct.name}</h3>
-                <p className="text-xs text-[#126D65] font-medium mt-0.5">
-                  {productSubtitles[selectedProduct.slug] || selectedProduct.tagline}
-                </p>
+                <h3 className="text-xl font-bold text-[#141816] mt-2">{selectedProduct.name}</h3>
+                {selectedProduct.tagline && (
+                  <p className="text-xs text-[#0F5C4E] font-medium mt-0.5">{selectedProduct.tagline}</p>
+                )}
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedProduct(null)}
-                className="w-8 h-8 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-500 hover:text-gray-900 flex items-center justify-center text-sm font-bold transition-colors cursor-pointer"
+                aria-label="Close modal"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-[#F2F4F3] hover:bg-[#E4E8E6] text-[#525B58] hover:text-[#141816] flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs md:text-sm text-gray-600 leading-relaxed">
+            <p className="text-sm text-[#414A47] leading-relaxed">
               {selectedProduct.description}
             </p>
 
-            {/* Verified Capabilities */}
-            <div className="space-y-2.5">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-gray-900">Verified System Modules</h4>
-              <div className="space-y-2">
-                {selectedProduct.capabilities?.map((cap) => (
-                  <div key={cap.id} className="p-3 rounded-xl bg-gray-50 border border-gray-200 space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-bold text-gray-900">
-                      <CheckCircle2 className="w-4 h-4 text-[#126D65] shrink-0" />
-                      {cap.name}
+            {selectedProduct.capabilities && selectedProduct.capabilities.length > 0 && (
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#141816]">
+                  Verified System Modules
+                </h4>
+                <div className="space-y-2">
+                  {selectedProduct.capabilities.map((cap) => (
+                    <div key={cap.id} className="p-3.5 rounded-xl bg-[#FAFBFA] border border-[#E2E7E4] space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#141816]">
+                        <CheckCircle2 className="w-4 h-4 text-[#0F5C4E] shrink-0" />
+                        <span>{cap.name}</span>
+                      </div>
+                      <p className="text-xs text-[#525B58] pl-6">{cap.description}</p>
+                      {cap.limitations && (
+                        <p className="text-[11px] text-[#9A5D12] pl-6 font-medium">
+                          Boundary note: {cap.limitations}
+                        </p>
+                      )}
                     </div>
-                    <p className="text-xs text-gray-600 pl-6">{cap.description}</p>
-                    {cap.limitations && (
-                      <p className="text-[11px] text-[#A66A18] pl-6 font-medium">Boundary note: {cap.limitations}</p>
-                    )}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Client References */}
             {selectedProduct.client_references && selectedProduct.client_references.length > 0 && (
               <div className="space-y-2">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-gray-900">Approved Industrial Deployments</h4>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#141816]">
+                  Approved Industrial Deployments
+                </h4>
                 <div className="flex flex-wrap gap-2">
-                  {selectedProduct.client_references.map((ref: string, idx: number) => (
-                    <span key={idx} className="px-3 py-1 rounded-md bg-gray-100 text-xs text-gray-800 border border-gray-200 font-medium">
+                  {selectedProduct.client_references.map((ref, idx) => (
+                    <span
+                      key={idx}
+                      className="px-3 py-1.5 rounded-lg bg-[#F4F6F5] text-xs text-[#2B3330] border border-[#DCE2DE] font-medium"
+                    >
                       {ref}
                     </span>
                   ))}
@@ -517,77 +1007,39 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
               </div>
             )}
 
-            <div className="pt-4 flex items-center justify-between border-t border-gray-200">
+            <div className="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E7E4]">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedProduct(null);
+                    onStartConsultation();
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-[#0B5546] hover:bg-[#084236] text-white transition-colors cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>Analyze Fit for My Company</span>
+                </button>
+                {(() => {
+                  const websiteUrl = resolveProductWebsiteUrl(selectedProduct, selectedProduct.name);
+                  if (!websiteUrl) return null;
+                  return (
+                    <a
+                      href={websiteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold border border-[#DDE2DE] bg-white hover:bg-[#F0F2EF] text-[#191D1B] transition-colors"
+                    >
+                      <span>Product Page</span>
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                  );
+                })()}
+              </div>
               <button
-                onClick={() => {
-                  setSelectedProduct(null);
-                  onStartConsultation();
-                }}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#126D65] hover:bg-[#104E49] text-white shadow-sm transition-all cursor-pointer"
-              >
-                <MessageSquare className="w-4 h-4" />
-                Analyze Fit for My Company
-              </button>
-
-              <button
+                type="button"
                 onClick={() => setSelectedProduct(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Watch Overview Modal */}
-      {isOverviewOpen && (
-        <div className="fixed inset-0 z-50 bg-[#191D1B]/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-gray-200 rounded-2xl max-w-2xl w-full p-6 md:p-8 space-y-6 shadow-2xl">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-[#E8F8F3] text-[#126D65]">
-                  Platform Overview (2 min)
-                </span>
-                <h3 className="text-2xl font-bold text-gray-900 mt-2">
-                  CALDIM Industrial Intelligence
-                </h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Autonomous Operations, Digital Twins &amp; Enterprise AI Advisory
-                </p>
-              </div>
-              <button
-                onClick={() => setIsOverviewOpen(false)}
-                className="w-8 h-8 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-500 hover:text-gray-900 flex items-center justify-center text-sm font-bold transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="aspect-video w-full rounded-xl overflow-hidden bg-gradient-to-br from-[#011B18] via-[#022A26] to-[#01181A] flex flex-col items-center justify-center text-white p-6 relative border border-[#0A3D36]">
-              <div className="w-16 h-16 rounded-full bg-[#00A87E]/20 border border-[#00A87E] flex items-center justify-center mb-4">
-                <Play className="w-8 h-8 fill-current text-[#00A87E] translate-x-0.5" />
-              </div>
-              <h4 className="text-base font-bold">CALDIM Industrial Operations Architecture</h4>
-              <p className="text-xs text-gray-300 text-center max-w-md mt-1">
-                Explore how IntelliSolve AI connects shop-floor equipment, workforce schedules, and automated inventory flows in real time.
-              </p>
-            </div>
-
-            <div className="pt-2 flex items-center justify-between border-t border-gray-200">
-              <button
-                onClick={() => {
-                  setIsOverviewOpen(false);
-                  onStartConsultation();
-                }}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#00A87E] hover:bg-[#00926C] text-white shadow-sm transition-all cursor-pointer"
-              >
-                <MessageSquare className="w-4 h-4" />
-                Start AI Consultation
-              </button>
-              <button
-                onClick={() => setIsOverviewOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
+                className="px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold text-[#525B58] hover:text-[#141816] transition-colors cursor-pointer"
               >
                 Close
               </button>

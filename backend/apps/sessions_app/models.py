@@ -8,6 +8,7 @@ class VisitorSession(BaseModel):
     visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='sessions')
     expo_event = models.ForeignKey(ExpoEvent, on_delete=models.SET_NULL, null=True, blank=True, related_name='sessions')
     expo_day = models.ForeignKey(ExpoEventDay, on_delete=models.SET_NULL, null=True, blank=True, related_name='sessions')
+    access_mode = models.CharField(max_length=20, default='walk_in', blank=True)
     session_token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
     started_at = models.DateTimeField(auto_now_add=True)
     ended_at = models.DateTimeField(null=True, blank=True)

@@ -1,5 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from django.conf import settings
+from django.core.cache import cache
+from django.utils import timezone as dj_timezone
 from django.contrib.auth.hashers import check_password
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -60,24 +62,25 @@ class RestoreSessionView(APIView):
 
         visitor = identity.visitor
         
-        # Get active expo event and day
-        event, _ = ExpoEvent.objects.get_or_create(
-            slug='psg-alumni-expo-2026',
-            defaults={'name': 'PSG Alumni Expo 2026', 'is_active': True}
-        )
-        current_day = ExpoEventDay.objects.filter(event=event, is_current=True).first()
+        from apps.expo.services import get_active_event, get_or_init_access_config
+        event = get_active_event()
+        access_cfg = get_or_init_access_config(event)
+        current_day = ExpoEventDay.objects.filter(event=event, is_active=True, is_current=True).first()
+        if not current_day:
+            current_day = ExpoEventDay.objects.filter(event=event, is_active=True).order_by('day_number').first()
         if not current_day:
             current_day, _ = ExpoEventDay.objects.get_or_create(
                 event=event,
-                day_number=2, # Returning visitor example day
-                defaults={'theme': 'Digital Twins & Supply Chain Execution', 'is_current': True}
+                day_number=1,
+                defaults={'theme': 'Industrial Automation & Smart Operations', 'is_current': True}
             )
 
-        # Create a new session for today's visit (5-day continuity!)
+        # Create a new session for today's visit
         new_session = VisitorSession.objects.create(
             visitor=visitor,
             expo_event=event,
             expo_day=current_day,
+            access_mode=access_cfg.registration_mode,
             ip_address=request.META.get('REMOTE_ADDR')
         )
 
@@ -145,3 +148,162 @@ class EndSessionView(APIView):
             session.save()
 
         return Response({'success': True, 'message': 'Kiosk display cleared and session securely ended.'})
+
+
+def _get_client_ip(request) -> str:
+    xff = request.META.get('HTTP_X_FORWARDED_FOR')
+    if xff:
+        return xff.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR') or '127.0.0.1'
+
+
+class AnonymousSessionView(APIView):
+    """
+    Starts an immediate anonymous consultation session without forcing a registration gate.
+    Protected with rate limiting and per-IP active anonymous session abuse controls (Safeguard #1).
+    """
+
+    def post(self, request):
+        from apps.expo.services import get_active_event, get_or_init_access_config
+        event = get_active_event()
+        access_cfg = get_or_init_access_config(event)
+        if access_cfg.registration_mode in ('registered', 'scheduled'):
+            return Response(
+                {
+                    'error': 'Registered Access (Email OTP) is active. Please verify your email and complete registration before starting your consultation.',
+                    'code': 'REGISTRATION_REQUIRED',
+                    'registration_mode': 'registered',
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        ip = _get_client_ip(request)
+        window_seconds = int(getattr(settings, 'ANONYMOUS_SESSION_WINDOW_SECONDS', 60))
+        max_per_window = int(getattr(settings, 'ANONYMOUS_SESSION_RATE_LIMIT', 15))
+        max_active_per_ip_hour = int(getattr(settings, 'ANONYMOUS_ACTIVE_PER_IP_HOURLY_CAP', 30))
+
+        rl_key = f"anon_session_rl:{ip}"
+        hits = cache.get(rl_key, 0)
+        if hits >= max_per_window:
+            return Response(
+                {
+                    'error': 'Too many consultation sessions started from this device in a short period. Please wait a moment before starting a new session.',
+                    'retry_after_seconds': window_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        one_hour_ago = dj_timezone.now() - timedelta(hours=1)
+        active_anon_recent = VisitorSession.objects.filter(
+            ip_address=ip,
+            is_active=True,
+            visitor__visitor_mode='anonymous',
+            started_at__gte=one_hour_ago,
+        ).count()
+        if active_anon_recent >= max_active_per_ip_hour:
+            return Response(
+                {
+                    'error': 'Active anonymous session limit reached for this kiosk/network. Please continue an active consultation or finish existing sessions first.',
+                    'retry_after_seconds': 300,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        if cache.add(rl_key, 1, timeout=window_seconds) is False:
+            try:
+                cache.incr(rl_key)
+            except Exception:
+                cache.set(rl_key, hits + 1, timeout=window_seconds)
+
+        now_utc = dj_timezone.now()
+        visitor = Visitor.objects.create(
+            full_name='Expo Visitor',
+            company_name='',
+            industry='',
+            designation='',
+            visitor_mode='anonymous',
+            visitor_category='general_visitor',
+            business_intent='UNCLEAR_INTENT',
+            email_verification_status='NOT_PROVIDED',
+            retention_expires_at=now_utc + timedelta(hours=24),
+            last_seen_at=now_utc,
+        )
+
+        current_day = ExpoEventDay.objects.filter(event=event, is_active=True, is_current=True).first()
+        if not current_day:
+            current_day = ExpoEventDay.objects.filter(event=event, is_active=True).order_by('day_number').first()
+        if not current_day:
+            current_day, _ = ExpoEventDay.objects.get_or_create(
+                event=event,
+                day_number=1,
+                defaults={'theme': 'Smart Manufacturing & Enterprise AI', 'is_current': True},
+            )
+
+        session = VisitorSession.objects.create(
+            visitor=visitor,
+            expo_event=event,
+            expo_day=current_day,
+            access_mode='walk_in',
+            ip_address=ip,
+        )
+
+        conversation = Conversation.objects.create(
+            visitor=visitor,
+            session=session,
+            title='New AI Consultation',
+            status='active',
+            completion_state='active',
+            follow_up_offer_state='not_offered',
+        )
+
+        ConsultationState.objects.create(
+            conversation=conversation,
+            current_phase='discovery',
+            current_focus='General Exploration',
+            known_so_far='Anonymous booth consultation started',
+            still_to_clarify='Visitor intent or operational topic',
+            product_fit_status='pending',
+            product_fit_title='Pending discovery',
+            product_fit_message='Understanding visitor intent before any recommendation.',
+        )
+
+        greeting = (
+            "Hi there! Welcome to CALDIM IntelliSolve AI at PSG Alumni Expo 2026. "
+            "Feel free to ask anything—whether you're exploring our solutions, looking for ideas, or have a question about how our platforms work."
+        )
+        ConversationMessage.objects.create(
+            conversation=conversation,
+            role='assistant',
+            content=greeting,
+            metadata={'quick_replies': [], 'sequence_number': 1, 'is_initial_greeting': True},
+        )
+
+        ActivityAuditLog.objects.create(
+            actor_type='visitor',
+            actor_id=str(visitor.id),
+            action='anonymous_session_started',
+            resource_type='VisitorSession',
+            resource_id=str(session.id),
+            details={'day': current_day.day_number, 'mode': 'anonymous'},
+            ip_address=ip,
+        )
+
+        return Response(
+            {
+                'success': True,
+                'visitor': VisitorSerializer(visitor).data,
+                'session': {
+                    'id': str(session.id),
+                    'visitor_id': str(visitor.id),
+                    'session_token': str(session.session_token),
+                    'expo_day_number': current_day.day_number,
+                    'expo_event_name': event.name,
+                    'access_mode': session.access_mode,
+                    'started_at': session.started_at.isoformat(),
+                    'is_active': session.is_active,
+                },
+                'conversation_id': str(conversation.id),
+                'greeting': greeting,
+            },
+            status=status.HTTP_201_CREATED,
+        )

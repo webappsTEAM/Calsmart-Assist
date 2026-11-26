@@ -11,7 +11,7 @@
 **CALDIM IntelliSolve AI** is an enterprise-grade AI consultation platform developed for CALDIM Engineering. It powers an interactive exhibition kiosk experience at the PSG Alumni Expo 2026 and provides permanent online business consulting capabilities.
 
 The platform operates in two synchronized modes:
-1. **Mode A — Automatic Product Showcase (Idle / Kiosk):** Unattended full-screen display of CALDIM products (CAL Logistics 3D Warehouse Twin, CALems Enterprise Suite, CALTIMS, CALTRACK, CALBUY, Texora AI), verified capabilities, and client references. Fully browsable without registration.
+1. **Mode A — Automatic Product Showcase (Idle / Kiosk):** Unattended full-screen display of CALDIM products (CAL Logistics 3D Warehouse Twin, CALems Enterprise Suite, CALTIMS, CALBUY, Cal Cart, CALRIMS), verified capabilities, and client references. Fully browsable without registration.
 2. **Mode B — Active AI Consultation:** Multi-turn diagnostic advisor powered by Google Gemini 3.8 Flash, grounded strictly in verified CALDIM product blueprints and RAG knowledge chunks. Features interactive workflow diagrams, Recharts financial cost/ROI comparisons, structured executive proposals, and Zoho SMTP delivery.
 
 ---

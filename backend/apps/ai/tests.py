@@ -735,6 +735,238 @@ class ConsultationContinuityAndOnDemandVisualizationTests(TestCase):
         self.assertNotIn("warehouse", state2.primary_problem.lower())
 
 
+class AdaptiveOrchestrationAndSuggestionsTests(TestCase):
+    """Comprehensive verification for Adaptive Response Depth, Domain Switching/Combination, & Contextual Follow-ups."""
+
+    def setUp(self):
+        from apps.products.models import Product, ProductCapability
+
+        self.event = ExpoEvent.objects.create(
+            name='PSG Alumni Expo 2026',
+            slug='psg-alumni-expo-2026-adaptive',
+            is_active=True,
+        )
+        self.day = ExpoEventDay.objects.create(
+            event=self.event,
+            day_number=1,
+            theme='Enterprise AI & Automation',
+            is_current=True,
+        )
+        self.visitor = Visitor.objects.create(
+            full_name='Meera Krishnan',
+            company_name='Precision Systems Pvt Ltd',
+            industry='Enterprise IT & Operations',
+            designation='Operations Director',
+        )
+        self.session = VisitorSession.objects.create(
+            visitor=self.visitor,
+            expo_event=self.event,
+            expo_day=self.day,
+        )
+        self.conversation = Conversation.objects.create(
+            visitor=self.visitor,
+            session=self.session,
+            title='New Consultation',
+        )
+        # Seed verified products for CALDIM recommendation scenarios
+        p_logistics, _ = Product.objects.get_or_create(
+            slug='cal-logistics-adaptive',
+            defaults={
+                'name': 'CAL Logistics',
+                'tagline': 'Integrated WMS + TMS Platform',
+                'description': 'Enterprise warehouse inventory, putaway, picking, and TMS execution.',
+                'category': 'supply_chain',
+                'status': 'approved',
+            },
+        )
+        ProductCapability.objects.get_or_create(
+            product=p_logistics,
+            name='WMS Core',
+            defaults={'description': 'Barcode/RFID bin tracking, replenishment, and cycle counts.'},
+        )
+        p_caltims, _ = Product.objects.get_or_create(
+            slug='caltims-adaptive',
+            defaults={
+                'name': 'CALTIMS',
+                'tagline': 'Workforce, Attendance & Payroll OS',
+                'description': 'Workforce time capture, shift overtime rules, and statutory payroll automation.',
+                'category': 'workforce',
+                'status': 'approved',
+            },
+        )
+        ProductCapability.objects.get_or_create(
+            product=p_caltims,
+            name='Time & Payroll Engine',
+            defaults={'description': 'Biometric/geofence punches, overtime approval, PF/ESI/TDS payroll.'},
+        )
+        self._orig_client = ai_orchestrator.client
+        ai_orchestrator.client = None
+
+    def tearDown(self):
+        ai_orchestrator.client = self._orig_client
+
+    def test_a_new_payroll_requirement_detailed_solution_no_unsolicited_promo(self):
+        """Test A: New requirement triggers comprehensive practical solution with zero unsolicited CALDIM pitch."""
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        reply = turn.get('reply', '')
+        self.assertGreater(len(reply.split()), 120)
+        self.assertIn('payroll', reply.lower())
+        self.assertIn('workflow', reply.lower())
+        self.assertIn('security', reply.lower())
+        self.assertNotIn('caltims', reply.lower())
+        self.assertNotEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+        qrs = turn.get('quick_replies', [])
+        self.assertTrue(3 <= len(qrs) <= 5)
+
+    def test_b_overtime_followup_contextual_without_repeating_overview(self):
+        """Test B: Overtime follow-up answers specifically without restarting discovery or dumping full HRMS overview."""
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "How does overtime calculation work?",
+        )
+        reply = turn.get('reply', '').lower()
+        self.assertEqual(turn.get('orchestration_intent'), 'FOLLOW_UP')
+        self.assertIn('overtime', reply)
+        self.assertTrue('approval' in reply or 'shift' in reply)
+        self.assertIn('audit', reply)
+        self.assertNotIn('market inspiration', reply)
+
+    def test_c_explicit_complete_payroll_process_step_by_step(self):
+        """Test C: Explicit step-by-step request delivers complete chronological payroll workflow."""
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Explain the complete payroll process step by step.",
+        )
+        reply = turn.get('reply', '').lower()
+        self.assertEqual(turn.get('orchestration_intent'), 'EXPLICIT_DETAILED_EXPLANATION')
+        self.assertIn('1.', reply)
+        self.assertTrue('statutory' in reply or 'deduction' in reply)
+        self.assertTrue('disbursement' in reply or 'payslip' in reply)
+
+    def test_d_new_warehouse_domain_switch_cleanly_preserves_prior_domain(self):
+        """Test D: Switching to warehouse inventory generates fresh warehouse solution without payroll contamination."""
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "I also need inventory management for my warehouse.",
+        )
+        reply = turn.get('reply', '').lower()
+        self.assertEqual(turn.get('orchestration_intent'), 'NEW_DOMAIN')
+        self.assertEqual(turn.get('domain'), 'warehouse')
+        self.assertIn('warehouse', reply)
+        self.assertIn('putaway', reply)
+        self.assertNotIn('payslip', reply)
+        self.assertNotIn('pf (provident fund)', reply)
+
+        # Multi-domain memory ledger in state.facts must preserve both domains
+        state = ConsultationState.objects.get(conversation=self.conversation)
+        domain_keys = {f.get('domain') for f in (state.facts or []) if isinstance(f, dict)}
+        self.assertIn('workforce', domain_keys)
+        self.assertIn('warehouse', domain_keys)
+
+    def test_e_and_f_contextual_suggestions_and_originating_message_execution(self):
+        """Tests E & F: Queue/views persist originating_message_id and route suggestion click contextually."""
+        from apps.conversations.queue_service import queue_service
+        from apps.conversations.models import ConversationMessage
+
+        payroll_turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        payroll_msg = ConversationMessage.objects.create(
+            conversation=self.conversation,
+            role='assistant',
+            content=payroll_turn.get('reply', ''),
+            metadata={
+                'quick_replies': payroll_turn.get('quick_replies', []),
+                'context_state': payroll_turn.get('context_state', {}),
+            },
+        )
+        q_item = queue_service.enqueue_message(
+            self.conversation,
+            "How does overtime calculation work?",
+            trigger_worker=False,
+            extra_user_metadata={'originating_message_id': str(payroll_msg.id), 'selected_suggestion': 'How does overtime calculation work?'},
+        )
+        self.assertEqual(q_item.user_message.metadata.get('originating_message_id'), str(payroll_msg.id))
+        t_resp = ai_orchestrator.process_turn(
+            self.conversation,
+            "How does overtime calculation work?",
+            originating_message_id=str(payroll_msg.id),
+        )
+        qrs = t_resp.get('quick_replies', [])
+        self.assertTrue(3 <= len(qrs) <= 5)
+        self.assertNotIn('Generate Proposal', qrs)
+
+    def test_g_caldim_product_recommendation_after_workforce_requirement(self):
+        """Test G: Explicit CALDIM product query maps accurately to verified CALTIMS/CALems."""
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Which CALDIM product supports this requirement?",
+        )
+        reply = turn.get('reply', '')
+        self.assertIn('caltims', reply.lower())
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+
+    def test_h_topic_combination_payroll_and_inventory(self):
+        """Test H: Integrating payroll and inventory retrieves multi-domain context and explains integration cleanly."""
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I also need inventory management for my warehouse.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "Can payroll and inventory be integrated?",
+        )
+        reply = turn.get('reply', '').lower()
+        self.assertEqual(turn.get('orchestration_intent'), 'TOPIC_COMBINATION')
+        self.assertIn('payroll', reply)
+        self.assertTrue('warehouse' in reply or 'inventory' in reply)
+        self.assertTrue('api' in reply or 'sync' in reply or 'cost center' in reply)
+
+    def test_history_retrieval_beyond_12_turns(self):
+        """Recent turns > 12 must NOT be dropped in favor of the oldest 12 turns."""
+        from apps.conversations.models import ConversationMessage
+
+        for idx in range(14):
+            ConversationMessage.objects.create(conversation=self.conversation, role='user', content=f"Old turn {idx}")
+            ConversationMessage.objects.create(conversation=self.conversation, role='assistant', content=f"Old answer {idx}")
+
+        ai_orchestrator.process_turn(
+            self.conversation,
+            "I need a timesheet and payroll management system for my organization.",
+        )
+        turn = ai_orchestrator.process_turn(
+            self.conversation,
+            "How does overtime calculation work?",
+        )
+        self.assertEqual(turn.get('orchestration_intent'), 'FOLLOW_UP')
+        self.assertIn('overtime', turn.get('reply', '').lower())
+
+
+
 
 
 

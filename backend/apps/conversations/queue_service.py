@@ -41,11 +41,20 @@ class ConversationQueueService:
     for visitor conversations, ensuring Turn N finishes before Turn N+1 begins.
     """
 
-    def enqueue_message(self, conversation: Conversation, user_text: str, attachments: list = None, idempotency_key: str = None, trigger_worker: bool = True) -> QueuedMessage:
+    def enqueue_message(
+        self,
+        conversation: Conversation,
+        user_text: str,
+        attachments: list = None,
+        idempotency_key: str = None,
+        trigger_worker: bool = True,
+        extra_user_metadata: dict = None,
+    ) -> QueuedMessage:
         """
         Atomically assigns sequence number, persists the user message, and creates the queued item.
         """
         attachments = attachments or []
+        extra_user_metadata = extra_user_metadata or {}
         user_text = user_text.strip()
 
         with transaction.atomic():
@@ -61,18 +70,48 @@ class ConversationQueueService:
                 if existing:
                     return existing
 
+            # Verify and link only uploaded documents belonging to this visitor & conversation
+            owned_docs = []
+            resolved_attachments = []
+            if attachments:
+                att_ids = [att['id'] if isinstance(att, dict) and 'id' in att else att for att in attachments]
+                owned_docs = list(UploadedDocument.objects.filter(id__in=att_ids, conversation=conv, visitor=conv.visitor))
+                for doc in owned_docs:
+                    resolved_attachments.append({
+                        'id': str(doc.id),
+                        'original_filename': doc.original_filename,
+                        'file_type': doc.normalized_mime_type,
+                        'file_extension': doc.file_extension,
+                        'file_size': doc.file_size,
+                        'file_size_formatted': doc.file_size_formatted,
+                        'download_url': f"/api/v1/uploads/documents/{doc.id}/download/",
+                        'is_image': doc.is_image,
+                        'text_summary': doc.text_summary,
+                        'extracted_text': doc.extracted_text,
+                        'validation_status': doc.validation_status,
+                        'processing_status': doc.processing_status,
+                        'created_at': doc.created_at.isoformat(),
+                    })
+
             # Persist user turn message immediately
+            user_meta = {'sequence_number': seq}
+            if resolved_attachments or attachments:
+                user_meta['user_attachments'] = resolved_attachments or attachments
+            if isinstance(extra_user_metadata, dict):
+                for mk, mv in extra_user_metadata.items():
+                    if mv is not None and mv != '':
+                        user_meta[mk] = mv
+
             user_msg = ConversationMessage.objects.create(
                 conversation=conv,
                 role='user',
                 content=user_text,
-                metadata={'user_attachments': attachments, 'sequence_number': seq} if attachments else {'sequence_number': seq}
+                metadata=user_meta
             )
 
-            # Associate any referenced uploaded documents with this specific message
-            if attachments:
-                att_ids = [att['id'] if isinstance(att, dict) and 'id' in att else att for att in attachments]
-                UploadedDocument.objects.filter(id__in=att_ids, conversation=conv).update(message=user_msg)
+            # Associate verified uploaded documents with this specific message
+            if owned_docs:
+                UploadedDocument.objects.filter(id__in=[d.id for d in owned_docs]).update(message=user_msg)
 
             # Determine initial queue position
             active_ahead = QueuedMessage.objects.filter(
@@ -174,7 +213,11 @@ class ConversationQueueService:
                 for attempt in range(item.max_retries):
                     try:
                         logger.info(f"Processing turn #{item.sequence_number} for conversation {conv.id} (attempt {attempt + 1})")
-                        ai_turn = ai_orchestrator.process_turn(conv, item.content)
+                        orig_id = (item.user_message.metadata or {}).get('originating_message_id') if item.user_message else None
+                        if orig_id:
+                            ai_turn = ai_orchestrator.process_turn(conv, item.content, originating_message_id=orig_id)
+                        else:
+                            ai_turn = ai_orchestrator.process_turn(conv, item.content)
 
                         # Explicit AI error handling (Requirements 8, 9, 10):
                         # Display clear error state with retry option. Never mark as completed when generation failed.
@@ -200,92 +243,19 @@ class ConversationQueueService:
                             item.save(update_fields=['status', 'error_message', 'completed_at', 'assistant_message', 'updated_at'])
                             break
 
-                        # 5. Extract state updates
-                        state, _ = ConsultationState.objects.get_or_create(conversation=conv)
-                        ctx = ai_turn.get('context_state', {})
-                        product_fit = ai_turn.get('product_fit', {})
-
-                        context_state = {
-                            'industry': ctx.get('industry') or state.discovered_industry or conv.visitor.industry,
-                            'current_focus': ctx.get('current_focus') or state.current_focus or 'Operational Analysis',
-                            'known_so_far': ctx.get('known_so_far') or state.known_so_far or 'Discussing requirements',
-                            'still_to_clarify': ctx.get('still_to_clarify') or state.still_to_clarify or 'Operational workflow',
-                            'stage': ai_turn.get('stage') or state.current_phase,
-                            'product_fit_status': product_fit.get('status') or state.product_fit_status or 'pending',
-                            'product_fit_title': product_fit.get('title') or state.product_fit_title or 'Pending discovery',
-                            'product_fit_message': product_fit.get('message') or state.product_fit_message or 'No product recommendation until requirements are clear.',
-                        }
-
-                        # Check roadmap
-                        roadmap_data = ai_turn.get('roadmap', {})
-                        if roadmap_data and roadmap_data.get('phases'):
-                            state.implementation_roadmap = roadmap_data['phases']
-                            state.save(update_fields=['implementation_roadmap', 'updated_at'])
-
-                        # Build assistant metadata
-                        metadata = {
-                            'sequence_number': item.sequence_number,
-                            'quick_replies': ai_turn.get('quick_replies', []),
-                            'phase': ai_turn.get('stage', 'discovery'),
-                            'context_state': context_state,
-                            'intent': ai_turn.get('intent', 'business_consultation'),
-                            'knowledge_sources': ai_turn.get('knowledge_sources', []),
-                        }
-
-                        if ai_turn.get('visual_inspection'):
-                            metadata['visual_inspection'] = ai_turn['visual_inspection']
-
-                        # Check for visual representation (Part 2)
-                        if ai_turn.get('visual_representation'):
-                            v_rep = ai_turn['visual_representation']
-                            if isinstance(v_rep, dict) and v_rep.get('should_generate') is not False:
-                                metadata['visual_representation'] = v_rep
-
-                        matched = product_fit.get('matched_products', [])
-                        if matched:
-                            metadata['recommendations'] = [{
-                                'product_name': p.get('product_name'),
-                                'fit_classification': p.get('fit_classification', 'direct_fit'),
-                                'fit_label': p.get('fit_classification', '').replace('_', ' ').title(),
-                                'rationale': p.get('rationale', ''),
-                                'evidence_points': p.get('evidence_points', []),
-                                'gaps': p.get('gaps', []),
-                                'requires_staff_review': p.get('requires_staff_review', False)
-                            } for p in matched]
-
-                        # Check for diagrams
-                        if ai_turn.get('diagram', {}).get('should_generate'):
-                            diag = ai_turn['diagram']
-                            metadata['diagram'] = {
-                                'title': diag.get('title', 'Optimized Architecture'),
-                                'diagram_type': diag.get('diagram_type', 'flowchart'),
-                                'summary': diag.get('summary', ''),
-                                'nodes': diag.get('nodes', []),
-                                'edges': diag.get('edges', [])
-                            }
-
-                        # Check for cost comparisons
-                        if ai_turn.get('cost_comparison', {}).get('should_include'):
-                            cost = ai_turn['cost_comparison']
-                            metadata['cost_comparison'] = cost
-                            metadata['chart'] = {
-                                'title': 'Cost & Investment Analysis',
-                                'chart_type': 'bar',
-                                'primary_label': 'Traditional Manual Process',
-                                'secondary_label': 'CALDIM Automated Solution',
-                                'unit': '₹ INR',
-                                'data': [
-                                    {'label': 'Initial Setup & Hardware', 'value': 200000, 'secondary_value': cost.get('tco_breakdown', {}).get('setup', 40000)},
-                                    {'label': 'Annual Operational Cost', 'value': cost.get('traditional_cost', 450000), 'secondary_value': cost.get('caldim_solution_cost', 220000)},
-                                    {'label': 'Estimated Net Annual Savings', 'value': 0, 'secondary_value': cost.get('annual_savings', 230000)},
-                                ]
-                            }
+                        # 5. Extract state updates and structured metadata
+                        user_msg = item.user_message
+                        metadata = self._apply_ai_turn_state_and_metadata(
+                            conv=conv,
+                            ai_turn=ai_turn,
+                            sequence_number=item.sequence_number,
+                            extra_metadata={
+                                'user_message_id': str(user_msg.id) if user_msg else None,
+                                'queued_id': str(item.id),
+                            },
+                        )
 
                         # 6. Persist completed AI response with strict idempotency
-                        user_msg = item.user_message
-                        metadata['user_message_id'] = str(user_msg.id) if user_msg else None
-                        metadata['queued_id'] = str(item.id)
-
                         existing_assistant = None
                         if user_msg:
                             existing_assistant = ConversationMessage.objects.filter(
@@ -321,6 +291,7 @@ class ConversationQueueService:
                             )
 
                         # Update dynamic conversation title & topic summary
+                        ctx = metadata.get('context_state', {})
                         new_title = ai_turn.get('conversation_title') or ctx.get('current_focus')
                         if new_title and (conv.title.startswith('New ') or 'Operations Consultation' in conv.title or conv.title == 'New Consultation'):
                             clean_t = new_title.strip()[:60]
@@ -353,12 +324,19 @@ class ConversationQueueService:
                     item.completed_at = timezone.now()
                     item.save(update_fields=['status', 'completed_at', 'updated_at'])
 
-                    # Create helpful fallback assistant turn so conversation is not stuck
+                    # Create explicit error assistant turn with Retry capability
                     fallback_msg = ConversationMessage.objects.create(
                         conversation=conv,
                         role='assistant',
-                        content="I encountered a momentary delay with the AI service while processing your request. Please click **Retry** or ask your next question.",
-                        metadata={'sequence_number': item.sequence_number, 'is_fallback': True}
+                        content="I encountered a momentary delay with the AI service while processing your request. Please click **Retry** below to regenerate the response.",
+                        metadata={
+                            'sequence_number': item.sequence_number,
+                            'is_fallback': True,
+                            'is_error': True,
+                            'can_retry': True,
+                            'queued_id': str(item.id),
+                            'quick_replies': [],
+                        }
                     )
                     item.assistant_message = fallback_msg
                     item.save(update_fields=['assistant_message'])
@@ -420,6 +398,167 @@ class ConversationQueueService:
             'processing_item_id': str(processing_item.id) if processing_item else None,
             'items': results
         }
+
+    def _apply_ai_turn_state_and_metadata(
+        self,
+        conv: Conversation,
+        ai_turn: dict,
+        sequence_number,
+        extra_metadata: dict = None,
+    ) -> dict:
+        """Updates ConsultationState from an AI turn and constructs canonical message metadata."""
+        state, _ = ConsultationState.objects.get_or_create(conversation=conv)
+        ctx = ai_turn.get('context_state', {}) or {}
+        product_fit = ai_turn.get('product_fit', {}) or {}
+
+        context_state = {
+            'industry': ctx.get('industry') or state.discovered_industry or conv.visitor.industry,
+            'current_focus': ctx.get('current_focus') or state.current_focus or 'Operational Analysis',
+            'known_so_far': ctx.get('known_so_far') or state.known_so_far or 'Discussing requirements',
+            'still_to_clarify': ctx.get('still_to_clarify') or state.still_to_clarify or 'Operational workflow',
+            'stage': ai_turn.get('stage') or state.current_phase,
+            'product_fit_status': product_fit.get('status') or state.product_fit_status or 'pending',
+            'product_fit_title': product_fit.get('title') or state.product_fit_title or 'Pending discovery',
+            'product_fit_message': product_fit.get('message') or state.product_fit_message or 'No product recommendation until requirements are clear.',
+        }
+
+        roadmap_data = ai_turn.get('roadmap', {})
+        if roadmap_data and roadmap_data.get('phases'):
+            state.implementation_roadmap = roadmap_data['phases']
+            state.save(update_fields=['implementation_roadmap', 'updated_at'])
+
+        metadata = {
+            'sequence_number': sequence_number,
+            'quick_replies': ai_turn.get('quick_replies', []),
+            'phase': ai_turn.get('stage', 'discovery'),
+            'context_state': context_state,
+            'intent': ai_turn.get('intent', 'business_consultation'),
+            'visitor_intent': ai_turn.get('visitor_intent'),
+            'visitor_category': ai_turn.get('visitor_category'),
+            'follow_up_offer_state': ai_turn.get('follow_up_offer_state'),
+            'knowledge_sources': ai_turn.get('knowledge_sources', []),
+        }
+
+        if ai_turn.get('visual_inspection'):
+            metadata['visual_inspection'] = ai_turn['visual_inspection']
+
+        if ai_turn.get('visual_representation'):
+            v_rep = ai_turn['visual_representation']
+            if isinstance(v_rep, dict) and v_rep.get('should_generate') is not False:
+                metadata['visual_representation'] = v_rep
+
+        matched = product_fit.get('matched_products', [])
+        if matched and product_fit.get('status') in ['fit_found', 'partial_fit', 'fit_with_customization']:
+            metadata['recommendations'] = [{
+                'product_name': p.get('product_name'),
+                'fit_classification': p.get('fit_classification', 'direct_fit'),
+                'fit_label': p.get('fit_classification', '').replace('_', ' ').title(),
+                'rationale': p.get('rationale', ''),
+                'evidence_points': p.get('evidence_points', []),
+                'gaps': p.get('gaps', []),
+                'requires_staff_review': p.get('requires_staff_review', False),
+            } for p in matched]
+
+        if ai_turn.get('diagram', {}).get('should_generate'):
+            diag = ai_turn['diagram']
+            metadata['diagram'] = {
+                'title': diag.get('title', 'Optimized Architecture'),
+                'diagram_type': diag.get('diagram_type', 'flowchart'),
+                'summary': diag.get('summary', ''),
+                'nodes': diag.get('nodes', []),
+                'edges': diag.get('edges', []),
+            }
+
+        if ai_turn.get('cost_comparison', {}).get('should_include'):
+            cost = ai_turn['cost_comparison']
+            metadata['cost_comparison'] = cost
+            metadata['chart'] = {
+                'title': 'Cost & Investment Analysis',
+                'chart_type': 'bar',
+                'primary_label': 'Traditional Manual Process',
+                'secondary_label': 'CALDIM Automated Solution',
+                'unit': '₹ INR',
+                'data': [
+                    {'label': 'Initial Setup & Hardware', 'value': 200000, 'secondary_value': cost.get('tco_breakdown', {}).get('setup', 40000)},
+                    {'label': 'Annual Operational Cost', 'value': cost.get('traditional_cost', 450000), 'secondary_value': cost.get('caldim_solution_cost', 220000)},
+                    {'label': 'Estimated Net Annual Savings', 'value': 0, 'secondary_value': cost.get('annual_savings', 230000)},
+                ],
+            }
+
+        if extra_metadata:
+            metadata.update(extra_metadata)
+
+        return metadata
+
+    def regenerate_assistant_message(self, conversation: Conversation, target_msg: ConversationMessage):
+        """
+        Regenerates an assistant response in place from its triggering user prompt.
+        Returns (updated_message, error_message, http_status).
+        """
+        if QueuedMessage.objects.filter(conversation=conversation, status__in=['queued', 'processing']).exists():
+            return None, 'A response is already being generated in this conversation. Please wait a moment.', 409
+
+        prev_meta = dict(target_msg.metadata or {})
+        user_msg = None
+        if prev_meta.get('user_message_id'):
+            user_msg = ConversationMessage.objects.filter(
+                id=prev_meta['user_message_id'],
+                conversation=conversation,
+                role='user',
+            ).first()
+        if not user_msg:
+            user_msg = (
+                ConversationMessage.objects.filter(
+                    conversation=conversation,
+                    role='user',
+                    created_at__lte=target_msg.created_at,
+                )
+                .order_by('-created_at')
+                .first()
+            )
+        if not user_msg:
+            return None, 'Cannot regenerate an initial welcome greeting without a preceding user prompt.', 400
+
+        conv_lock = get_conversation_lock(str(conversation.id))
+        if not conv_lock.acquire(blocking=True, timeout=60):
+            return None, 'Conversation is currently busy. Please try again shortly.', 409
+
+        try:
+            safe_db_op(lambda: Conversation.objects.filter(id=conversation.id).update(is_processing_turn=True))
+            ai_turn = ai_orchestrator.process_turn(
+                conversation,
+                user_msg.content,
+                exclude_message_ids=[target_msg.id],
+            )
+            if not ai_turn or ai_turn.get('is_error'):
+                err_msg = (ai_turn or {}).get('error_message') or 'AI service is temporarily unavailable. Please try again.'
+                return None, err_msg, 503
+
+            seq_num = prev_meta.get('sequence_number') or (user_msg.metadata or {}).get('sequence_number')
+            new_meta = self._apply_ai_turn_state_and_metadata(
+                conv=conversation,
+                ai_turn=ai_turn,
+                sequence_number=seq_num,
+                extra_metadata={
+                    'user_message_id': str(user_msg.id),
+                    **({'queued_id': prev_meta['queued_id']} if prev_meta.get('queued_id') else {}),
+                    'regenerated_at': timezone.now().isoformat(),
+                    'regenerate_count': int(prev_meta.get('regenerate_count') or 0) + 1,
+                },
+            )
+            # Clear stale rating flags on regenerated reply
+            new_meta.pop('feedback', None)
+
+            target_msg.content = ai_turn.get('reply') or target_msg.content
+            target_msg.metadata = new_meta
+            target_msg.save(update_fields=['content', 'metadata', 'updated_at'])
+            return target_msg, None, 200
+        except Exception as exc:
+            logger.error(f"Regenerate failed for message {target_msg.id}: {exc}")
+            return None, f'Unable to regenerate response: {exc}', 503
+        finally:
+            safe_db_op(lambda: Conversation.objects.filter(id=conversation.id).update(is_processing_turn=False))
+            conv_lock.release()
 
     def retry_queued_message(self, queued_id: str) -> bool:
         """Re-enqueues a failed message to re-execute in FIFO order."""

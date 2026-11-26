@@ -9,10 +9,27 @@ class Conversation(BaseModel):
         ('completed', 'Completed'),
         ('archived', 'Archived'),
     )
+    COMPLETION_STATE_CHOICES = (
+        ('active', 'Active'),
+        ('completed_anonymous', 'Completed - Anonymous'),
+        ('completed_academic', 'Completed - Academic / General'),
+        ('completed_business_no_followup', 'Completed - Business No Follow-Up'),
+        ('completed_business_verified', 'Completed - Business Contact Captured'),
+    )
+    FOLLOW_UP_OFFER_CHOICES = (
+        ('not_offered', 'Not Offered'),
+        ('offered', 'Offered'),
+        ('accepted', 'Accepted'),
+        ('declined', 'Declined'),
+    )
     visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='conversations')
     session = models.ForeignKey(VisitorSession, on_delete=models.SET_NULL, null=True, blank=True, related_name='conversations')
     title = models.CharField(max_length=255, default='Business Operations Consultation')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    completion_state = models.CharField(max_length=40, choices=COMPLETION_STATE_CHOICES, default='active')
+    follow_up_offer_state = models.CharField(max_length=20, choices=FOLLOW_UP_OFFER_CHOICES, default='not_offered')
+    intent_summary = models.CharField(max_length=100, blank=True, default='')
+    completed_at = models.DateTimeField(null=True, blank=True)
     topic_summary = models.TextField(blank=True, default='')
     
     # FIFO Queue and Serialization Tracking

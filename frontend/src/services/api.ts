@@ -14,6 +14,12 @@ import {
   CommandCenterEmail,
   ApiLimitDetails,
   ExpoConfigData,
+  ExpoEventDayConfig,
+  PublicAccessConfigData,
+  RegistrationAnalyticsData,
+  RegistrationFieldConfig,
+  RegistrationMode,
+  VisitorRegistrationItem,
   ConversationQueueStatus
 } from '../types';
 
@@ -170,7 +176,17 @@ class ApiService {
   }
 
   // --- Auth & OTP ---
-  async requestOtp(mobileOrEmail: string, intent: 'register' | 'return_visit' = 'return_visit'): Promise<{ success: boolean; message: string; test_otp?: string; cooldown_seconds?: number; is_registered?: boolean }> {
+  async requestOtp(
+    mobileOrEmail: string,
+    intent: 'register' | 'return_visit' | 'registered_auth' | 'scheduled_auth' = 'return_visit'
+  ): Promise<{
+    success: boolean;
+    message: string;
+    test_otp?: string;
+    dev_otp?: string;
+    cooldown_seconds?: number;
+    is_registered?: boolean;
+  }> {
     const res = await fetch(`${API_BASE}/auth/otp/request/`, {
       method: 'POST',
       headers: this.getHeaders(),
@@ -179,7 +195,23 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async verifyOtp(mobileOrEmail: string, otp: string, intent: 'register' | 'return_visit' = 'return_visit'): Promise<{ success: boolean; session_token?: string; visitor?: Visitor; error?: string }> {
+  async verifyOtp(
+    mobileOrEmail: string,
+    otp: string,
+    intent: 'register' | 'return_visit' | 'registered_auth' | 'scheduled_auth' = 'return_visit'
+  ): Promise<{
+    success: boolean;
+    session_token?: string;
+    visitor?: Visitor;
+    session?: VisitorSession;
+    is_existing_visitor?: boolean;
+    requires_registration?: boolean;
+    registration_fields?: RegistrationFieldConfig[];
+    active_conversation_id?: string | null;
+    conversations_count?: number;
+    message?: string;
+    error?: string;
+  }> {
     const res = await fetch(`${API_BASE}/auth/otp/verify/`, {
       method: 'POST',
       headers: this.getHeaders(),
@@ -188,7 +220,85 @@ class ApiService {
     return this.parseResponse(res);
   }
 
+  async completeScheduledProfile(payload: Record<string, any>): Promise<{
+    success: boolean;
+    visitor: Visitor;
+    field_values: Record<string, string>;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/profile/complete/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
   // --- Visitor Onboarding ---
+  async startAnonymousSession(): Promise<{
+    success: boolean;
+    visitor: Visitor;
+    session: VisitorSession;
+    conversation_id: string;
+    greeting: string;
+  }> {
+    const res = await fetch(`${API_BASE}/sessions/anonymous/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({})
+    });
+    return this.parseResponse(res);
+  }
+
+  async upgradeVisitorContact(payload: {
+    full_name: string;
+    company_name?: string;
+    industry?: string;
+    designation?: string;
+    email?: string;
+    mobile?: string;
+    preferred_contact_method?: string;
+    conversation_id?: string;
+    consent_storage?: boolean;
+    consent_followup: boolean;
+    consent_email?: boolean;
+    consent_marketing?: boolean;
+    policy_version?: string;
+  }): Promise<{
+    success: boolean;
+    visitor: Visitor;
+    email_verification_status: string;
+    message: string;
+  }> {
+    const res = await fetch(`${API_BASE}/visitors/upgrade-contact/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
+  async submitFollowUpDecision(conversationId: string, decision: 'accept' | 'decline'): Promise<{
+    success: boolean;
+    follow_up_offer_state: 'not_offered' | 'offered' | 'accepted' | 'declined';
+    message?: string;
+  }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/followup-decision/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ decision })
+    });
+    return this.parseResponse(res);
+  }
+
+  async completeConsultation(conversationId: string): Promise<import('../types').ConversationCompletionResult> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/complete/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({})
+    });
+    return this.parseResponse(res);
+  }
+
   async registerVisitor(data: VisitorRegistrationData): Promise<{ success: boolean; visitor: Visitor; session: VisitorSession; session_token: string }> {
     const res = await fetch(`${API_BASE}/visitors/register/`, {
       method: 'POST',
@@ -257,17 +367,28 @@ class ApiService {
     message: string, 
     attachments: any[] = [], 
     idempotencyKey?: string,
-    waitSeconds: number = 6.0
+    waitSeconds: number = 6.0,
+    options?: {
+      originatingMessageId?: string;
+      selectedSuggestion?: string;
+    }
   ): Promise<{ status: number; data: any }> {
+    const payload: Record<string, any> = {
+      message,
+      attachments,
+      idempotency_key: idempotencyKey,
+      wait_seconds: waitSeconds,
+    };
+    if (options?.originatingMessageId) {
+      payload.originating_message_id = options.originatingMessageId;
+    }
+    if (options?.selectedSuggestion) {
+      payload.selected_suggestion = options.selectedSuggestion;
+    }
     const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/`, {
       method: 'POST',
       headers: this.getHeaders(),
-      body: JSON.stringify({ 
-        message, 
-        attachments,
-        idempotency_key: idempotencyKey,
-        wait_seconds: waitSeconds
-      })
+      body: JSON.stringify(payload)
     });
     let data: any = null;
     const contentType = res.headers.get('content-type') || '';
@@ -322,6 +443,168 @@ class ApiService {
       body: JSON.stringify({ title })
     });
     return this.parseResponse(res);
+  }
+
+  async submitMessageFeedback(
+    conversationId: string,
+    messageId: string,
+    feedback: 'helpful' | 'not_helpful' | null
+  ): Promise<{ success: boolean; message_feedback?: { message_id: string; feedback: 'helpful' | 'not_helpful' | null } }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ message_feedback: { message_id: messageId, feedback } })
+    });
+    return this.parseResponse(res);
+  }
+
+  async regenerateMessage(
+    conversationId: string,
+    messageId: string
+  ): Promise<ConversationMessage> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/regenerate/`, {
+      method: 'POST',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  /**
+   * Resolves a backend API/media path against the configured backend API origin.
+   */
+  resolveBackendUrl(pathOrUrl: string): string {
+    if (!pathOrUrl) return '';
+    if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith('blob:') || pathOrUrl.startsWith('data:')) {
+      return pathOrUrl;
+    }
+    const baseWithoutSuffix = API_BASE.replace(/\/api\/v1\/?$/, '');
+    const normalizedPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+    return `${baseWithoutSuffix}${normalizedPath}`;
+  }
+
+  /**
+   * Securely fetches binary files (PDFs, images, etc.) using session/staff auth headers
+   * without placing credentials into URLs.
+   */
+  async fetchAuthenticatedFile(
+    pathOrUrl: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<{ blob: Blob; contentType: string }> {
+    const targetUrl = this.resolveBackendUrl(pathOrUrl);
+    if (!targetUrl) {
+      const err: any = new Error('Document retrieval URL is missing.');
+      err.code = 'MISSING_URL';
+      throw err;
+    }
+
+    const controller = new AbortController();
+    const timeoutMs = options?.timeoutMs ?? 25000;
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const onExternalAbort = () => controller.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(timer);
+        const abortErr: any = new Error('Request aborted');
+        abortErr.code = 'ABORTED';
+        throw abortErr;
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      const headers = { ...this.getHeaders() };
+      delete headers['Content-Type'];
+
+      const res = await fetch(targetUrl, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (!res.ok) {
+        let serverDetail = '';
+        if (contentType.includes('application/json')) {
+          try {
+            const j = await res.json();
+            serverDetail = j.error || j.detail || j.message || '';
+          } catch {}
+        }
+        if (res.status === 401 || res.status === 403) {
+          const authErr: any = new Error(serverDetail || 'Unauthorized or expired access to this document.');
+          authErr.code = 'UNAUTHORIZED';
+          authErr.status = res.status;
+          throw authErr;
+        }
+        if (res.status === 404) {
+          const notFoundErr: any = new Error(serverDetail || 'Document file was not found on server storage.');
+          notFoundErr.code = 'NOT_FOUND';
+          notFoundErr.status = res.status;
+          throw notFoundErr;
+        }
+        const httpErr: any = new Error(serverDetail || `Failed to load document (HTTP ${res.status}).`);
+        httpErr.code = 'HTTP_ERROR';
+        httpErr.status = res.status;
+        throw httpErr;
+      }
+
+      if (contentType.includes('text/html')) {
+        const htmlErr: any = new Error('Received HTML page instead of binary file from server.');
+        htmlErr.code = 'INVALID_RESPONSE';
+        throw htmlErr;
+      }
+
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) {
+        const emptyErr: any = new Error('The file returned by the server is empty (0 bytes).');
+        emptyErr.code = 'EMPTY_FILE';
+        throw emptyErr;
+      }
+
+      return { blob, contentType: contentType || blob.type || 'application/octet-stream' };
+    } catch (err: any) {
+      if (err?.code) throw err;
+      if (timedOut) {
+        const timeoutErr: any = new Error('Document download timed out. Please retry.');
+        timeoutErr.code = 'TIMEOUT';
+        throw timeoutErr;
+      }
+      if (err?.name === 'AbortError') {
+        const abortErr: any = new Error('Request aborted');
+        abortErr.code = 'ABORTED';
+        throw abortErr;
+      }
+      const netErr: any = new Error('Network error while retrieving file. Check backend connectivity.');
+      netErr.code = 'NETWORK';
+      throw netErr;
+    } finally {
+      clearTimeout(timer);
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  }
+
+  async downloadAuthenticatedDocument(pathOrUrl: string, filename: string): Promise<void> {
+    const { blob } = await this.fetchAuthenticatedFile(pathOrUrl);
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename || 'document';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
   }
 
   async deleteConversation(conversationId: string): Promise<{ success: boolean; message: string }> {
@@ -394,7 +677,7 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async getDashboardVisitors(params?: { search?: string; industry?: string; page?: number; page_size?: number }): Promise<{
+  async getDashboardVisitors(params?: { search?: string; industry?: string; status?: string; expo_day?: string; page?: number; page_size?: number }): Promise<{
     count: number;
     page: number;
     page_size: number;
@@ -404,6 +687,8 @@ class ApiService {
     const query = new URLSearchParams();
     if (params?.search) query.append('search', params.search);
     if (params?.industry) query.append('industry', params.industry);
+    if (params?.status) query.append('status', params.status);
+    if (params?.expo_day) query.append('expo_day', params.expo_day);
     if (params?.page) query.append('page', params.page.toString());
     if (params?.page_size) query.append('page_size', params.page_size.toString());
 
@@ -610,7 +895,7 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async updateExpoConfig(data: Partial<ExpoConfigData>): Promise<{ success: boolean; message: string }> {
+  async updateExpoConfig(data: Partial<ExpoConfigData>): Promise<{ success: boolean; message: string; config?: PublicAccessConfigData }> {
     const res = await fetch(`${API_BASE}/dashboard/expo-config/`, {
       method: 'PATCH',
       headers: this.getHeaders(),
@@ -619,8 +904,298 @@ class ApiService {
     return this.parseResponse(res);
   }
 
+  // --- Dynamic Expo Access Mode & Registration ---
+  async getActiveAccessMode(eventSlug?: string): Promise<{
+    event_id: string;
+    event_name: string;
+    event_slug: string;
+    timezone: string;
+    current_day_number: number | null;
+    registration_mode: RegistrationMode;
+    require_otp_verification: boolean;
+    qr_entry_enabled: boolean;
+    instructions: string;
+  }> {
+    const query = eventSlug ? `?event=${encodeURIComponent(eventSlug)}` : '';
+    const res = await fetch(`${API_BASE}/expo/access-mode/${query}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getPublicAccessConfig(eventSlug?: string): Promise<PublicAccessConfigData> {
+    const query = eventSlug ? `?event=${encodeURIComponent(eventSlug)}` : '';
+    const res = await fetch(`${API_BASE}/expo/access-config/${query}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getPublicEventDays(eventSlug?: string): Promise<{ event_id: string; event_name: string; timezone: string; days: ExpoEventDayConfig[] }> {
+    const query = eventSlug ? `?event=${encodeURIComponent(eventSlug)}` : '';
+    const res = await fetch(`${API_BASE}/expo/days/${query}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async createScheduledRegistration(payload: Record<string, any>): Promise<{
+    success: boolean;
+    is_returning?: boolean;
+    registration: VisitorRegistrationItem;
+    visitor: Visitor;
+    session: VisitorSession;
+    conversation_id: string;
+    greeting: string;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/registrations/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
+  async cancelVisitorRegistration(registrationId: string, reason?: string): Promise<{ success: boolean; registration: VisitorRegistrationItem }> {
+    const res = await fetch(`${API_BASE}/expo/registrations/${registrationId}/cancel/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason: reason || '' })
+    });
+    return this.parseResponse(res);
+  }
+
+  async createQrEntry(eventSlug?: string): Promise<{
+    success: boolean;
+    channel_token: string;
+    entry_url: string;
+    qr_code_data_url: string;
+    registration_mode: RegistrationMode;
+    event_name: string;
+    event_slug: string;
+    expires_at: string;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/qr-entry/create/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(eventSlug ? { event_slug: eventSlug } : {})
+    });
+    return this.parseResponse(res);
+  }
+
+  async getQrEntryStatus(channelToken: string): Promise<{
+    channel_token: string;
+    status: 'waiting' | 'scanned' | 'completed' | 'expired';
+    registration_mode: RegistrationMode;
+    event_name: string;
+    event_slug: string;
+    expires_at: string;
+    visitor?: Visitor;
+    session?: VisitorSession;
+    conversation_id?: string;
+    greeting?: string;
+    registration?: VisitorRegistrationItem;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/qr-entry/${channelToken}/status/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async connectQrEntry(channelToken: string): Promise<{
+    success: boolean;
+    status: string;
+    registration_mode: RegistrationMode;
+    event_name: string;
+    event_slug: string;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/qr-entry/${channelToken}/connect/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({})
+    });
+    return this.parseResponse(res);
+  }
+
+  async completeQrWalkIn(channelToken: string, eventSlug?: string): Promise<{
+    success: boolean;
+    visitor: Visitor;
+    session: VisitorSession;
+    conversation_id: string;
+    greeting: string;
+  }> {
+    const res = await fetch(`${API_BASE}/expo/qr-entry/${channelToken}/complete-walkin/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(eventSlug ? { event_slug: eventSlug } : {})
+    });
+    return this.parseResponse(res);
+  }
+
+  // --- Admin Expo Schedule, Fields & Registration Analytics ---
+  async getAdminAccessConfig(): Promise<PublicAccessConfigData> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-access-config/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateAdminAccessConfig(payload: Record<string, any>): Promise<{ success: boolean; message: string; config: PublicAccessConfigData }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-access-config/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
+  async createAdminExpoDay(payload: { day_number?: number; date?: string | null; theme: string; is_current?: boolean }): Promise<{ success: boolean; day: ExpoEventDayConfig }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-days/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateAdminExpoDay(dayId: string, payload: Partial<ExpoEventDayConfig>): Promise<{ success: boolean; day: ExpoEventDayConfig }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-days/${dayId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return this.parseResponse(res);
+  }
+
+  async deleteAdminExpoDay(dayId: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-days/${dayId}/`, {
+      method: 'DELETE',
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateAdminRegistrationFields(fields: RegistrationFieldConfig[]): Promise<{ success: boolean; message: string; fields: RegistrationFieldConfig[] }> {
+    const res = await fetch(`${API_BASE}/dashboard/expo-fields/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ fields })
+    });
+    return this.parseResponse(res);
+  }
+
+  async getAdminRegistrations(params?: {
+    dayNumber?: string | number;
+    status?: string;
+    registrationMode?: string;
+    search?: string;
+  }): Promise<{ count: number; results: VisitorRegistrationItem[] }> {
+    const query = new URLSearchParams();
+    if (params?.dayNumber !== undefined) query.append('day_number', String(params.dayNumber));
+    if (params?.status) query.append('status', params.status);
+    if (params?.registrationMode) query.append('registration_mode', params.registrationMode);
+    if (params?.search) query.append('search', params.search);
+    const res = await fetch(`${API_BASE}/dashboard/registrations/?${query.toString()}`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getAdminRegistrationAnalytics(dayNumber: string | number = 'all'): Promise<RegistrationAnalyticsData> {
+    const res = await fetch(`${API_BASE}/dashboard/registrations/analytics/?day_number=${encodeURIComponent(String(dayNumber))}`, {
+      headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async cancelAdminRegistration(registrationId: string, reason?: string): Promise<{ success: boolean; registration: VisitorRegistrationItem }> {
+    const res = await fetch(`${API_BASE}/dashboard/registrations/${registrationId}/cancel/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason: reason || 'Cancelled by administrator' })
+    });
+    return this.parseResponse(res);
+  }
+
   getReportsExportUrl(type: string = 'leads', format: 'csv' | 'json' = 'csv'): string {
-    return `${API_BASE}/dashboard/export/?type=${type}&format=${format}`;
+    const normalizedType = type === 'api_usage' ? 'api' : type;
+    return `${API_BASE}/dashboard/export/?type=${encodeURIComponent(normalizedType)}&format=${format}`;
+  }
+
+  /**
+   * Downloads an authenticated Command Center report using staff headers.
+   * For JSON exports, parses the verified CSV export stream so full datasets
+   * are exported cleanly while recording an ExportAuditLog entry.
+   */
+  async downloadDashboardExport(type: string = 'leads', format: 'csv' | 'json' = 'csv'): Promise<void> {
+    const normalizedType = type === 'api_usage' ? 'api' : type;
+    const url = `${API_BASE}/dashboard/export/?type=${encodeURIComponent(normalizedType)}&format=csv`;
+    const headers = { ...this.getHeaders() };
+    delete headers['Content-Type'];
+
+    const res = await fetch(url, { method: 'GET', headers });
+    if (!res.ok) {
+      let detail = `Export failed (HTTP ${res.status})`;
+      try {
+        const j = await res.json();
+        detail = j.error || j.detail || j.message || detail;
+      } catch {}
+      throw new Error(detail);
+    }
+
+    const csvText = await res.text();
+    let blob: Blob;
+    let filename = `CALDIM_${normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1)}_Report.${format}`;
+
+    if (format === 'json') {
+      const rows: string[][] = [];
+      let row: string[] = [];
+      let field = '';
+      let inQuotes = false;
+      for (let i = 0; i < csvText.length; i++) {
+        const ch = csvText[i];
+        const next = csvText[i + 1];
+        if (inQuotes) {
+          if (ch === '"' && next === '"') {
+            field += '"';
+            i++;
+          } else if (ch === '"') {
+            inQuotes = false;
+          } else {
+            field += ch;
+          }
+        } else if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          row.push(field);
+          field = '';
+        } else if (ch === '\r' || ch === '\n') {
+          if (ch === '\r' && next === '\n') i++;
+          row.push(field);
+          if (row.some((cell) => cell.length > 0)) rows.push(row);
+          row = [];
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field);
+        if (row.some((cell) => cell.length > 0)) rows.push(row);
+      }
+
+      const [header = [], ...dataRows] = rows;
+      const jsonRecords = dataRows.map((cols) => {
+        const obj: Record<string, string> = {};
+        header.forEach((h, idx) => {
+          obj[h] = cols[idx] ?? '';
+        });
+        return obj;
+      });
+      blob = new Blob([JSON.stringify(jsonRecords, null, 2)], { type: 'application/json;charset=utf-8' });
+    } else {
+      blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    }
   }
 
   // --- QR Mobile & Desktop File Uploads ---

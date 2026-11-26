@@ -1,42 +1,84 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Plus, 
-  Search, 
-  Star, 
-  MessageSquare, 
-  Layers, 
-  Factory, 
-  Cog, 
-  Wrench, 
-  Database, 
-  Trash2, 
-  Edit2, 
-  Check, 
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  Plus,
+  Search,
+  Star,
+  MessageSquare,
+  Layers,
+  Factory,
+  Users,
+  Wrench,
+  Database,
+  Trash2,
+  Edit2,
+  Check,
   X,
   ChevronsLeft,
   ChevronsRight,
   Zap,
-  Bot
+  Bot,
+  History,
+  MoreVertical,
+  ArrowRight,
+  Loader2,
 } from 'lucide-react';
 import type { ConversationListItem } from '../../types';
 import { api, formatLocalTimestamp } from '../../services/api';
+import caldimLogoDark from '../../assets/caldim_logo_dark.png';
+import prodEnterpriseDesk from '../../assets/prod_enterprise_desk.jpg';
 
-interface ChatHistorySidebarProps {
+export interface ChatHistorySidebarProps {
   currentConversationId: string;
+  visitorId?: string;
+  refreshTrigger?: number;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
   onSelectTab?: (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}
+
+type TimeframeFilter = 'all' | 'today' | 'this_week' | 'earlier';
+
+const TIMEFRAME_FILTERS: { id: TimeframeFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'today', label: 'Today' },
+  { id: 'this_week', label: 'This Week' },
+  { id: 'earlier', label: 'Earlier' },
+];
+
+function stripMarkdownPreview(raw?: string | null): string {
+  if (!raw) return 'No messages yet';
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__|\*|_|~~)/g, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'No messages yet';
 }
 
 export const ChatHistorySidebar: React.FC<ChatHistorySidebarProps> = ({
   currentConversationId,
+  visitorId,
+  refreshTrigger = 0,
   onSelectConversation,
   onNewChat,
+  onSelectTab,
   isCollapsed: controlledCollapsed,
-  onToggleCollapse
+  onToggleCollapse,
+  isMobileOpen = false,
+  onCloseMobile,
 }) => {
+  const storageScope = visitorId || 'default';
+  const starredStorageKey = `caldim_starred_convs_${storageScope}`;
+
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('caldim_chat_sidebar_collapsed') === 'true';
@@ -55,30 +97,59 @@ export const ChatHistorySidebar: React.FC<ChatHistorySidebarProps> = ({
       setInternalCollapsed(next);
       try {
         localStorage.setItem('caldim_chat_sidebar_collapsed', String(next));
-      } catch {}
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
     }
   };
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTimeframe, setActiveTimeframe] = useState<'all' | 'today' | 'this_week' | 'earlier'>('all');
+  const [activeTimeframe, setActiveTimeframe] = useState<TimeframeFilter>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [starredIds, setStarredIds] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem('caldim_starred_convs');
+      const saved = localStorage.getItem(starredStorageKey);
       return saved ? new Set(JSON.parse(saved)) : new Set();
     } catch {
       return new Set();
     }
   });
 
-  const toggleStar = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setStarredIds(prev => {
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync starred IDs when active visitor changes
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(starredStorageKey);
+      setStarredIds(saved ? new Set(JSON.parse(saved)) : new Set());
+    } catch {
+      setStarredIds(new Set());
+    }
+  }, [starredStorageKey]);
+
+  // Close open row menu on outside pointerdown
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [openMenuId]);
+
+  const toggleStar = (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setStarredIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
         next.delete(id);
@@ -86,114 +157,159 @@ export const ChatHistorySidebar: React.FC<ChatHistorySidebarProps> = ({
         next.add(id);
       }
       try {
-        localStorage.setItem('caldim_starred_convs', JSON.stringify(Array.from(next)));
-      } catch (err) {
-        console.error('Failed to save starred:', err);
+        localStorage.setItem(starredStorageKey, JSON.stringify(Array.from(next)));
+      } catch {
+        // Ignore storage quota issues
       }
       return next;
     });
   };
 
-  // Load conversations from backend
-  const fetchConversations = async (resetPage = false) => {
-    try {
-      setLoading(true);
-      const currentPage = resetPage ? 1 : page;
-      const res = await api.getConversations({
-        search: searchQuery,
-        timeframe: activeTimeframe,
-        page: currentPage,
-        page_size: 20
-      });
+  const fetchConversations = useCallback(
+    async (resetPage = false, explicitPage?: number) => {
+      const targetPage = explicitPage ?? (resetPage ? 1 : page);
+      try {
+        setLoading(true);
+        const res = await api.getConversations({
+          search: searchQuery.trim() || undefined,
+          timeframe: activeTimeframe,
+          page: targetPage,
+          page_size: 20,
+        });
 
-      if (res && res.results) {
-        if (resetPage) {
-          setConversations(res.results);
-          setPage(1);
-        } else {
-          setConversations(prev => {
-            const existingIds = new Set(prev.map(c => c.id));
-            const newItems = res.results.filter(r => !existingIds.has(r.id));
-            return [...prev, ...newItems];
-          });
+        if (res && Array.isArray(res.results)) {
+          if (resetPage) {
+            setConversations(res.results);
+            setPage(1);
+          } else {
+            setConversations((prev) => {
+              const existingIds = new Set(prev.map((c) => c.id));
+              const newItems = res.results.filter((r) => !existingIds.has(r.id));
+              return [...prev, ...newItems];
+            });
+            setPage(targetPage);
+          }
+          setHasMore(Boolean(res.has_more));
         }
-        setHasMore(res.has_more);
+      } catch (err) {
+        console.error('Failed to fetch conversations:', err);
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error('Failed to fetch conversations:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [searchQuery, activeTimeframe, page]
+  );
 
   useEffect(() => {
     const delayDebounce = setTimeout(() => {
-      fetchConversations(true);
-    }, 250);
+      fetchConversations(true, 1);
+    }, 220);
     return () => clearTimeout(delayDebounce);
-  }, [searchQuery, activeTimeframe]);
+  }, [searchQuery, activeTimeframe, currentConversationId, refreshTrigger]);
 
-  // Handle renaming
-  const handleRename = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!editingTitle.trim()) return;
+  const handleRenameSubmit = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setEditingId(null);
+      return;
+    }
 
     try {
-      await api.renameConversation(id, editingTitle.trim());
-      setConversations(prev => prev.map(c => c.id === id ? { ...c, title: editingTitle.trim() } : c));
+      setActionBusyId(id);
+      await api.renameConversation(id, trimmed);
+      setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, title: trimmed } : c)));
       setEditingId(null);
     } catch (err) {
       console.error('Failed to rename conversation:', err);
+    } finally {
+      setActionBusyId(null);
     }
   };
 
-  // Handle deletion
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
+  const handleDeleteConfirmed = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm('Are you sure you want to delete this consultation history?')) return;
-
     try {
+      setActionBusyId(id);
       await api.deleteConversation(id);
-      setConversations(prev => prev.filter(c => c.id !== id));
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      setConfirmDeleteId(null);
+      setOpenMenuId(null);
       if (id === currentConversationId) {
         onNewChat();
       }
     } catch (err) {
       console.error('Failed to delete conversation:', err);
+    } finally {
+      setActionBusyId(null);
     }
   };
 
-  // Format date grouping helper
   const formatTimestamp = (dateStr?: string) => {
     if (!dateStr) return 'Recently';
     return formatLocalTimestamp(dateStr);
   };
 
-  // Icon mapping helper based on domain/topic
   const getDomainIcon = (title: string = '', topic: string = '') => {
     const combined = `${title} ${topic}`.toLowerCase();
-    if (combined.includes('warehouse') || combined.includes('wms') || combined.includes('inventory') || combined.includes('dispatch')) {
-      return <Layers className="w-4 h-4 text-[#126D65]" />;
+    if (
+      combined.includes('warehouse') ||
+      combined.includes('wms') ||
+      combined.includes('inventory') ||
+      combined.includes('logistics') ||
+      combined.includes('dispatch')
+    ) {
+      return <Layers className="w-4 h-4 text-[#0F523C]" />;
     }
-    if (combined.includes('workforce') || combined.includes('payroll') || combined.includes('attendance') || combined.includes('timesheet')) {
-      return <Cog className="w-4 h-4 text-emerald-600" />;
+    if (
+      combined.includes('workforce') ||
+      combined.includes('payroll') ||
+      combined.includes('attendance') ||
+      combined.includes('timesheet') ||
+      combined.includes('caltims')
+    ) {
+      return <Users className="w-4 h-4 text-[#126D65]" />;
     }
-    if (combined.includes('maintenance') || combined.includes('machine') || combined.includes('uptime') || combined.includes('cmms')) {
-      return <Wrench className="w-4 h-4 text-amber-600" />;
+    if (
+      combined.includes('maintenance') ||
+      combined.includes('machine') ||
+      combined.includes('uptime') ||
+      combined.includes('asset') ||
+      combined.includes('cmms')
+    ) {
+      return <Wrench className="w-4 h-4 text-[#0B3D2E]" />;
     }
-    if (combined.includes('energy') || combined.includes('power') || combined.includes('ems') || combined.includes('carbon')) {
-      return <Zap className="w-4 h-4 text-cyan-600" />;
+    if (
+      combined.includes('energy') ||
+      combined.includes('power') ||
+      combined.includes('ems') ||
+      combined.includes('carbon') ||
+      combined.includes('calems')
+    ) {
+      return <Zap className="w-4 h-4 text-[#126D65]" />;
     }
-    if (combined.includes('production') || combined.includes('bottleneck') || combined.includes('manufacturing')) {
-      return <Factory className="w-4 h-4 text-teal-600" />;
+    if (
+      combined.includes('production') ||
+      combined.includes('bottleneck') ||
+      combined.includes('manufacturing') ||
+      combined.includes('shopfloor') ||
+      combined.includes('ped') ||
+      combined.includes('material handling')
+    ) {
+      return <Factory className="w-4 h-4 text-[#0B3D2E]" />;
     }
-    if (combined.includes('erp') || combined.includes('integration') || combined.includes('sync') || combined.includes('sap')) {
-      return <Database className="w-4 h-4 text-blue-600" />;
+    if (
+      combined.includes('erp') ||
+      combined.includes('procurement') ||
+      combined.includes('calbuy') ||
+      combined.includes('vendor') ||
+      combined.includes('sync')
+    ) {
+      return <Database className="w-4 h-4 text-[#126D65]" />;
     }
-    return <MessageSquare className="w-4 h-4 text-[#126D65]" />;
+    return <MessageSquare className="w-4 h-4 text-[#0F523C]" />;
   };
 
-  // Sort: starred first, then chronological
   const displayConversations = [...conversations].sort((a, b) => {
     const aStarred = starredIds.has(a.id);
     const bStarred = starredIds.has(b.id);
@@ -202,315 +318,483 @@ export const ChatHistorySidebar: React.FC<ChatHistorySidebarProps> = ({
     return 0;
   });
 
-  // COLLAPSED VIEW
-  if (isCollapsed) {
+  const handleSelectRow = (id: string) => {
+    setOpenMenuId(null);
+    setConfirmDeleteId(null);
+    onSelectConversation(id);
+    onCloseMobile?.();
+  };
+
+  // Collapsed desktop rail view
+  if (isCollapsed && !isMobileOpen) {
     return (
-      <aside 
-        className="w-16 bg-white border-r border-[#DDE2DE] flex flex-col h-full shrink-0 transition-all duration-300 select-none z-20"
+      <aside
+        className="hidden lg:flex w-[68px] bg-white border-r border-[#DDE2DE] flex-col h-full shrink-0 transition-all duration-200 select-none z-20"
         aria-label="Collapsed Chat History Sidebar"
       >
-        {/* Toggle Expand Header */}
-        <div className="p-3 border-b border-[#DDE2DE] flex items-center justify-center">
+        <div className="p-2.5 border-b border-[#DDE2DE] flex items-center justify-center">
           <button
+            type="button"
             onClick={handleToggleCollapse}
             title="Expand Chat History (Ctrl+[)"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#68716D] hover:text-[#126D65] hover:bg-[#F0F2EF] transition-colors cursor-pointer"
+            aria-label="Expand Chat History"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-[#0B3D2E] hover:bg-[#E9F5EE] transition-colors cursor-pointer"
           >
-            <ChevronsRight className="w-5 h-5 text-[#126D65]" />
+            <ChevronsRight className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Compact New Chat Icon */}
         <div className="p-2.5 border-b border-[#DDE2DE] flex justify-center">
           <button
+            type="button"
             onClick={onNewChat}
-            title="Start New Consultation"
-            className="w-10 h-10 rounded-xl bg-[#126D65] hover:bg-[#104E49] text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+            title="New Conversation"
+            aria-label="New Conversation"
+            className="w-11 h-11 rounded-xl bg-[#0B3D2E] hover:bg-[#0D4A38] text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer"
           >
             <Plus className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Compact Icon List */}
-        <div className="flex-1 overflow-y-auto py-3 px-2 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-2.5 px-2 space-y-2 scrollbar-none">
           {displayConversations.map((item) => {
             const isActive = item.id === currentConversationId;
             return (
               <button
                 key={item.id}
-                onClick={() => onSelectConversation(item.id)}
-                title={`${item.title}\n${item.topic_summary || item.last_message_preview || ''}`}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center mx-auto transition-all cursor-pointer relative group ${
+                type="button"
+                onClick={() => handleSelectRow(item.id)}
+                title={`${item.title}\n${stripMarkdownPreview(item.topic_summary || item.last_message_preview)}`}
+                className={`w-11 h-11 rounded-xl flex items-center justify-center mx-auto transition-all cursor-pointer relative ${
                   isActive
-                    ? 'bg-[#E8F2F0] text-[#126D65] border border-[#126D65]/40 shadow-xs'
-                    : 'text-[#68716D] hover:bg-[#F7F7F4] hover:text-[#191D1B]'
+                    ? 'bg-[#E6F4EC] text-[#0B3D2E] border border-[#126D65]/50 shadow-xs'
+                    : 'text-[#68716D] hover:bg-[#F3F5F3] hover:text-[#191D1B]'
                 }`}
               >
                 {getDomainIcon(item.title, item.topic_summary)}
                 {starredIds.has(item.id) && (
-                  <span className="w-2 h-2 rounded-full bg-amber-500 absolute top-1 right-1" />
+                  <span className="w-2 h-2 rounded-full bg-amber-500 absolute top-1.5 right-1.5" />
                 )}
               </button>
             );
           })}
         </div>
 
-        {/* Bottom Logo Emblem */}
-        <div className="p-3 border-t border-[#DDE2DE] flex justify-center">
-          <div className="w-7 h-7 rounded-lg bg-[#E8F2F0] text-[#126D65] flex items-center justify-center font-bold text-xs">
-            //
-          </div>
+        <div className="p-2.5 border-t border-[#DDE2DE] flex justify-center">
+          <button
+            type="button"
+            onClick={() => onSelectTab?.('showcase')}
+            title="Explore CALDIM Solutions"
+            className="w-10 h-10 rounded-lg bg-[#F7F8F6] hover:bg-[#E9F5EE] border border-[#DDE2DE] flex items-center justify-center p-1.5 transition-colors cursor-pointer"
+          >
+            <img
+              src={caldimLogoDark}
+              alt="CALDIM"
+              className="w-full h-full object-contain"
+            />
+          </button>
         </div>
       </aside>
     );
   }
 
-  // EXPANDED VIEW
   return (
-    <aside 
-      className="w-72 sm:w-80 bg-white border-r border-[#DDE2DE] flex flex-col h-full shrink-0 transition-all duration-300 z-20"
-      aria-label="Expanded Chat History Sidebar"
+    <aside
+      className="w-[292px] sm:w-[304px] lg:w-[276px] xl:w-[296px] bg-white border-r border-[#DDE2DE] flex flex-col h-full shrink-0 select-none shadow-sm lg:shadow-none"
+      aria-label="Chat History Sidebar"
     >
-      {/* Top Header: Chat History Title + Collapse Button */}
-      <div className="px-4 py-3 border-b border-[#DDE2DE] flex items-center justify-between">
-        <h2 className="text-sm font-bold text-[#191D1B] tracking-tight">Chat History</h2>
-        <button
-          onClick={handleToggleCollapse}
-          title="Collapse Sidebar"
-          className="p-1 rounded-md text-[#68716D] hover:text-[#191D1B] hover:bg-[#F0F2EF] transition-colors cursor-pointer"
-        >
-          <ChevronsLeft className="w-4 h-4" />
-        </button>
+      {/* Top Heading + Collapse/Close */}
+      <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between border-b border-[#EEF1EE]">
+        <div className="flex items-center gap-2">
+          <History className="w-4 h-4 text-[#0B3D2E]" strokeWidth={2} />
+          <h2 className="text-[14px] font-bold text-[#191D1B] tracking-tight">Chat History</h2>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {!isMobileOpen && (
+            <button
+              type="button"
+              onClick={handleToggleCollapse}
+              title="Collapse Sidebar (Ctrl+[)"
+              aria-label="Collapse Chat History"
+              className="hidden lg:inline-flex w-9 h-9 rounded-lg items-center justify-center text-[#68716D] hover:text-[#0B3D2E] hover:bg-[#F1F4F1] transition-colors cursor-pointer"
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+          )}
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close Sidebar"
+              className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-[#68716D] hover:text-[#191D1B] hover:bg-[#F1F4F1] transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* + New Chat Button (Full Width Green) */}
-      <div className="p-3 border-b border-[#DDE2DE]">
+      {/* Primary Action & Filters */}
+      <div className="px-3.5 pt-3 pb-2.5 space-y-2.5 border-b border-[#EEF1EE]">
         <button
-          onClick={onNewChat}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#126D65] hover:bg-[#104E49] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+          type="button"
+          onClick={() => {
+            onNewChat();
+            onCloseMobile?.();
+          }}
+          className="w-full min-h-[44px] px-4 rounded-xl bg-[#0B3D2E] hover:bg-[#0D4A38] active:bg-[#083024] text-white text-[13px] font-semibold flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          <span>New Chat</span>
+          <Plus className="w-4 h-4" strokeWidth={2.2} />
+          <span>New Conversation</span>
         </button>
-      </div>
 
-      {/* Search Input & Timeframe Filters */}
-      <div className="p-3 border-b border-[#DDE2DE] space-y-2.5">
+        {/* Search Field */}
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[#68716D] absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#68716D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
-            placeholder="Search conversations..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg focus:outline-none focus:border-[#126D65] text-[#191D1B] placeholder-[#8E9893] transition-colors"
+            placeholder="Search conversations..."
+            aria-label="Search conversations"
+            className="w-full min-h-[40px] pl-9 pr-8 py-1.5 bg-[#F6F8F6] border border-[#DDE2DE] rounded-lg text-xs text-[#191D1B] placeholder-[#68716D] focus:outline-none focus:bg-white focus:border-[#126D65] transition-colors"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E9893] hover:text-[#191D1B]"
+              aria-label="Clear search"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[#68716D] hover:text-[#191D1B] absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        {/* Filter Pills */}
-        <div className="flex items-center gap-1 text-[11px] font-medium overflow-x-auto no-scrollbar">
-          <button
-            onClick={() => setActiveTimeframe('all')}
-            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-              activeTimeframe === 'all'
-                ? 'bg-[#126D65] text-white font-semibold shadow-xs'
-                : 'text-[#68716D] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            All
-          </button>
-          <button
-            onClick={() => setActiveTimeframe('today')}
-            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-              activeTimeframe === 'today'
-                ? 'bg-[#126D65] text-white font-semibold shadow-xs'
-                : 'text-[#68716D] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            Today
-          </button>
-          <button
-            onClick={() => setActiveTimeframe('this_week')}
-            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-              activeTimeframe === 'this_week'
-                ? 'bg-[#126D65] text-white font-semibold shadow-xs'
-                : 'text-[#68716D] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            This Week
-          </button>
-          <button
-            onClick={() => setActiveTimeframe('earlier')}
-            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-              activeTimeframe === 'earlier'
-                ? 'bg-[#126D65] text-white font-semibold shadow-xs'
-                : 'text-[#68716D] hover:bg-[#F0F2EF]'
-            }`}
-          >
-            Earlier
-          </button>
+        {/* Timeframe Filter Pills */}
+        <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pb-0.5" role="tablist" aria-label="Timeframe filters">
+          {TIMEFRAME_FILTERS.map((tab) => {
+            const isActive = activeTimeframe === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveTimeframe(tab.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#0B3D2E] text-white shadow-2xs'
+                    : 'text-[#545E59] hover:text-[#191D1B] hover:bg-[#F2F4F2]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Conversation Cards List */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+      {/* Scrollable Conversation List */}
+      <div
+        ref={menuContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2.5 space-y-2"
+      >
+        {loading && conversations.length === 0 && (
+          <div className="py-8 flex flex-col items-center justify-center text-xs text-[#68716D] gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-[#126D65]" />
+            <span>Loading conversations...</span>
+          </div>
+        )}
+
         {displayConversations.map((item) => {
           const isActive = item.id === currentConversationId;
           const isEditing = editingId === item.id;
+          const isStarred = starredIds.has(item.id);
+          const isConfirmDelete = confirmDeleteId === item.id;
+          const isMenuOpen = openMenuId === item.id;
+          const previewText = stripMarkdownPreview(item.topic_summary || item.last_message_preview);
 
           return (
             <div
               key={item.id}
               onClick={() => {
-                if (!isEditing) onSelectConversation(item.id);
+                if (!isEditing && !isConfirmDelete) {
+                  handleSelectRow(item.id);
+                }
               }}
-              className={`group relative p-3 rounded-xl border transition-all cursor-pointer ${
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isEditing && !isConfirmDelete) {
+                  handleSelectRow(item.id);
+                }
+              }}
+              className={`group relative p-3 rounded-xl transition-all cursor-pointer border ${
                 isActive
-                  ? 'bg-[#E8F2F0] border-[#126D65]/40 shadow-xs'
-                  : 'bg-white hover:bg-[#F7F7F4] border-transparent hover:border-[#DDE2DE]'
+                  ? 'bg-[#E9F5EE] border-[#126D65]/45 shadow-2xs'
+                  : 'bg-white border-transparent hover:bg-[#F6F8F6] hover:border-[#E2E6E2]'
               }`}
             >
+              {/* Active left edge marker */}
+              {isActive && (
+                <span className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-[#0B3D2E]" />
+              )}
+
               <div className="flex items-start gap-2.5">
-                {/* Domain Icon */}
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
-                  isActive ? 'bg-white border-[#126D65]/30' : 'bg-[#F0F2EF] border-[#DDE2DE]'
-                }`}>
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                    isActive
+                      ? 'bg-white border-[#C3E1D1]'
+                      : 'bg-[#F3F6F3] border-[#E4E8E4]'
+                  }`}
+                >
                   {getDomainIcon(item.title, item.topic_summary)}
                 </div>
 
-                {/* Title & Preview */}
-                <div className="flex-1 min-w-0 pr-4">
+                <div className="flex-1 min-w-0 pr-1">
                   {isEditing ? (
                     <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="text"
                         value={editingTitle}
                         onChange={(e) => setEditingTitle(e.target.value)}
-                        className="w-full text-xs font-semibold bg-white border border-[#126D65] rounded px-1.5 py-0.5 outline-none"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleRenameSubmit(item.id);
+                          if (e.key === 'Escape') setEditingId(null);
+                        }}
                         autoFocus
+                        className="w-full px-2 py-1 text-xs font-medium bg-white border border-[#126D65] rounded-md text-[#191D1B] focus:outline-none"
                       />
                       <button
-                        onClick={(e) => handleRename(item.id, e)}
-                        className="text-[#126D65] hover:text-[#104E49] p-0.5"
+                        type="button"
+                        onClick={(e) => handleRenameSubmit(item.id, e)}
+                        disabled={actionBusyId === item.id}
+                        aria-label="Save title"
+                        className="w-7 h-7 rounded-md flex items-center justify-center text-[#0B3D2E] hover:bg-[#DDF0E5] cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setEditingId(null);
                         }}
-                        className="text-[#8E9893] hover:text-[#191D1B] p-0.5"
+                        aria-label="Cancel rename"
+                        className="w-7 h-7 rounded-md flex items-center justify-center text-[#68716D] hover:bg-[#EEF1EE] cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ) : (
                     <>
-                      <h3 className={`text-xs font-bold truncate ${
-                        isActive ? 'text-[#104E49]' : 'text-[#191D1B]'
-                      }`}>
-                        {item.title}
-                      </h3>
-                      <p className="text-[11px] text-[#68716D] truncate mt-0.5">
-                        {item.topic_summary || item.last_message_preview || 'No messages yet'}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <h3
+                          className={`text-[12.5px] font-semibold truncate leading-snug ${
+                            isActive ? 'text-[#0B3D2E]' : 'text-[#191D1B]'
+                          }`}
+                        >
+                          {item.title}
+                        </h3>
+
+                        <button
+                          type="button"
+                          onClick={(e) => toggleStar(item.id, e)}
+                          title={isStarred ? 'Unstar conversation' : 'Star conversation'}
+                          aria-label={isStarred ? 'Unstar conversation' : 'Star conversation'}
+                          className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                            isStarred
+                              ? 'text-[#0B3D2E]'
+                              : isActive
+                                ? 'text-[#126D65]'
+                                : 'text-[#9BA5A0] hover:text-[#0B3D2E]'
+                          }`}
+                        >
+                          <Star
+                            className={`w-3.5 h-3.5 ${
+                              isStarred || isActive ? 'fill-current' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <p className="text-[11px] text-[#5E6763] truncate mt-0.5">
+                        {previewText}
                       </p>
                     </>
                   )}
                 </div>
-
-                {/* Top-Right Star Indicator */}
-                {!isEditing && (
-                  <button
-                    type="button"
-                    onClick={(e) => toggleStar(item.id, e)}
-                    title={starredIds.has(item.id) ? "Unstar conversation" : "Star conversation"}
-                    className={`absolute right-2.5 top-2.5 transition-colors p-0.5 rounded ${
-                      starredIds.has(item.id)
-                        ? 'text-amber-500 fill-amber-500'
-                        : isActive 
-                          ? 'text-[#126D65] fill-[#126D65]' 
-                          : 'text-[#8E9893] opacity-0 group-hover:opacity-100 hover:text-amber-500'
-                    }`}
-                  >
-                    <Star className={`w-3.5 h-3.5 ${starredIds.has(item.id) || isActive ? 'fill-current' : ''}`} />
-                  </button>
-                )}
               </div>
 
-              {/* Timestamp & Hover Actions */}
-              <div className="flex items-center justify-between mt-1.5 pl-10.5 text-[10px] text-[#8E9893]">
-                <span>{formatTimestamp(item.updated_at || item.last_message_time)}</span>
-
-                {!isEditing && (
-                  <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1.5 transition-opacity">
+              {/* Delete inline confirmation bar */}
+              {isConfirmDelete ? (
+                <div
+                  className="mt-2 pt-2 border-t border-rose-200 flex items-center justify-between gap-2 text-[11px]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span className="font-semibold text-rose-700">Delete chat?</span>
+                  <div className="flex items-center gap-1.5">
                     <button
-                      title="Rename"
+                      type="button"
+                      onClick={(e) => handleDeleteConfirmed(item.id, e)}
+                      disabled={actionBusyId === item.id}
+                      className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {actionBusyId === item.id ? 'Deleting...' : 'Delete'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setEditingId(item.id);
-                        setEditingTitle(item.title);
+                        setConfirmDeleteId(null);
                       }}
-                      className="hover:text-[#126D65] p-0.5"
+                      className="px-2 py-1 rounded-md bg-white border border-[#DDE2DE] text-[#545E59] hover:text-[#191D1B] font-medium cursor-pointer"
                     >
-                      <Edit2 className="w-3 h-3" />
-                    </button>
-                    <button
-                      title="Delete"
-                      onClick={(e) => handleDelete(item.id, e)}
-                      className="hover:text-rose-600 p-0.5"
-                    >
-                      <Trash2 className="w-3 h-3" />
+                      Cancel
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                /* Timestamp + accessible context menu button */
+                <div className="flex items-center justify-between mt-1.5 pl-10.5 text-[10.5px] text-[#6E7873]">
+                  <span>{formatTimestamp(item.updated_at || item.last_message_time)}</span>
+
+                  {!isEditing && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(null);
+                          setOpenMenuId(isMenuOpen ? null : item.id);
+                        }}
+                        aria-label={`Conversation options for ${item.title}`}
+                        className="w-7 h-6 rounded-md flex items-center justify-center text-[#68716D] hover:text-[#191D1B] hover:bg-black/5 transition-colors cursor-pointer"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-0 bottom-7 w-40 bg-white border border-[#DDE2DE] rounded-xl shadow-lg py-1 z-30 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleStar(item.id);
+                              setOpenMenuId(null);
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 text-[#191D1B] hover:bg-[#F5F7F5] cursor-pointer"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-[#0B3D2E] text-[#0B3D2E]' : 'text-[#68716D]'}`} />
+                            <span>{isStarred ? 'Remove Star' : 'Star Chat'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(item.id);
+                              setEditingTitle(item.title);
+                              setOpenMenuId(null);
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 text-[#191D1B] hover:bg-[#F5F7F5] cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5 text-[#68716D]" />
+                            <span>Rename</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(item.id);
+                              setOpenMenuId(null);
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
 
         {displayConversations.length === 0 && !loading && (
-          <div className="py-12 px-3 text-center space-y-2">
-            <div className="w-9 h-9 rounded-xl bg-[#F0F2EF] text-[#68716D] flex items-center justify-center mx-auto">
-              <Bot className="w-4 h-4 text-[#8E9893]" />
+          <div className="py-10 px-3 text-center space-y-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#F1F4F1] text-[#0B3D2E] flex items-center justify-center mx-auto">
+              <Bot className="w-5 h-5" />
             </div>
             <div className="text-xs font-semibold text-[#191D1B]">No conversations found</div>
-            <div className="text-[11px] text-[#68716D]">
-              {searchQuery ? 'Try another search query.' : 'Click "+ New Chat" to start an advisory consultation.'}
+            <div className="text-[11px] text-[#68716D] leading-relaxed">
+              {searchQuery || activeTimeframe !== 'all'
+                ? 'Try clearing your search or timeframe filter.'
+                : 'Select "+ New Conversation" to begin an industrial consultation.'}
             </div>
+            {(searchQuery || activeTimeframe !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setActiveTimeframe('all');
+                }}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-[#0B3D2E] bg-[#E9F5EE] hover:bg-[#DBF0E4] transition-colors cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            )}
           </div>
         )}
 
         {hasMore && (
-          <div className="pt-2 text-center">
+          <div className="pt-1 pb-2 text-center">
             <button
-              onClick={() => {
-                setPage(p => p + 1);
-                fetchConversations(false);
-              }}
+              type="button"
+              onClick={() => fetchConversations(false, page + 1)}
               disabled={loading}
-              className="text-xs font-medium text-[#126D65] hover:text-[#104E49] flex items-center justify-center gap-1 mx-auto py-1"
+              className="px-3 py-2 text-xs font-semibold text-[#0B3D2E] hover:bg-[#E9F5EE] rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
-              <span>{loading ? 'Loading...' : 'Load more ▾'}</span>
+              {loading ? 'Loading...' : 'Load older consultations'}
             </button>
           </div>
         )}
       </div>
 
-      {/* Industrial Motto Footer matching CALDIM styling */}
-      <div className="p-3 border-t border-[#DDE2DE] bg-[#F7F7F4]/80">
-        <p className="text-[10px] font-bold text-[#191D1B] tracking-tight leading-snug">
-          Industrial Intelligence for Modern Enterprises
-        </p>
-        <div className="w-6 h-0.5 bg-[#126D65] rounded mt-1"></div>
+      {/* Bottom Expo Showcase Promo Card */}
+      <div className="p-3 border-t border-[#EEF1EE] bg-[#FAFBFA]">
+        <button
+          type="button"
+          onClick={() => {
+            onSelectTab?.('showcase');
+            onCloseMobile?.();
+          }}
+          className="w-full relative rounded-xl overflow-hidden border border-[#DCE5DF] bg-[#F1F6F3] hover:border-[#126D65]/50 transition-all text-left group cursor-pointer"
+        >
+          <div className="grid grid-cols-12 items-stretch min-h-[76px]">
+            <div className="col-span-5 relative overflow-hidden">
+              <img
+                src={prodEnterpriseDesk}
+                alt="CALDIM Industrial Operations"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-transparent to-[#F1F6F3]" />
+            </div>
+            <div className="col-span-7 py-2.5 pr-3 pl-1 flex flex-col justify-between">
+              <p className="text-[12px] font-bold text-[#112A22] leading-tight">
+                Smarter Industry. With CALDIM.
+              </p>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B3D2E] group-hover:translate-x-0.5 transition-transform mt-1">
+                Explore Our Solutions
+                <ArrowRight className="w-3 h-3" />
+              </span>
+            </div>
+          </div>
+        </button>
       </div>
     </aside>
   );

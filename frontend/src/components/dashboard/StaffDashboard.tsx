@@ -1,25 +1,24 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  LayoutDashboard, 
-  Users, 
-  MessageSquare, 
-  Briefcase, 
-  Code, 
-  Mail, 
-  BarChart2, 
-  Settings, 
-  Calendar, 
-  RefreshCw, 
-  Bell, 
-  ChevronDown, 
-  RotateCcw,
-  Sparkles,
-  Building,
-  CheckCircle
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  LayoutGrid,
+  Users,
+  MessageSquare,
+  Briefcase,
+  Code2,
+  Mail,
+  BarChart2,
+  Settings,
+  RefreshCw,
+  Calendar,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ArrowRight,
+  X,
 } from 'lucide-react';
+import { CommandCenterMetrics } from '../../types';
 import { api } from '../../services/api';
-import type { CommandCenterMetrics } from '../../types';
-
+import prodPrecisionPlant from '../../assets/prod_precision_plant.jpg';
 import { CommandCenterOverview } from './CommandCenterOverview';
 import { CommandCenterVisitors } from './CommandCenterVisitors';
 import { CommandCenterConversations } from './CommandCenterConversations';
@@ -30,420 +29,404 @@ import { CommandCenterReports } from './CommandCenterReports';
 import { CommandCenterExpoConfig } from './CommandCenterExpoConfig';
 import { ManageLimitModal } from './ManageLimitModal';
 import { VisitorDetailModal } from './VisitorDetailModal';
+import { AdminErrorBanner, AdminLoadingState } from './AdminUI';
 
-export const StaffDashboard: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'visitors' | 'conversations' | 'leads' | 'api' | 'email' | 'reports' | 'config'>('overview');
+type AdminRouteId =
+  | 'overview'
+  | 'visitors'
+  | 'conversations'
+  | 'leads'
+  | 'api'
+  | 'email'
+  | 'reports'
+  | 'config';
+
+interface StaffDashboardProps {
+  isMobileSidebarOpen?: boolean;
+  onCloseMobileSidebar?: () => void;
+  onNavigateShowcase?: () => void;
+}
+
+const NAV_ITEMS: { id: AdminRouteId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'visitors', label: 'Visitors & Users', icon: Users },
+  { id: 'conversations', label: 'Conversations', icon: MessageSquare },
+  { id: 'leads', label: 'Leads & Opportunities', icon: Briefcase },
+  { id: 'api', label: 'API & Usage', icon: Code2 },
+  { id: 'email', label: 'Email & Notifications', icon: Mail },
+  { id: 'reports', label: 'Reports & Exports', icon: BarChart2 },
+  { id: 'config', label: 'Expo Configuration', icon: Settings },
+];
+
+const formatDayLabel = (dayNumber: number, dateStr?: string): string => {
+  if (!dateStr) return `Day ${dayNumber}`;
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (isNaN(parsed.getTime())) return `Day ${dayNumber} – ${dateStr}`;
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsed);
+  return `Day ${dayNumber} – ${formatted}`;
+};
+
+export const StaffDashboard: React.FC<StaffDashboardProps> = ({
+  isMobileSidebarOpen = false,
+  onCloseMobileSidebar,
+  onNavigateShowcase,
+}) => {
+  const [activeTab, setActiveTab] = useState<AdminRouteId>('overview');
+  const [selectedDay, setSelectedDay] = useState<string>('1');
   const [metrics, setMetrics] = useState<CommandCenterMetrics | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedDay, setSelectedDay] = useState<number | string>(1);
-  const [refreshing, setRefreshing] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
 
-  // Modals & Popovers
+  // Sidebar collapse & responsive drawer state
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isDayMenuOpen, setIsDayMenuOpen] = useState(false);
+
+  // Operational modals
   const [isManageLimitOpen, setIsManageLimitOpen] = useState(false);
   const [selectedVisitorId, setSelectedVisitorId] = useState<string | null>(null);
-  const [isEventMenuOpen, setIsEventMenuOpen] = useState(false);
-  const [isDayMenuOpen, setIsDayMenuOpen] = useState(false);
-  const [isAdminMenuOpen, setIsAdminMenuOpen] = useState(false);
-  const [isNotificationMenuOpen, setIsNotificationMenuOpen] = useState(false);
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
 
-  useEffect(() => {
-    loadMetrics();
-    loadNotifications();
-  }, [selectedDay]);
-
-  const loadNotifications = async () => {
+  const loadMetrics = useCallback(async (dayScope = selectedDay, showSpinner = false) => {
     try {
-      const res = await api.getDashboardNotifications();
-      if (res) {
-        setNotifications(res.notifications || []);
-        setUnreadCount(res.unread_count || 0);
+      if (showSpinner) setIsRefreshing(true);
+      const data = await api.getCommandCenterMetrics(dayScope);
+      if (data) {
+        setMetrics(data);
+        setMetricsError(null);
       }
-    } catch (e) {
-      console.error('Failed to load notifications:', e);
-    }
-  };
-
-  const handleMarkNotificationRead = async (id: string) => {
-    try {
-      await api.markNotificationRead(id);
-      loadNotifications();
-    } catch (e) {
-      console.error('Failed to mark notification read:', e);
-    }
-  };
-
-  const handleMarkAllNotificationsRead = async () => {
-    try {
-      await api.markAllNotificationsRead();
-      loadNotifications();
-    } catch (e) {
-      console.error('Failed to mark all notifications read:', e);
-    }
-  };
-
-  const loadMetrics = async () => {
-    try {
-      setRefreshing(true);
-      const res = await api.getCommandCenterMetrics(selectedDay);
-      if (res) setMetrics(res);
-    } catch (e) {
-      console.error('Failed to load command center metrics:', e);
+    } catch (err: any) {
+      console.error('Failed to load Command Center metrics:', err);
+      setMetricsError(err?.message || 'Unable to load live Command Center telemetry.');
     } finally {
       setLoading(false);
-      setRefreshing(false);
+      setIsRefreshing(false);
     }
+  }, [selectedDay]);
+
+  useEffect(() => {
+    setLoading(true);
+    loadMetrics(selectedDay, false);
+  }, [selectedDay, loadMetrics]);
+
+  // Subtle background live-data refresh (every 45s) while mounted
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      loadMetrics(selectedDay, false);
+    }, 45000);
+    return () => window.clearInterval(interval);
+  }, [selectedDay, loadMetrics]);
+
+  const handleSelectRoute = (id: AdminRouteId) => {
+    setActiveTab(id);
+    onCloseMobileSidebar?.();
   };
 
-  const navItems = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'visitors', label: 'Visitors & Users', icon: Users },
-    { id: 'conversations', label: 'Conversations', icon: MessageSquare },
-    { id: 'leads', label: 'Leads & Opportunities', icon: Briefcase },
-    { id: 'api', label: 'API & Usage', icon: Code },
-    { id: 'email', label: 'Email & Notifications', icon: Mail },
-    { id: 'reports', label: 'Reports & Exports', icon: BarChart2 },
-    { id: 'config', label: 'Expo Configuration', icon: Settings },
-  ];
+  const dayOptions = (
+    metrics?.days && metrics.days.length > 0
+      ? metrics.days.map((d) => ({
+          value: String(d.day_number),
+          label: formatDayLabel(d.day_number, d.date),
+        }))
+      : [{ value: '1', label: 'Day 1' }]
+  ).concat([{ value: 'all', label: 'All Expo Days (Combined)' }]);
+
+  const selectedDayLabel =
+    dayOptions.find((d) => d.value === selectedDay)?.label || `Day ${selectedDay}`;
+
+  const renderSidebarContent = (collapsed: boolean, mobileMode: boolean) => (
+    <div className="flex flex-col h-full relative overflow-hidden bg-gradient-to-b from-[#04241A] via-[#063225] to-[#041F17] text-white select-none">
+      {/* Subtle monochrome industrial silhouette top fade matching reference */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 inset-x-0 h-24 opacity-20 overflow-hidden"
+      >
+        <img
+          src={prodPrecisionPlant}
+          alt=""
+          className="w-full h-full object-cover grayscale contrast-125"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[#04241A]/75 to-[#05291E]" />
+      </div>
+
+      {/* Top Mobile Close / Desktop Collapse Control */}
+      <div className="relative z-10 flex items-center justify-between px-3 pt-3 pb-1">
+        {!collapsed && (
+          <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8AC4AD] px-1">
+            Admin Navigation
+          </span>
+        )}
+        {mobileMode ? (
+          <button
+            type="button"
+            onClick={onCloseMobileSidebar}
+            aria-label="Close navigation drawer"
+            className="ml-auto w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsSidebarCollapsed((c) => !c)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="ml-auto w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white/85 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            {collapsed ? (
+              <ChevronRight className="w-4 h-4" />
+            ) : (
+              <ChevronLeft className="w-4 h-4" />
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Navigation Links */}
+      <nav
+        aria-label="Command Center sections"
+        className="relative z-10 flex-1 overflow-y-auto px-3 py-2 space-y-1 scrollbar-none"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectRoute(item.id)}
+              title={collapsed ? item.label : undefined}
+              className={`w-full min-h-[44px] flex items-center ${
+                collapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+              } py-2.5 rounded-lg text-[13px] transition-all cursor-pointer ${
+                isActive
+                  ? 'bg-gradient-to-r from-[#E4F4EB] to-[#CBE8D8] text-[#05291E] font-semibold shadow-2xs'
+                  : 'text-white/82 hover:text-white hover:bg-white/10 font-medium'
+              }`}
+            >
+              <Icon
+                className={`w-[18px] h-[18px] shrink-0 ${
+                  isActive ? 'text-[#05291E]' : 'text-white/80'
+                }`}
+              />
+              {!collapsed && <span className="truncate text-left">{item.label}</span>}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom Atmospheric Industrial Motif Card */}
+      {!collapsed && (
+        <div className="relative z-10 mt-auto pt-6">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-25 overflow-hidden"
+          >
+            <img
+              src={prodPrecisionPlant}
+              alt=""
+              className="w-full h-full object-cover grayscale contrast-125"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#031B13] via-[#04241A]/75 to-[#063225]" />
+          </div>
+
+          <div className="relative px-4 py-4 flex items-end justify-between gap-2 border-t border-white/10">
+            <div className="text-[11.5px] font-medium text-white/85 leading-snug">
+              Industrial Intelligence
+              <br />
+              for Modern Enterprises
+            </div>
+            {onNavigateShowcase && (
+              <button
+                type="button"
+                onClick={onNavigateShowcase}
+                aria-label="Open CALDIM Solution Showcase"
+                title="Open CALDIM Solution Showcase"
+                className="w-8 h-8 rounded-full bg-white hover:bg-[#E4F4EB] text-[#05291E] flex items-center justify-center shadow-xs transition-colors shrink-0 cursor-pointer"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 min-h-[calc(100vh-140px)] w-full max-w-[1680px] mx-auto select-none">
-      {/* ========================================================================= */}
-      {/* 1. LEFT SIDEBAR: Dark Forest Green Nav Panel (Matching Screenshot)         */}
-      {/* ========================================================================= */}
-      <aside className="w-full lg:w-64 bg-[#0B4A43] text-white rounded-3xl p-5 flex flex-col justify-between shrink-0 shadow-md">
-        <div className="space-y-6">
-          {/* Sidebar Top: CALDIM Wordmark */}
-          <div className="flex items-center gap-2 px-2 py-1">
-            <svg width="22" height="20" viewBox="0 0 24 22" fill="none">
-              <path d="M4 20L10 2H6L0 20H4Z" fill="#66C1B6" />
-              <path d="M12 20L18 2H14L8 20H12Z" fill="#66C1B6" />
-            </svg>
-            <span className="font-extrabold text-lg tracking-tight text-white">CALDIM</span>
-          </div>
-
-          {/* 8 Nav Items */}
-          <nav className="space-y-1.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id as any)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${
-                    isActive
-                      ? 'bg-white text-[#104E49] shadow-xs font-bold'
-                      : 'text-white/80 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 ${isActive ? 'text-[#126D65]' : 'text-white/80'}`} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Sidebar Bottom: Industrial Factory Illustration Artwork */}
-        <div className="pt-6 border-t border-white/10">
-          <div className="flex items-end justify-center px-2 py-2">
-            <svg className="w-full h-16 text-[#66C1B6]/60" viewBox="0 0 160 60" fill="currentColor">
-              {/* Smokestacks & Industrial Buildings */}
-              <path d="M10 60V35L25 40V25L45 32V15L60 20V60H10Z" opacity="0.6" />
-              <rect x="70" y="30" width="40" height="30" opacity="0.8" />
-              <polygon points="70,30 90,15 110,30" opacity="0.8" />
-              <rect x="120" y="20" width="30" height="40" opacity="0.5" />
-              {/* Chimney pipes */}
-              <rect x="35" y="5" width="4" height="15" opacity="0.7" />
-              <rect x="42" y="8" width="3" height="12" opacity="0.7" />
-              <circle cx="37" cy="3" r="1.5" opacity="0.8" />
-              <circle cx="43" cy="5" r="1.2" opacity="0.8" />
-            </svg>
-          </div>
-
-          <div className="mt-2 text-center">
-            <div className="text-xs font-extrabold text-white tracking-wide">
-              CALDIM
-            </div>
-            <div className="text-[10px] text-white/70 font-medium">
-              IntelliSolve AI
-            </div>
-            <div className="w-8 h-0.5 bg-[#66C1B6] rounded-full mx-auto mt-1.5"></div>
-          </div>
-        </div>
+    <div className="flex-1 flex w-full min-h-0 relative bg-[#F5F7F5]">
+      {/* Desktop / Landscape Tablet Persistent Sidebar */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 transition-all duration-150 ${
+          isSidebarCollapsed ? 'w-[74px]' : 'w-60 xl:w-64'
+        }`}
+      >
+        {renderSidebarContent(isSidebarCollapsed, false)}
       </aside>
 
-      {/* ========================================================================= */}
-      {/* 2. MAIN WORKSPACE: Header Controls & Subview Router                        */}
-      {/* ========================================================================= */}
-      <div className="flex-1 flex flex-col space-y-4 min-w-0">
-        {/* Top Control Header Bar */}
-        <div className="bg-white border border-[#DDE2DE] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs shrink-0">
-          {/* Left: Command Center Title & Subtitle */}
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#E8F2F0] text-[#126D65] flex items-center justify-center">
-              <Users className="w-5 h-5 text-[#126D65]" />
+      {/* Mobile / Portrait Drawer Sidebar */}
+      {isMobileSidebarOpen && (
+        <div className="lg:hidden fixed inset-0 top-16 z-40 flex">
+          <div
+            className="fixed inset-0 top-16 bg-black/40 backdrop-blur-[1px]"
+            onClick={onCloseMobileSidebar}
+          />
+          <aside className="relative w-64 max-w-[82vw] h-full shadow-2xl z-10">
+            {renderSidebarContent(false, true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Command Center Workspace */}
+      <div className="flex-1 min-w-0 min-h-0 overflow-y-auto px-3 sm:px-5 lg:px-6 py-4 space-y-4">
+        {/* Compact Command Center Page-Level Header (NO duplicated global chrome) */}
+        <section className="bg-white border border-[#DDE2DE] rounded-xl px-4 sm:px-5 py-3.5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[#E8F4ED] text-[#0B5A42] flex items-center justify-center shrink-0">
+              <LayoutGrid className="w-5 h-5" />
             </div>
-            <div>
-              <h1 className="text-sm md:text-base font-bold text-[#191D1B] tracking-tight">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold text-[#141A17] tracking-tight leading-tight truncate">
                 Command Center
               </h1>
-              <p className="text-[11px] text-[#68716D]">
-                Expo Operations, Users, API & Communication Control
+              <p className="text-xs text-[#5E6763] mt-0.5 truncate">
+                Expo Operations, Users, API &amp; Communication Control
               </p>
             </div>
           </div>
 
-          {/* Right Controls: Event Selector, Day Selector, Live Data, Bell, Profile */}
-          <div className="flex items-center gap-2.5">
-            {/* Event Selector Dropdown */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Page-Specific Date Range / Day Scope Selector */}
             <div className="relative">
               <button
-                onClick={() => setIsEventMenuOpen(!isEventMenuOpen)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
+                type="button"
+                onClick={() => setIsDayMenuOpen((o) => !o)}
+                aria-expanded={isDayMenuOpen}
+                className="h-10 flex items-center gap-2 px-3 rounded-lg bg-[#F7F9F7] hover:bg-[#EFF4F1] border border-[#DDE2DE] text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
               >
-                <span>PSG Alumni Expo 2026</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#68716D]" />
-              </button>
-            </div>
-
-            {/* Day Selector Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setIsDayMenuOpen(!isDayMenuOpen)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
-              >
-                <Calendar className="w-3.5 h-3.5 text-[#126D65]" />
-                <span>
-                  {selectedDay === 'all' ? 'All Expo Days' : `Day ${selectedDay} – Jan ${23 + Number(selectedDay)}, 2026`}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#68716D]" />
+                <Calendar className="w-3.5 h-3.5 text-[#0B5A42] shrink-0" />
+                <span className="whitespace-nowrap">{selectedDayLabel}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6D7873] shrink-0" />
               </button>
 
               {isDayMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-1.5 z-50 animate-in fade-in duration-100">
-                  <div className="text-[10px] font-bold text-[#68716D] px-2 py-1 uppercase tracking-wider">
-                    Select Scope
-                  </div>
-                  {[1, 2, 3, 4, 5].map((d) => (
+                <div className="absolute right-0 top-11 w-60 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-1.5 z-30">
+                  {dayOptions.map((opt) => (
                     <button
-                      key={d}
+                      key={opt.value}
+                      type="button"
                       onClick={() => {
-                        setSelectedDay(d);
+                        setSelectedDay(opt.value);
                         setIsDayMenuOpen(false);
                       }}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                        selectedDay === d ? 'bg-[#E8F2F0] text-[#126D65] font-bold' : 'hover:bg-[#F7F7F4] text-[#191D1B]'
+                      className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        selectedDay === opt.value
+                          ? 'bg-[#E8F4ED] text-[#05291E] font-bold'
+                          : 'text-[#3F4844] hover:bg-[#F3F6F3]'
                       }`}
                     >
-                      Day {d} – Jan {23 + d}, 2026
+                      {opt.label}
                     </button>
                   ))}
-                  <div className="pt-1 border-t border-[#DDE2DE] mt-1">
-                    <button
-                      onClick={() => {
-                        setSelectedDay('all');
-                        setIsDayMenuOpen(false);
-                      }}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                        selectedDay === 'all' ? 'bg-[#E8F2F0] text-[#126D65] font-bold' : 'hover:bg-[#F7F7F4] text-[#191D1B]'
-                      }`}
-                    >
-                      All Expo Days (5-Day Cumulative)
-                    </button>
-                  </div>
                 </div>
               )}
             </div>
 
-            {/* Live Data Pulse Button */}
+            {/* Dashboard Refresh Action */}
             <button
-              onClick={loadMetrics}
-              disabled={refreshing}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 bg-[#E8F8F0] text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors"
+              type="button"
+              onClick={() => loadMetrics(selectedDay, true)}
+              disabled={isRefreshing}
+              aria-label="Refresh Command Center telemetry"
+              title="Refresh Command Center telemetry"
+              className="w-10 h-10 rounded-lg border border-[#DDE2DE] bg-white hover:bg-[#F4F7F5] text-[#191D1B] flex items-center justify-center transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`w-3 h-3 text-emerald-700 ${refreshing ? 'animate-spin' : ''}`} />
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-              <span>Live Data</span>
+              <RefreshCw
+                className={`w-4 h-4 text-[#0B5A42] ${isRefreshing ? 'animate-spin' : ''}`}
+              />
             </button>
 
-            {/* Notification Bell & Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setIsNotificationMenuOpen(!isNotificationMenuOpen)}
-                className="w-8 h-8 rounded-xl border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] flex items-center justify-center text-[#68716D] transition-colors relative"
-                title="System Notifications"
-              >
-                <Bell className="w-4 h-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-orange-500 text-white text-[9px] font-bold flex items-center justify-center ring-2 ring-white">
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
-                )}
-              </button>
-
-              {isNotificationMenuOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white border border-[#DDE2DE] rounded-2xl shadow-elevated p-3 z-50 animate-in fade-in duration-100 space-y-2">
-                  <div className="flex items-center justify-between pb-2 border-b border-[#EAEFED]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-xs text-[#191D1B]">Administrative Alerts</span>
-                      {unreadCount > 0 && (
-                        <span className="px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-700 text-[10px] font-bold">
-                          {unreadCount} new
-                        </span>
-                      )}
-                    </div>
-                    {unreadCount > 0 && (
-                      <button
-                        onClick={handleMarkAllNotificationsRead}
-                        className="text-[10px] text-[#126D65] hover:underline font-semibold"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="max-h-72 overflow-y-auto space-y-1.5 divide-y divide-[#F7F7F4]">
-                    {notifications.length === 0 ? (
-                      <div className="py-6 text-center text-xs text-[#8E9893]">
-                        No notifications at this time.
-                      </div>
-                    ) : (
-                      notifications.map((n) => (
-                        <div
-                          key={n.id}
-                          className={`pt-1.5 pb-1 flex items-start justify-between gap-2 text-xs ${
-                            !n.is_read ? 'bg-[#F9FAF8] px-1.5 rounded-lg' : 'opacity-70'
-                          }`}
-                        >
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`w-1.5 h-1.5 rounded-full ${
-                                n.severity === 'critical' ? 'bg-rose-500' :
-                                n.severity === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
-                              }`}></span>
-                              <span className="font-bold text-[#191D1B] text-[11px]">{n.title}</span>
-                            </div>
-                            <p className="text-[11px] text-[#68716D] leading-tight">{n.message}</p>
-                            <span className="text-[10px] text-[#8E9893] block font-mono">{n.created_at}</span>
-                          </div>
-
-                          {!n.is_read && (
-                            <button
-                              onClick={() => handleMarkNotificationRead(n.id)}
-                              className="p-1 rounded hover:bg-[#EAEFED] text-[#126D65] shrink-0"
-                              title="Mark read"
-                            >
-                              <CheckCircle className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Admin Profile Pill */}
-            <div className="relative">
-              <button
-                onClick={() => setIsAdminMenuOpen(!isAdminMenuOpen)}
-                className="flex items-center gap-1.5 pl-2 pr-2.5 py-1 rounded-xl border border-[#DDE2DE] bg-white hover:bg-[#F7F7F4] text-xs font-bold text-[#191D1B] transition-colors"
-              >
-                <div className="w-6 h-6 rounded-lg bg-[#126D65] text-white flex items-center justify-center text-xs">
-                  A
-                </div>
-                <span>Admin</span>
-                <ChevronDown className="w-3 h-3 text-[#68716D]" />
-              </button>
-
-              {isAdminMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-48 bg-white border border-[#DDE2DE] rounded-xl shadow-lg p-2 z-50 text-xs">
-                  <div className="px-2 py-1.5 border-b border-[#DDE2DE] text-[#68716D]">
-                    <div className="font-bold text-[#191D1B]">Administrator</div>
-                    <div className="text-[10px]">Operations & Platform Role</div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setIsAdminMenuOpen(false);
-                      setActiveTab('config');
-                    }}
-                    className="w-full text-left px-2 py-1.5 hover:bg-[#F7F7F4] rounded-lg mt-1"
-                  >
-                    Expo Configuration
-                  </button>
-                </div>
-              )}
+            {/* Page-Specific Live Data Status */}
+            <div
+              className="h-10 px-3 rounded-lg bg-[#EAF6EF] border border-[#BEE1CD] text-[#0B5A42] text-xs font-semibold flex items-center gap-2 whitespace-nowrap"
+              title={
+                metrics?.refreshed_at
+                  ? `Last synced ${new Date(metrics.refreshed_at).toLocaleTimeString()}`
+                  : 'Real-time backend telemetry active'
+              }
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#0E6B4E]" />
+              <span className="w-2 h-2 rounded-full bg-[#24A16B]" />
+              <span>Live Data</span>
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Dynamic Tab Body */}
-        <div className="flex-1">
-          {activeTab === 'overview' && metrics && (
+        {/* Explicit Error Feedback Banner (Never fails silently) */}
+        {metricsError && (
+          <AdminErrorBanner
+            message={metricsError}
+            onRetry={() => loadMetrics(selectedDay, true)}
+          />
+        )}
+
+        {/* Active Route Content */}
+        {activeTab === 'overview' && (
+          loading && !metrics ? (
+            <div className="bg-white border border-[#DDE2DE] rounded-xl p-6">
+              <AdminLoadingState label="Aggregating live expo metrics..." />
+            </div>
+          ) : metrics ? (
             <CommandCenterOverview
               metrics={metrics}
               onOpenManageLimit={() => setIsManageLimitOpen(true)}
-              onNavigateTab={(tab) => setActiveTab(tab as any)}
-              onOpenVisitorDetail={(id) => setSelectedVisitorId(id)}
+              onNavigateTab={(tab) => handleSelectRoute(tab as AdminRouteId)}
+              onOpenVisitorDetail={(vid) => setSelectedVisitorId(vid)}
             />
-          )}
+          ) : null
+        )}
 
-          {activeTab === 'visitors' && (
-            <CommandCenterVisitors
-              onSelectVisitor={(id) => setSelectedVisitorId(id)}
-            />
-          )}
+        {activeTab === 'visitors' && (
+          <CommandCenterVisitors onSelectVisitor={(id) => setSelectedVisitorId(id)} />
+        )}
 
-          {activeTab === 'conversations' && (
-            <CommandCenterConversations />
-          )}
+        {activeTab === 'conversations' && <CommandCenterConversations />}
 
-          {activeTab === 'leads' && (
-            <CommandCenterLeads />
-          )}
+        {activeTab === 'leads' && <CommandCenterLeads />}
 
-          {activeTab === 'api' && (
-            <CommandCenterApiUsage
-              onOpenManageLimit={() => setIsManageLimitOpen(true)}
-            />
-          )}
+        {activeTab === 'api' && (
+          <CommandCenterApiUsage onOpenManageLimit={() => setIsManageLimitOpen(true)} />
+        )}
 
-          {activeTab === 'email' && (
-            <CommandCenterEmails />
-          )}
+        {activeTab === 'email' && <CommandCenterEmails />}
 
-          {activeTab === 'reports' && (
-            <CommandCenterReports />
-          )}
+        {activeTab === 'reports' && <CommandCenterReports />}
 
-          {activeTab === 'config' && (
-            <CommandCenterExpoConfig />
-          )}
-        </div>
+        {activeTab === 'config' && <CommandCenterExpoConfig />}
       </div>
 
-      {/* ========================================================================= */}
-      {/* 3. GLOBAL MODALS                                                          */}
-      {/* ========================================================================= */}
+      {/* Manage API Limit Modal */}
       <ManageLimitModal
         isOpen={isManageLimitOpen}
         onClose={() => setIsManageLimitOpen(false)}
-        currentQuota={metrics?.api_limits.total_quota || 100000}
+        currentQuota={metrics?.api_limits?.total_quota || 100000}
         currentWarningPct={75}
-        onUpdated={(newQuota, newWarning) => {
-          loadMetrics();
+        onUpdated={() => {
+          loadMetrics(selectedDay, true);
         }}
       />
 
+      {/* Visitor Detail Drilldown Modal */}
       <VisitorDetailModal
         isOpen={!!selectedVisitorId}
         onClose={() => setSelectedVisitorId(null)}
         visitorId={selectedVisitorId}
+        onVisitorUpdated={() => {
+          loadMetrics(selectedDay, false);
+        }}
       />
     </div>
   );

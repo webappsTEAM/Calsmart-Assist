@@ -31,8 +31,6 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
   visitorId,
   onVisitorUpdated
 }) => {
-  if (!isOpen || !visitorId) return null;
-
   const [data, setData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'profile' | 'edit'>('profile');
@@ -45,14 +43,12 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
   const [priority, setPriority] = useState('medium');
   const [assignedStaff, setAssignedStaff] = useState('');
   const [notes, setNotes] = useState('');
+  const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  useEffect(() => {
-    loadDetails();
-  }, [visitorId]);
-
   const loadDetails = async () => {
+    if (!visitorId) return;
     try {
       setLoading(true);
       const res = await api.getDashboardVisitorDetail(visitorId);
@@ -65,6 +61,7 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
         setPriority(res.priority || 'medium');
         setAssignedStaff(res.assigned_staff_name || '');
         setNotes(res.notes || '');
+        setIsActive(res.is_active !== false);
       }
     } catch (err) {
       console.error('Failed to load visitor details:', err);
@@ -72,6 +69,14 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (isOpen && visitorId) {
+      loadDetails();
+    }
+  }, [isOpen, visitorId]);
+
+  if (!isOpen || !visitorId) return null;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +91,8 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
         lead_status: leadStatus,
         priority,
         assigned_staff_name: assignedStaff,
-        notes
+        notes,
+        is_active: isActive
       });
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
@@ -102,7 +108,7 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-5 border-b border-[#DDE2DE] flex items-center justify-between bg-white shrink-0">
           <div className="flex items-center gap-3">
@@ -238,6 +244,17 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
                     <option value="low">Low Priority</option>
                   </select>
                 </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#191D1B] mb-1">Account Administrative Status</label>
+                  <select
+                    value={isActive ? 'active' : 'inactive'}
+                    onChange={(e) => setIsActive(e.target.value === 'active')}
+                    className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg px-3 py-2 text-xs text-[#191D1B] focus:outline-none focus:border-[#126D65]"
+                  >
+                    <option value="active">Active Account</option>
+                    <option value="inactive">Disabled / Deactivated Account</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -282,7 +299,7 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
             /* Profile & History Tab */
             <>
               {/* Contact & Status Card */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl p-3.5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl p-3.5 text-xs">
                 <div>
                   <span className="text-[10px] text-[#68716D] block">Mobile (Verified)</span>
                   <span className="font-bold text-[#191D1B] mt-0.5 block truncate">{data?.primary_mobile || '—'}</span>
@@ -290,6 +307,14 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
                 <div>
                   <span className="text-[10px] text-[#68716D] block">Email</span>
                   <span className="font-bold text-[#191D1B] mt-0.5 block truncate">{data?.primary_email || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-[#68716D] block">Account Status</span>
+                  <span className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold ${
+                    data?.is_active !== false ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}>
+                    {data?.is_active !== false ? 'Active' : 'Disabled'}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-[#68716D] block">Pipeline Stage</span>
@@ -300,6 +325,30 @@ export const VisitorDetailModal: React.FC<VisitorDetailModalProps> = ({
                   <span className="font-bold text-emerald-700 mt-0.5 block capitalize">{data?.priority || 'medium'}</span>
                 </div>
               </div>
+
+              {/* Attributable API Consumption */}
+              {data?.api_consumption && (
+                <div className="bg-[#F0F7F4] border border-[#CDE5D8] rounded-xl p-3.5 text-xs">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold text-[#0B5A42] uppercase tracking-wider">Attributable API Consumption</span>
+                    <span className="text-[10px] text-[#557D6E]">Session &amp; Consultation Telemetry</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#BCE0CE]">
+                      <span className="text-[10px] text-[#557D6E] block">Inference Calls</span>
+                      <span className="text-sm font-bold text-[#0B5A42]">{data.api_consumption.total_requests}</span>
+                    </div>
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#BCE0CE]">
+                      <span className="text-[10px] text-[#557D6E] block">Tokens Consumed</span>
+                      <span className="text-sm font-bold text-[#0B5A42]">{data.api_consumption.total_tokens.toLocaleString()}</span>
+                    </div>
+                    <div className="bg-white/80 rounded-lg p-2 border border-[#BCE0CE]">
+                      <span className="text-[10px] text-[#557D6E] block">Avg Response Latency</span>
+                      <span className="text-sm font-bold text-[#0B5A42]">{data.api_consumption.avg_latency_ms}ms</span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Consultation Sessions */}
               <div className="space-y-2">

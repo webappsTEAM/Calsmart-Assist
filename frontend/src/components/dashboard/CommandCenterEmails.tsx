@@ -131,7 +131,7 @@ export const CommandCenterEmails: React.FC = () => {
   return (
     <div className="space-y-5">
       {/* Tab Switcher & Header */}
-      <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs">
+      <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)]">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
           <div>
             <div className="flex items-center gap-2">
@@ -168,14 +168,14 @@ export const CommandCenterEmails: React.FC = () => {
             </div>
 
             {activeTab === 'audit' && (
-              <a
-                href={api.getReportsExportUrl('emails', 'csv')}
-                download="CALDIM_Email_Dispatch_Report.csv"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
+              <button
+                type="button"
+                onClick={() => api.downloadDashboardExport('emails', 'csv').catch((err) => console.error('Export failed:', err))}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-[#126D65]" />
+                <Download className="w-3.5 h-3.5 text-[#0B5A42]" />
                 <span>Export (CSV)</span>
-              </a>
+              </button>
             )}
           </div>
         </div>
@@ -356,12 +356,14 @@ export const CommandCenterEmails: React.FC = () => {
       {/* Email Inspection Modal */}
       {selectedEmail && (
         <div className="fixed inset-0 z-50 bg-[#191D1B]/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#DDE2DE] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-elevated relative">
+        <div className="bg-white border border-[#DDE2DE] rounded-xl max-w-xl w-full p-6 space-y-4 shadow-xl relative">
             <button
+              type="button"
               onClick={() => setSelectedEmail(null)}
-              className="absolute top-5 right-5 w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] flex items-center justify-center text-sm font-bold transition-colors"
+              aria-label="Close email inspector"
+              className="absolute top-5 right-5 w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] flex items-center justify-center transition-colors cursor-pointer"
             >
-              ✕
+              <X className="w-4 h-4" />
             </button>
 
             <div className="flex items-center gap-2">
@@ -402,10 +404,12 @@ export const CommandCenterEmails: React.FC = () => {
             <div className="space-y-1.5">
               <span className="text-xs font-bold text-[#191D1B]">Email Body Transcript:</span>
               <div className="p-3.5 rounded-xl border border-[#DDE2DE] bg-white text-xs text-[#191D1B] font-sans whitespace-pre-wrap max-h-56 overflow-y-auto">
-                {selectedEmail.subject.includes('Roadmap') ? (
-                  <p>Dear {selectedEmail.visitor_name}, thank you for your consultation at PSG Alumni Expo 2026. The 4-phase implementation plan and operational architecture have been synthesized for your enterprise.</p>
+                {selectedEmail.body_preview ? (
+                  <p>{selectedEmail.body_preview}</p>
                 ) : (
-                  <p>Dear {selectedEmail.visitor_name}, your executive document from CALDIM IntelliSolve AI is ready and attached for your review.</p>
+                  <p className="text-[#5E6763] italic">
+                    Dispatched to {selectedEmail.recipient} ({selectedEmail.category?.replace('_', ' ') || 'notification'}).
+                  </p>
                 )}
               </div>
             </div>
@@ -425,12 +429,14 @@ export const CommandCenterEmails: React.FC = () => {
       {/* Edit Template Modal */}
       {editingTemplate && (
         <div className="fixed inset-0 z-50 bg-[#191D1B]/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#DDE2DE] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-elevated relative max-h-[90vh] overflow-y-auto">
+          <div className="bg-white border border-[#DDE2DE] rounded-xl max-w-2xl w-full p-6 space-y-4 shadow-xl relative max-h-[90vh] overflow-y-auto">
             <button
+              type="button"
               onClick={() => setEditingTemplate(null)}
-              className="absolute top-5 right-5 w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] flex items-center justify-center text-sm font-bold transition-colors"
+              aria-label="Close template editor"
+              className="absolute top-5 right-5 w-8 h-8 rounded-lg bg-[#F0F2EF] hover:bg-[#E2E7E4] text-[#68716D] hover:text-[#191D1B] flex items-center justify-center transition-colors cursor-pointer"
             >
-              ✕
+              <X className="w-4 h-4" />
             </button>
 
             <div className="space-y-1">

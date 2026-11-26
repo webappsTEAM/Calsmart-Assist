@@ -19,7 +19,7 @@ body {
   -moz-osx-font-smoothing: grayscale;
   background-color: #F7F7F4;
   color: #191D1B;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 /* Crisp Industrial Scrollbars */
@@ -45,4 +45,40 @@ body {
 ::selection {
   background-color: #E8F2F0;
   color: #104E49;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.expo-header-gradient {
+  background: linear-gradient(90deg, #063428 0%, #0A4333 78%, #0E503D 100%);
+}
+
+@media (min-width: 640px) {
+  .expo-header-gradient {
+    background: linear-gradient(90deg, #063428 0%, #0A4333 48%, #477163 68%, #DCE7E2 86%, #F4F7F5 100%);
+  }
+}
+
+@media (min-width: 1024px) {
+  .expo-header-gradient {
+    background: linear-gradient(90deg, #063428 0%, #0A4333 38%, #5D8275 62%, #DCE7E2 80%, #F4F7F5 100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -40,6 +40,25 @@ export const RecommendationCard: React.FC<RecommendationCardProps> = ({ rec, con
           style: 'bg-[#FDF6E2] text-[#A66A18] border-[#F7E5B5]',
           icon: <AlertTriangle className="w-3.5 h-3.5 text-[#A66A18]" />
         };
+      case 'supporting_product':
+        return {
+          label: 'Supporting Product',
+          style: 'bg-[#F0FDF4] text-[#15803D] border-[#DCFCE7]',
+          icon: <Check className="w-3.5 h-3.5 text-[#15803D]" />
+        };
+      case 'not_suitable':
+      case 'no_appropriate_fit':
+        return {
+          label: 'Not Suitable (Gaps)',
+          style: 'bg-[#FEF2F2] text-[#B91C1C] border-[#FEE2E2]',
+          icon: <AlertTriangle className="w-3.5 h-3.5 text-[#B91C1C]" />
+        };
+      case 'insufficient_documentation':
+        return {
+          label: 'Insufficient Documentation',
+          style: 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]',
+          icon: <HelpCircle className="w-3.5 h-3.5 text-[#64748B]" />
+        };
       case 'future_planned':
         return {
           label: 'Planned Capability',

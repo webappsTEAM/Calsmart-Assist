@@ -4,7 +4,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from apps.visitors.models import Visitor, VisitorIdentity, VisitorConsent
+from apps.visitors.privacy import record_consent_change
 from apps.visitors.serializers import VisitorSerializer, VisitorRegistrationSerializer
+from apps.consultations.services import BusinessDiscoveryExtractor
 from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage
@@ -16,6 +18,42 @@ def normalize_phone(phone_str):
 
 class RegisterVisitorView(APIView):
     def post(self, request):
+        from apps.expo.services import (
+            SlotValidationError,
+            get_active_event,
+            get_or_init_access_config,
+            register_authenticated_visitor,
+        )
+
+        event = get_active_event()
+        access_cfg = get_or_init_access_config(event)
+
+        if access_cfg.registration_mode in ('registered', 'scheduled'):
+            from apps.expo.views import _resolve_verified_registered_session
+            sess = _resolve_verified_registered_session(request)
+            if not sess:
+                return Response(
+                    {
+                        'error': 'Email OTP verification is required before completing registration.',
+                        'code': 'OTP_AUTH_REQUIRED',
+                    },
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            try:
+                result = register_authenticated_visitor(
+                    event=event,
+                    raw_data=request.data,
+                    entry_channel=request.data.get('entry_channel', 'kiosk'),
+                    ip_address=request.META.get('REMOTE_ADDR'),
+                    qr_channel_token=request.data.get('qr_channel_token') or request.data.get('channel'),
+                    authenticated_visitor=sess.visitor,
+                    authenticated_session=sess,
+                    event_day_id=request.data.get('event_day_id'),
+                )
+                return Response(result, status=status.HTTP_201_CREATED)
+            except SlotValidationError as exc:
+                return Response({'error': exc.message, 'code': exc.code}, status=exc.status_code)
+
         serializer = VisitorRegistrationSerializer(data=request.data)
         if not serializer.is_valid():
             return Response({'error': serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
@@ -66,7 +104,11 @@ class RegisterVisitorView(APIView):
                 full_name=data['full_name'],
                 company_name=data['company_name'],
                 industry=data['industry'],
-                designation=data['designation']
+                designation=data['designation'],
+                visitor_mode='registered',
+                visitor_category='business_prospect',
+                email_verification_status='VERIFIED',
+                email_verified_at=now_utc,
             )
             # Create email identity
             VisitorIdentity.objects.create(
@@ -74,6 +116,7 @@ class RegisterVisitorView(APIView):
                 identity_type='email',
                 identity_value=email_clean,
                 is_verified=True,
+                validation_status='VERIFIED',
                 verified_at=now_utc
             )
             # Create mobile identity if provided
@@ -83,33 +126,21 @@ class RegisterVisitorView(APIView):
                     identity_type='mobile',
                     identity_value=mobile_clean,
                     is_verified=True,
+                    validation_status='VERIFIED',
                     verified_at=now_utc
                 )
 
-        # Store explicit consents
-        VisitorConsent.objects.update_or_create(
-            visitor=visitor,
-            consent_type='data_storage',
-            defaults={'is_granted': data.get('consent_storage', True)}
-        )
-        VisitorConsent.objects.update_or_create(
-            visitor=visitor,
-            consent_type='email_summary',
-            defaults={'is_granted': data.get('consent_email', True)}
-        )
+        # Store explicit consents with immutable consent event log
+        ip_addr = request.META.get('REMOTE_ADDR')
+        record_consent_change(visitor, 'data_storage', data.get('consent_storage', True), consent_source='registration_modal', ip_address=ip_addr)
+        record_consent_change(visitor, 'email_summary', data.get('consent_email', True), consent_source='registration_modal', ip_address=ip_addr)
         if 'consent_marketing' in data:
-            VisitorConsent.objects.update_or_create(
-                visitor=visitor,
-                consent_type='marketing',
-                defaults={'is_granted': data.get('consent_marketing', False)}
-            )
+            record_consent_change(visitor, 'marketing', data.get('consent_marketing', False), consent_source='registration_modal', ip_address=ip_addr)
 
-        # Get or create active Expo Event & Current Day
-        event, _ = ExpoEvent.objects.get_or_create(
-            slug='psg-alumni-expo-2026',
-            defaults={'name': 'PSG Alumni Expo 2026', 'is_active': True}
-        )
-        current_day = ExpoEventDay.objects.filter(event=event, is_current=True).first()
+        # Use active Expo Event & Current Day
+        current_day = ExpoEventDay.objects.filter(event=event, is_active=True, is_current=True).first()
+        if not current_day:
+            current_day = ExpoEventDay.objects.filter(event=event, is_active=True).order_by('day_number').first()
         if not current_day:
             current_day, _ = ExpoEventDay.objects.get_or_create(
                 event=event,
@@ -122,6 +153,7 @@ class RegisterVisitorView(APIView):
             visitor=visitor,
             expo_event=event,
             expo_day=current_day,
+            access_mode='walk_in',
             ip_address=request.META.get('REMOTE_ADDR')
         )
 
@@ -202,4 +234,148 @@ class VisitorProfileView(APIView):
             return Response({'error': 'Invalid or expired session'}, status=status.HTTP_401_UNAUTHORIZED)
 
         return Response(VisitorSerializer(session.visitor).data)
+
+
+class UpgradeVisitorContactView(APIView):
+    """
+    Upgrades an active anonymous (or updating) visitor session cleanly with explicit consent
+    and preserves existing conversation, attachments, and extracted business history without duplicating Visitor.
+    """
+
+    def post(self, request):
+        token = request.headers.get('X-Session-Token') or request.data.get('session_token')
+        if not token:
+            return Response({'error': 'Active session token is required.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
+        if not session:
+            session = VisitorSession.objects.filter(id=token, is_active=True).first()
+        if not session:
+            return Response({'error': 'Invalid or expired session.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        visitor = session.visitor
+        full_name = (request.data.get('full_name') or '').strip()
+        company_name = (request.data.get('company_name') or '').strip()
+        industry = (request.data.get('industry') or visitor.industry or '').strip()
+        designation = (request.data.get('designation') or '').strip()
+        email_raw = (request.data.get('email') or '').strip().lower()
+        mobile_raw = (request.data.get('mobile') or '').strip()
+        preferred_method = (request.data.get('preferred_contact_method') or 'email').strip()
+        conversation_id = request.data.get('conversation_id')
+
+        if not full_name:
+            return Response({'error': 'Please provide your name to arrange a follow-up.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not email_raw and not mobile_raw:
+            return Response({'error': 'Please provide an email address or phone number.'}, status=status.HTTP_400_BAD_REQUEST)
+        if email_raw and '@' not in email_raw:
+            return Response({'error': 'Please provide a valid email address format (e.g., name@company.com).'}, status=status.HTTP_400_BAD_REQUEST)
+
+        ip_addr = request.META.get('REMOTE_ADDR')
+        policy_version = (request.data.get('policy_version') or 'v1.0_expo_2026').strip()
+        consent_storage = bool(request.data.get('consent_storage', True))
+        consent_followup = bool(request.data.get('consent_followup', True))
+        consent_email = bool(request.data.get('consent_email', consent_followup))
+        consent_marketing = bool(request.data.get('consent_marketing', False))
+
+        if not consent_followup:
+            return Response(
+                {'error': 'Explicit follow-up consent is required to submit contact details.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Check email collision with another registered visitor
+        if email_raw:
+            existing_other = (
+                VisitorIdentity.objects.filter(identity_type='email', identity_value=email_raw)
+                .exclude(visitor=visitor)
+                .first()
+            )
+            if existing_other and existing_other.visitor and existing_other.visitor.visitor_mode == 'registered':
+                return Response(
+                    {
+                        'error': 'This email is already registered from an earlier visit. Please use Existing User login to restore your profile, or use another email address.',
+                        'is_existing_visitor': True,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+        visitor.full_name = full_name
+        if company_name:
+            visitor.company_name = company_name
+        if industry:
+            visitor.industry = industry
+        if designation:
+            visitor.designation = designation
+        visitor.preferred_contact_method = preferred_method
+        visitor.visitor_mode = 'registered'
+        if visitor.visitor_category == 'general_visitor':
+            visitor.visitor_category = 'business_prospect'
+
+        # Email ownership stays PENDING_VERIFICATION until OTP proof in P1 unless identity already verified
+        if email_raw:
+            email_ident, _ = VisitorIdentity.objects.get_or_create(
+                visitor=visitor,
+                identity_type='email',
+                defaults={
+                    'identity_value': email_raw,
+                    'is_verified': False,
+                    'validation_status': 'PENDING_VERIFICATION',
+                },
+            )
+            if email_ident.identity_value != email_raw:
+                email_ident.identity_value = email_raw
+                email_ident.is_verified = False
+                email_ident.verified_at = None
+                email_ident.validation_status = 'PENDING_VERIFICATION'
+                email_ident.save(update_fields=['identity_value', 'is_verified', 'verified_at', 'validation_status', 'updated_at'])
+
+            visitor.email_verification_status = 'VERIFIED' if email_ident.is_verified else 'PENDING_VERIFICATION'
+
+        if mobile_raw:
+            mobile_clean = normalize_phone(mobile_raw)
+            if mobile_clean:
+                VisitorIdentity.objects.update_or_create(
+                    visitor=visitor,
+                    identity_type='mobile',
+                    defaults={'identity_value': mobile_clean},
+                )
+
+        visitor.save()
+
+        # Record full consent audit history (Safeguard #3)
+        record_consent_change(visitor, 'data_storage', consent_storage, policy_version=policy_version, consent_source='progressive_followup_ui', ip_address=ip_addr)
+        record_consent_change(visitor, 'followup_contact', consent_followup, policy_version=policy_version, consent_source='progressive_followup_ui', ip_address=ip_addr)
+        record_consent_change(visitor, 'email_summary', consent_email, policy_version=policy_version, consent_source='progressive_followup_ui', ip_address=ip_addr)
+        record_consent_change(visitor, 'marketing', consent_marketing, policy_version=policy_version, consent_source='progressive_followup_ui', ip_address=ip_addr)
+
+        if conversation_id:
+            conv = Conversation.objects.filter(id=conversation_id, visitor=visitor).first()
+            if conv:
+                conv.follow_up_offer_state = 'accepted'
+                conv.save(update_fields=['follow_up_offer_state', 'updated_at'])
+                if company_name:
+                    BusinessDiscoveryExtractor.upsert_extracted_field(
+                        conv, visitor, 'company_name', company_name, provenance='CONFIRMED', confidence=1.0, evidence_excerpt='Submitted via follow-up opt-in', verified_status='confirmed'
+                    )
+                if email_raw:
+                    BusinessDiscoveryExtractor.upsert_extracted_field(
+                        conv, visitor, 'contact_email', email_raw, provenance='CONFIRMED', confidence=1.0, evidence_excerpt='Submitted via follow-up opt-in', verified_status=visitor.email_verification_status.lower()
+                    )
+
+        ActivityAuditLog.objects.create(
+            actor_type='visitor',
+            actor_id=str(visitor.id),
+            action='anonymous_visitor_upgraded_contact',
+            resource_type='Visitor',
+            resource_id=str(visitor.id),
+            details={'email_provided': bool(email_raw), 'email_verification_status': visitor.email_verification_status},
+            ip_address=ip_addr,
+        )
+
+        return Response({
+            'success': True,
+            'visitor': VisitorSerializer(visitor).data,
+            'email_verification_status': visitor.email_verification_status,
+            'message': 'Contact preferences captured. Thank you for sharing your details.',
+        })
 

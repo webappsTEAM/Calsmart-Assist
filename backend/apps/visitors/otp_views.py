@@ -2,6 +2,7 @@ import secrets
 import logging
 from datetime import datetime, timedelta, timezone
 from django.conf import settings
+from django.core.cache import cache
 from django.db import models
 from django.core.mail import EmailMultiAlternatives
 from django.contrib.auth.hashers import make_password, check_password
@@ -28,13 +29,29 @@ class RequestOtpView(APIView):
         if not identifier:
             return Response({'error': 'Contact identifier is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Enforce email-only authentication for returning visitors
-        if intent == 'return_visit':
-            if '@' not in identifier:
-                return Response({
-                    'error': 'Returning visitors must authenticate using their registered email address.'
-                }, status=status.HTTP_400_BAD_REQUEST)
+        # Rate limit OTP requests per IP to prevent abuse
+        client_ip = request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() or request.META.get('REMOTE_ADDR') or '127.0.0.1'
+        ip_rl_key = f"otp_req_ip:{client_ip}"
+        ip_hits = cache.get(ip_rl_key, 0)
+        max_ip_per_window = int(getattr(settings, 'OTP_IP_RATE_LIMIT', 30))
+        if ip_hits >= max_ip_per_window:
+            return Response(
+                {'error': 'Too many OTP requests from this device. Please wait a few minutes before retrying.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if cache.add(ip_rl_key, 1, timeout=600) is False:
+            try:
+                cache.incr(ip_rl_key)
+            except Exception:
+                cache.set(ip_rl_key, ip_hits + 1, timeout=600)
+
+        # Enforce email-only authentication for returning visitors and registered_auth
+        if intent in ('return_visit', 'registered_auth', 'scheduled_auth'):
             clean_id = identifier.lower().strip()
+            if '@' not in clean_id or '.' not in clean_id.split('@')[-1]:
+                return Response({
+                    'error': 'Please enter a valid email address.'
+                }, status=status.HTTP_400_BAD_REQUEST)
             identity_type = 'email'
             identity = VisitorIdentity.objects.filter(identity_type='email', identity_value=clean_id).first()
         else:
@@ -51,15 +68,17 @@ class RequestOtpView(APIView):
         expires_at = now + timedelta(seconds=getattr(settings, 'OTP_EXPIRY_SECONDS', 300))
         hashed_otp = make_password(otp_code)
 
+        cooldown = 10 if intent == 'register' else int(getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60))
+
         if identity:
             # Check resend cooldown
-            cooldown = 10 if intent == 'register' else getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60)
             if identity.last_otp_sent_at:
                 elapsed = (now - identity.last_otp_sent_at).total_seconds()
                 if elapsed < cooldown:
-                    remaining = int(cooldown - elapsed)
+                    remaining = max(1, int(cooldown - elapsed))
                     return Response({
-                        'error': f'Please wait {remaining} seconds before requesting a new OTP.'
+                        'error': f'Please wait {remaining} seconds before requesting a new OTP.',
+                        'retry_after_seconds': remaining,
                     }, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
             identity.otp_code = hashed_otp
@@ -75,12 +94,13 @@ class RequestOtpView(APIView):
                     'error': f'No prior visit record found for {identifier}. Please register to begin your consultation.'
                 }, status=status.HTTP_404_NOT_FOUND)
 
-            # Create a placeholder visitor + identity for new registrations
+            # Create a placeholder visitor + identity for new registrations / registered_auth
             placeholder_visitor = Visitor.objects.create(
                 full_name='Pending Registration',
-                company_name='Pending',
-                industry='Manufacturing',
-                designation='Visitor'
+                company_name='' if intent in ('registered_auth', 'scheduled_auth') else 'Pending',
+                industry='' if intent == 'scheduled_auth' else 'Manufacturing',
+                designation='' if intent == 'scheduled_auth' else 'Visitor',
+                visitor_mode='registered',
             )
             identity = VisitorIdentity.objects.create(
                 visitor=placeholder_visitor,
@@ -184,10 +204,15 @@ class RequestOtpView(APIView):
         except Exception:
             pass
 
-        cooldown = 10 if intent == 'register' else getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60)
+        cooldown = 10 if intent == 'register' else int(getattr(settings, 'OTP_RESEND_COOLDOWN_SECONDS', 60))
+        is_existing_profile = bool(
+            identity.visitor
+            and identity.visitor.full_name
+            and identity.visitor.full_name != 'Pending Registration'
+        )
         resp_payload = {
             'success': True,
-            'is_registered': True,
+            'is_registered': is_existing_profile if intent in ('registered_auth', 'scheduled_auth') else True,
             'message': f'Verification code dispatched to {identifier}.',
             'cooldown_seconds': cooldown
         }
@@ -212,13 +237,13 @@ class VerifyOtpView(APIView):
         if not identifier or not otp:
             return Response({'error': 'Identifier and OTP code are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Enforce email-only authentication for returning visitors
-        if intent == 'return_visit':
-            if '@' not in identifier:
-                return Response({
-                    'error': 'Returning visitors must authenticate using their registered email address.'
-                }, status=status.HTTP_400_BAD_REQUEST)
+        # Enforce email-only authentication for returning visitors and registered_auth
+        if intent in ('return_visit', 'registered_auth', 'scheduled_auth'):
             clean_id = identifier.lower().strip()
+            if '@' not in clean_id or '.' not in clean_id.split('@')[-1]:
+                return Response({
+                    'error': 'Please authenticate using a valid email address.'
+                }, status=status.HTTP_400_BAD_REQUEST)
             identity = VisitorIdentity.objects.filter(identity_type='email', identity_value=clean_id).first()
         else:
             clean_id = identifier.lower().strip() if '@' in identifier else normalize_phone(identifier)
@@ -251,21 +276,31 @@ class VerifyOtpView(APIView):
                 'error': f'Invalid verification code. {remaining} attempt(s) remaining.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        # Mark verified & invalidate OTP code to prevent reuse
+        # Mark verified & invalidate OTP code to prevent reuse (replay protection)
         identity.is_verified = True
+        identity.validation_status = 'VERIFIED'
         identity.verified_at = now
         identity.otp_code = None
+        identity.otp_expires_at = None
         identity.otp_attempts = 0
-        identity.save(update_fields=['is_verified', 'verified_at', 'otp_code', 'otp_attempts'])
+        identity.save(update_fields=['is_verified', 'validation_status', 'verified_at', 'otp_code', 'otp_expires_at', 'otp_attempts'])
 
         visitor = identity.visitor
-
-        # Get or create active Expo Event & Current Day
-        event, _ = ExpoEvent.objects.get_or_create(
-            slug='psg-alumni-expo-2026',
-            defaults={'name': 'PSG Alumni Expo 2026', 'is_active': True}
+        is_existing_visitor = bool(
+            visitor.full_name
+            and visitor.full_name != 'Pending Registration'
+            and visitor.visitor_mode == 'registered'
         )
-        current_day = ExpoEventDay.objects.filter(event=event, is_current=True).first()
+        visitor.email_verification_status = 'VERIFIED'
+        visitor.email_verified_at = now
+        visitor.last_seen_at = now
+        visitor.save(update_fields=['email_verification_status', 'email_verified_at', 'last_seen_at', 'updated_at'])
+
+        from apps.expo.services import get_active_event, get_or_init_access_config, serialize_registration_field
+        event = get_active_event()
+        current_day = ExpoEventDay.objects.filter(event=event, is_active=True, is_current=True).first()
+        if not current_day:
+            current_day = ExpoEventDay.objects.filter(event=event, is_active=True).order_by('day_number').first()
         if not current_day:
             current_day, _ = ExpoEventDay.objects.get_or_create(
                 event=event,
@@ -273,11 +308,15 @@ class VerifyOtpView(APIView):
                 defaults={'theme': 'Smart Manufacturing & Industrial AI', 'is_current': True}
             )
 
-        # Create new VisitorSession for this visit (preserving 5-day continuity!)
+        access_cfg = get_or_init_access_config(event)
+
+        is_registered_auth = intent in ('registered_auth', 'scheduled_auth')
+        # Create authenticated VisitorSession
         session = VisitorSession.objects.create(
             visitor=visitor,
             expo_event=event,
             expo_day=current_day,
+            access_mode='registered' if is_registered_auth else access_cfg.registration_mode,
             ip_address=request.META.get('REMOTE_ADDR')
         )
 
@@ -285,6 +324,44 @@ class VerifyOtpView(APIView):
         conversations = Conversation.objects.filter(visitor=visitor).order_by('-updated_at')
         latest_conv = conversations.first()
         active_conversation_id = str(latest_conv.id) if latest_conv else None
+
+        if is_registered_auth:
+            enabled_fields = [
+                serialize_registration_field(f)
+                for f in event.registration_fields.filter(is_active=True, is_enabled=True).order_by('display_order', 'created_at')
+            ]
+            ActivityAuditLog.objects.create(
+                actor_type='visitor',
+                actor_id=str(visitor.id),
+                action='registered_email_otp_verified',
+                resource_type='VisitorSession',
+                resource_id=str(session.id),
+                details={'email': clean_id, 'is_existing_visitor': is_existing_visitor, 'day': current_day.day_number}
+            )
+            return Response({
+                'success': True,
+                'message': (
+                    f"Welcome back, {visitor.full_name}. Your profile has been verified."
+                    if is_existing_visitor
+                    else "Email verified. Please complete your visitor details to continue."
+                ),
+                'is_existing_visitor': is_existing_visitor,
+                'requires_registration': not is_existing_visitor,
+                'visitor': VisitorSerializer(visitor).data,
+                'session': {
+                    'id': str(session.id),
+                    'visitor_id': str(visitor.id),
+                    'session_token': str(session.session_token),
+                    'expo_day_number': current_day.day_number,
+                    'expo_event_name': event.name,
+                    'access_mode': 'registered',
+                    'started_at': session.started_at.isoformat(),
+                    'is_active': session.is_active,
+                },
+                'registration_fields': enabled_fields,
+                'active_conversation_id': active_conversation_id if is_existing_visitor else None,
+                'conversations_count': conversations.count(),
+            }, status=status.HTTP_200_OK)
 
         topic_summary = ""
         if latest_conv:

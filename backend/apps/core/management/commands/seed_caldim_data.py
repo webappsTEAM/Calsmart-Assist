@@ -64,7 +64,7 @@ class Command(BaseCommand):
                 'industries': ['Manufacturing', 'Textiles', 'Automotive', 'Steel & Metals', 'Logistics & 3PL', 'FMCG'],
                 'supported_problems': ['Manual stock audits', 'Inbound QC lag', 'Mishandled pick lists', 'Fleet dispatch delays'],
                 'client_references': ['Coimbatore Automotive Spares', 'Roots Multiclean Ltd', 'PSG Industrial Institute'],
-                'website_url': 'https://caldimengg.in/solutions/cal-logistics',
+                'website_url': 'https://caldimproducts.com/products/callogistic',
                 'demo_url': 'https://demo.caldimengg.in/wms',
                 'display_order': 1,
                 'capabilities': [
@@ -104,29 +104,12 @@ class Command(BaseCommand):
                 'industries': ['Foundries', 'Textiles', 'Heavy Machinery', 'Construction'],
                 'supported_problems': ['Contractor labor reconciliation', 'Overtime disputes', 'Shift handovers'],
                 'client_references': ['Textool Machinery', 'Premier Mills'],
-                'website_url': 'https://caldimengg.in/solutions/caltims',
+                'website_url': 'https://caldimproducts.com/products/caltims',
                 'demo_url': 'https://demo.caldimengg.in/caltims',
                 'display_order': 3,
                 'capabilities': [
                     ('Contractor Labor Roster', 'Multi-contractor muster roll verification with daily gate-pass generation.', True, ''),
                     ('Overtime Verification Engine', 'Configurable pre-approved and post-shift overtime validation against line output.', True, '')
-                ]
-            },
-            {
-                'name': 'CALTRACK',
-                'slug': 'caltrack',
-                'category': 'Asset & Maintenance',
-                'tagline': 'Enterprise Asset Tracking & Preventive Maintenance',
-                'description': 'Lifecycle management for industrial machinery, plant tools, dies, and calibration equipment with QR/RFID tagging and scheduled MTBF tracking.',
-                'industries': ['Automotive Tier 1/2', 'Precision Machining', 'Aerospace Components'],
-                'supported_problems': ['Unplanned machine breakdown', 'Overdue tool calibration', 'Lost tooling dies'],
-                'client_references': ['Pricol Tier Suppliers', 'Craftsman Automation Partners'],
-                'website_url': 'https://caldimengg.in/solutions/caltrack',
-                'demo_url': 'https://demo.caldimengg.in/caltrack',
-                'display_order': 4,
-                'capabilities': [
-                    ('Asset Lifecycle & QR Tagging', 'Unique QR and RFID asset passport with full service and breakdown history.', True, ''),
-                    ('Preventive Maintenance Scheduler', 'Automated maintenance work-orders based on running hours and calendar triggers.', True, '')
                 ]
             },
             {
@@ -138,29 +121,35 @@ class Command(BaseCommand):
                 'industries': ['Engineering & EPC', 'Chemical Processing', 'Consumer Goods'],
                 'supported_problems': ['Rogue purchasing', 'Delayed RFQ approvals', 'Supplier quality discrepancies'],
                 'client_references': ['Shanthi Gears Suppliers', 'ELGi Equipments Ecosystem'],
-                'website_url': 'https://caldimengg.in/solutions/calbuy',
+                'website_url': 'https://caldimproducts.com/products/calbuy',
                 'demo_url': 'https://demo.caldimengg.in/calbuy',
-                'display_order': 5,
+                'display_order': 4,
                 'capabilities': [
                     ('RFQ & Comparative Matrix', 'Side-by-side technical and commercial quote analysis with lowest-landed-cost computation.', True, ''),
                     ('Supplier Scorecard', 'Automated vendor rating on delivery timeliness, rejected PPM, and price adherence.', True, '')
                 ]
             },
             {
-                'name': 'Texora AI',
-                'slug': 'texora-ai',
-                'category': 'Industrial Vision AI',
-                'tagline': 'High-Speed Automated Fabric & Defect Inspection',
-                'description': 'Camera-based real-time defect detection for high-speed industrial lines. Identifies weaving flaws, surface blemishes, and dimensional anomalies.',
-                'industries': ['Textiles & Spinning', 'Metal Extrusions', 'Plastics Injection Molding'],
-                'supported_problems': ['Manual cloth inspection lag', 'High defect scrap rate', 'Late customer quality claims'],
-                'client_references': ['KPR Mill Partners', 'Alok Industries Vendors'],
-                'website_url': 'https://caldimengg.in/solutions/texora-ai',
-                'demo_url': 'https://demo.caldimengg.in/texora',
-                'display_order': 6,
+                'name': 'CAL Asset Management',
+                'slug': 'asset-management',
+                'category': 'Asset Management & Plant Operations',
+                'tagline': 'Enterprise Equipment Lifecycle, 7-Stage DAG Approval Matrix & Asset Tracking Portal',
+                'description': 'Enterprise-grade asset management and equipment operations platform. Digitizes, orchestrates, and monitors the end-to-end lifecycle of production assets, equipment maintenance, and material handling requests across multi-facility operations.',
+                'industries': ['Automotive & Two-Wheelers', 'Discrete Manufacturing', 'Heavy Engineering', 'Industrial Machinery', 'Plant Engineering & Tooling'],
+                'supported_problems': ['Physical asset tagging discrepancies', 'Multi-plant equipment approval bottlenecks', 'Unverified CAD drawings', 'Vendor capacity bottlenecks'],
+                'client_references': ['TVS Motor Company – Hosur Plant 1, 2, 3', 'TVS Motor Company – Mysore', 'TVS Motor Company – Nalagarh'],
+                'website_url': 'https://caldimproducts.com/products/assetmanagement',
+                'demo_url': 'https://demo.caldimengg.in/assetmanagement',
+                'display_order': 5,
                 'capabilities': [
-                    ('Real-Time Edge Defect Flagging', 'Sub-millisecond inference on high-speed industrial camera streams.', True, ''),
-                    ('Defect Heatmap & Grade Classification', 'Automatic fabric roll grading (A/B/C) with defect coordinate coordinates.', True, '')
+                    ('Physical Asset Tagging & Equipment Lifecycle Management', 'Sequential physical asset tagging (ASSEST/TVS/XXX) and sign-off certificates.', True, ''),
+                    ('Enterprise 7-Stage DAG Workflow Approval Matrix', 'Graph-driven finite state machine with role-isolated queues across 7 manufacturing stages.', True, ''),
+                    ('Visual Workflow Studio (XYFlow / React Flow DAG)', 'Web-based drag-and-drop workflow canvas with 8 node types and versioned publishing.', True, ''),
+                    ('Technical Quality Review & 10-Point SOP Checklist Engine', 'Automated 10-point SOP audit checklist during Checker review with >= 7/10 threshold enforcement.', True, ''),
+                    ('Secure 5-Stage CAD File Upload Pipeline & ClamAV Antivirus', 'Zero-trust quarantine pipeline with magic byte inspection and local ClamAV scanning for 2D/3D CAD models.', True, ''),
+                    ('Predictive Lead Time Estimation & Rule-Based AI Engine', 'Multi-parameter lead time calculation with 30-95% confidence scoring.', True, ''),
+                    ('Vendor Registry, Capacity Loading & Monthly QCD Scoring', 'Live vendor workload distribution, capacity gap tracking, and composite Quality-Cost-Delivery scoring.', True, ''),
+                    ('Equipment Request Lifecycle & Asset Bridging', 'Multi-plant capture across 7 request types with automated alphanumeric ID tracking.', True, '')
                 ]
             }
         ]
@@ -183,39 +172,13 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f"[OK] Seeded {len(products_data)} CALDIM products and capabilities"))
 
-        # 3. Ingest knowledge documents from local files
-        root_dir = Path(__file__).resolve().parent.parent.parent.parent.parent
-        logistics_file = root_dir / 'callogisitic.txt'
-        ems_file = root_dir / 'EMS.txt'
-
-        if logistics_file.exists():
-            content = logistics_file.read_text(encoding='utf-8')
-            doc, _ = KnowledgeDocument.objects.update_or_create(
-                title='CAL Logistics Blueprint & Functional Spec',
-                defaults={'source_type': 'txt', 'raw_text': content, 'status': 'published'}
-            )
-            # Chunks
-            for i in range(0, len(content), 700):
-                KnowledgeChunk.objects.get_or_create(
-                    document=doc,
-                    chunk_index=i // 700,
-                    defaults={'chunk_text': content[i:i+700], 'metadata': {'source': 'callogisitic.txt'}}
-                )
-            self.stdout.write(self.style.SUCCESS("[OK] Ingested callogisitic.txt into RAG knowledge chunks"))
-
-        if ems_file.exists():
-            content = ems_file.read_text(encoding='utf-8')
-            doc, _ = KnowledgeDocument.objects.update_or_create(
-                title='CALems Enterprise Master Blueprint & Encyclopedia',
-                defaults={'source_type': 'txt', 'raw_text': content, 'status': 'published'}
-            )
-            for i in range(0, len(content), 800):
-                KnowledgeChunk.objects.get_or_create(
-                    document=doc,
-                    chunk_index=i // 800,
-                    defaults={'chunk_text': content[i:i+800], 'metadata': {'source': 'EMS.txt'}}
-                )
-            self.stdout.write(self.style.SUCCESS("[OK] Ingested EMS.txt into RAG knowledge chunks"))
+        # 3. Ingest knowledge documents from PROJECT directory and local files
+        from django.core.management import call_command
+        try:
+            call_command('ingest_project_knowledge')
+            self.stdout.write(self.style.SUCCESS("[OK] Ingested all PROJECT directory documents into RAG knowledge base"))
+        except Exception as e:
+            self.stdout.write(self.style.WARNING(f"Note on project knowledge ingestion: {e}"))
 
         # 4. Seed realistic exhibition visitors across Expo Days for Command Center Analytics
         sample_visitors = [

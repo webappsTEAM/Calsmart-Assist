@@ -19,6 +19,7 @@ class UploadedDocumentSerializer(serializers.ModelSerializer):
             'validation_status',
             'processing_status',
             'text_summary',
+            'extracted_text',
             'error_message',
             'created_at',
             'processed_at',

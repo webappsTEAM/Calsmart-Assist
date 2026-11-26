@@ -151,7 +151,7 @@ export const CommandCenterLeads: React.FC = () => {
   ];
 
   return (
-    <div className="bg-white border border-[#DDE2DE] rounded-2xl p-5 shadow-2xs space-y-5">
+    <div className="bg-white border border-[#DDE2DE] rounded-xl p-5 shadow-[0_1px_2px_rgba(5,41,30,0.04)] space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#DDE2DE]">
         <div>
@@ -173,14 +173,14 @@ export const CommandCenterLeads: React.FC = () => {
             <span>Create Opportunity</span>
           </button>
 
-          <a
-            href={api.getReportsExportUrl('leads', 'csv')}
-            download="CALDIM_Leads_Pipeline.csv"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors"
+          <button
+            type="button"
+            onClick={() => api.downloadDashboardExport('leads', 'csv').catch((err) => console.error('Export failed:', err))}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 text-[#126D65]" />
+            <Download className="w-3.5 h-3.5 text-[#0B5A42]" />
             <span>Export CSV</span>
-          </a>
+          </button>
         </div>
       </div>
 
@@ -264,11 +264,11 @@ export const CommandCenterLeads: React.FC = () => {
                   <span className="text-[11px] font-medium">{l.industry}</span>
                 </td>
                 <td className="p-3">
-                  <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold capitalize ${
-                    l.status === 'won' ? 'bg-[#E8F8F0] text-emerald-800' :
-                    l.status === 'lost' ? 'bg-rose-50 text-rose-700' :
-                    l.status === 'proposal_sent' ? 'bg-blue-50 text-blue-700' :
-                    'bg-[#E8F2F0] text-[#126D65]'
+                  <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold capitalize border ${
+                    l.status === 'won' ? 'bg-[#E8F5EE] text-[#0B5A42] border-[#BCE0CB]' :
+                    l.status === 'lost' ? 'bg-[#FDF0F0] text-[#B43C3C] border-[#F3C8C8]' :
+                    l.status === 'proposal_sent' ? 'bg-[#E6F1ED] text-[#0D4F3C] border-[#C5DDD3]' :
+                    'bg-[#F2F4F2] text-[#4E5A54] border-[#DCE2DE]'
                   }`}>
                     {l.status?.replace('_', ' ')}
                   </span>
@@ -318,7 +318,7 @@ export const CommandCenterLeads: React.FC = () => {
       {/* ========================================================================= */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="bg-white border border-[#DDE2DE] rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-white border border-[#DDE2DE] rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#DDE2DE]">
               <h3 className="text-sm font-bold text-[#191D1B]">Create Commercial Opportunity</h3>
               <button onClick={() => setIsAddModalOpen(false)} className="text-[#68716D] hover:text-[#191D1B]">
@@ -441,7 +441,7 @@ export const CommandCenterLeads: React.FC = () => {
       {/* ========================================================================= */}
       {editingLead && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="bg-white border border-[#DDE2DE] rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-white border border-[#DDE2DE] rounded-xl shadow-2xl max-w-lg w-full p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#DDE2DE]">
               <div>
                 <h3 className="text-sm font-bold text-[#191D1B]">{editingLead.visitor_name}</h3>

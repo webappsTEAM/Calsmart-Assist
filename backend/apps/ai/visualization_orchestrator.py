@@ -1567,8 +1567,8 @@ class VisualizationOrchestrator:
                 "Mobile technician checklist with calibration validation"
             ]
             recommended_approach = {
-                "product_name": "CALDIM - CALTRACK (Maintenance)",
-                "extension_label": "Extend with IoT Sensor Nodes"
+                "product_name": "CALDIM Enterprise Operations",
+                "extension_label": "Extend with Predictive Sensor Modules"
             }
         elif domain == 'energy':
             metrics = [
