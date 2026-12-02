@@ -1,4 +1,5 @@
 import time
+import math
 from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
@@ -6,6 +7,7 @@ from django.db.models import Q
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework import serializers
 from django.shortcuts import get_object_or_404
 from apps.conversations.models import Conversation, ConversationMessage, QueuedMessage
 from apps.sessions_app.models import VisitorSession
@@ -14,9 +16,23 @@ from apps.consultations.services import BusinessDiscoveryExtractor
 from apps.recommendations.models import ProductRecommendation, SolutionComparison
 from apps.diagrams.models import GeneratedDiagram
 from apps.ai.service import ai_orchestrator
-from apps.conversations.queue_service import queue_service
+from apps.conversations.queue_service import queue_service, IdempotencyConflict, InvalidAttachment
 
-from apps.core.permissions import is_staff_request
+from apps.core.permissions import is_staff_request, resolve_visitor_session
+
+
+class MessageRequestSerializer(serializers.Serializer):
+    message = serializers.CharField(max_length=20000, trim_whitespace=True, allow_blank=False)
+    attachments = serializers.ListField(child=serializers.DictField(), required=False, default=list, max_length=20)
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_null=True, allow_blank=True)
+    originating_message_id = serializers.UUIDField(required=False, allow_null=True)
+    selected_suggestion = serializers.CharField(max_length=2000, required=False, allow_blank=True, allow_null=True)
+    wait_seconds = serializers.FloatField(required=False, default=8.0, min_value=0, max_value=8)
+
+    def validate_wait_seconds(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError('Must be finite.')
+        return value
 
 
 def check_conversation_ownership(request, conv: Conversation) -> bool:
@@ -24,37 +40,15 @@ def check_conversation_ownership(request, conv: Conversation) -> bool:
     if is_staff_request(request):
         return True
 
-    token = (
-        request.headers.get('X-Session-Token') or 
-        request.headers.get('x-session-token') or 
-        request.query_params.get('session_token') or
-        (request.data.get('session_token') if hasattr(request, 'data') and isinstance(request.data, dict) else None)
-    )
-    if token:
-        session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
-        if not session:
-            session = VisitorSession.objects.filter(id=token, is_active=True).first()
-        if session and session.visitor_id == conv.visitor_id:
-            return True
-    return False
+    session = resolve_visitor_session(request)
+    return bool(session and session.visitor_id == conv.visitor_id)
 
 
 class VisitorConversationListView(APIView):
     """Lists conversations for the authenticated visitor/session with search, time filters, and pagination."""
 
     def get(self, request):
-        session_token = (
-            request.headers.get('X-Session-Token') or 
-            request.headers.get('x-session-token') or 
-            request.query_params.get('session_id') or 
-            request.query_params.get('session_token')
-        )
-        
-        session = None
-        if session_token:
-            session = VisitorSession.objects.filter(session_token=session_token, is_active=True).first()
-            if not session:
-                session = VisitorSession.objects.filter(id=session_token, is_active=True).first()
+        session = resolve_visitor_session(request)
 
         is_staff = is_staff_request(request)
 
@@ -258,22 +252,16 @@ class CreateConversationView(APIView):
     """Creates a distinct new consultation conversation for an authenticated visitor."""
 
     def post(self, request):
-        session_id = (
-            request.data.get('session_id') or 
-            request.headers.get('X-Session-Token') or 
-            request.headers.get('x-session-token')
-        )
+        session_id = request.data.get('session_id')
         topic = request.data.get('topic', 'Operations Consultation')
         idempotency_key = request.data.get('idempotency_key')
 
-        session = None
-        if session_id:
-            session = VisitorSession.objects.filter(id=session_id, is_active=True).first()
-            if not session:
-                session = VisitorSession.objects.filter(session_token=session_id, is_active=True).first()
+        session = resolve_visitor_session(request)
 
         if not session:
             return Response({'error': 'Valid active visitor session required'}, status=status.HTTP_401_UNAUTHORIZED)
+        if session_id and str(session_id) != str(session.id):
+            return Response({'error': 'Session does not match the authenticated visitor.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Idempotency key check: if caller provided an explicit key and we already created it, return that
         if idempotency_key:
@@ -358,15 +346,15 @@ class ConversationMessagesView(APIView):
         if not check_conversation_ownership(request, conv):
             return Response({'error': 'Unauthorized: You do not have permission to post messages in this conversation.'}, status=status.HTTP_403_FORBIDDEN)
 
-        user_text = request.data.get('message', '').strip()
-        if not user_text:
-            return Response({'error': 'Message text is required'}, status=status.HTTP_400_BAD_REQUEST)
-
-        attachments = request.data.get('attachments', [])
-        idempotency_key = request.data.get('idempotency_key')
-        originating_message_id = request.data.get('originating_message_id')
-        selected_suggestion = request.data.get('selected_suggestion')
-        wait_seconds = float(request.data.get('wait_seconds', 8.0))
+        serializer = MessageRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        user_text = data['message']
+        attachments = data['attachments']
+        idempotency_key = data.get('idempotency_key')
+        originating_message_id = data.get('originating_message_id')
+        selected_suggestion = data.get('selected_suggestion')
+        wait_seconds = data['wait_seconds']
 
         extra_user_metadata = {}
         if originating_message_id:
@@ -375,13 +363,18 @@ class ConversationMessagesView(APIView):
             extra_user_metadata['selected_suggestion'] = str(selected_suggestion)
 
         # Enqueue the message atomically in FIFO queue
-        queued_item = queue_service.enqueue_message(
-            conversation=conv,
-            user_text=user_text,
-            attachments=attachments,
-            idempotency_key=idempotency_key,
-            extra_user_metadata=extra_user_metadata,
-        )
+        try:
+            queued_item = queue_service.enqueue_message(
+                conversation=conv,
+                user_text=user_text,
+                attachments=attachments,
+                idempotency_key=idempotency_key,
+                extra_user_metadata=extra_user_metadata,
+            )
+        except IdempotencyConflict as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except InvalidAttachment as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         user_msg = queued_item.user_message
 

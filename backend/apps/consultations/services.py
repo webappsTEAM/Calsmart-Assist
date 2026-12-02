@@ -119,276 +119,91 @@ class BusinessDiscoveryExtractor:
             )
 
     @classmethod
-    def extract_from_turn(
-        cls,
-        conversation,
-        visitor,
-        user_message: str,
-        visitor_intent_info: Dict[str, Any],
-        ai_result: Dict[str, Any],
-        message_id: str = '',
-    ) -> List[ExtractedBusinessField]:
-        msg = (user_message or '').strip()
-        msg_lower = msg.lower()
-        updated_fields: List[ExtractedBusinessField] = []
-
-        # 1. Check explicit visitor decline signals
-        if any(re.search(p, msg_lower) for p in cls.DECLINE_PATTERNS):
-            rec = cls.upsert_extracted_field(
-                conversation,
-                visitor,
-                field_name='contact_follow_up_preference',
-                field_value='Visitor declined sharing contact or follow-up details',
-                provenance='DECLINED',
-                confidence=0.98,
-                evidence_excerpt=msg,
-                source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-            if conversation.follow_up_offer_state != 'declined':
-                conversation.follow_up_offer_state = 'declined'
-                conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
-
-        # Skip commercial discovery extraction if strictly student/academic/career non-business turn
-        intent_cat = visitor_intent_info.get('visitor_intent', VisitorIntentCategory.UNCLEAR_INTENT)
-        is_business = intent_cat in VisitorIntentCategory.BUSINESS_CATEGORIES
-
-        # 2. Extract in-chat contact email if provided by visitor
-        email_match = re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', msg)
-        if email_match:
-            email_val = email_match.group(0).lower().strip()
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'contact_email', email_val,
-                provenance='CONFIRMED', confidence=0.98, evidence_excerpt=msg, source_message_id=message_id,
-                verified_status='unverified',
-            )
-            if rec:
-                updated_fields.append(rec)
-            VisitorIdentity.objects.update_or_create(
-                visitor=visitor,
-                identity_type='email',
-                defaults={'identity_value': email_val, 'validation_status': 'PENDING_VERIFICATION'},
-            )
-            if visitor.visitor_mode == 'anonymous':
-                visitor.visitor_mode = 'registered'
-            visitor.visitor_category = 'business_prospect'
-            if visitor.email_verification_status == 'NOT_PROVIDED':
-                visitor.email_verification_status = 'PENDING_VERIFICATION'
-            visitor.save(update_fields=['visitor_mode', 'visitor_category', 'email_verification_status', 'updated_at'])
-            record_consent_change(visitor, 'followup_contact', True, consent_source='chat_text_extraction')
-            record_consent_change(visitor, 'data_storage', True, consent_source='chat_text_extraction')
-            if conversation.follow_up_offer_state != 'accepted':
-                conversation.follow_up_offer_state = 'accepted'
-                conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
-
-        # 3. Extract in-chat mobile / phone number if provided by visitor
-        mobile_match = re.search(r'\b(?:\+?91[\s-]?)?([6-9]\d{9})\b', msg)
-        if mobile_match:
-            mobile_val = mobile_match.group(0).strip()
-            clean_digits = re.sub(r'[^\d+]', '', mobile_val)
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'contact_mobile', mobile_val,
-                provenance='CONFIRMED', confidence=0.96, evidence_excerpt=msg, source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-            VisitorIdentity.objects.update_or_create(
-                visitor=visitor,
-                identity_type='mobile',
-                defaults={'identity_value': clean_digits, 'validation_status': 'PENDING_VERIFICATION'},
-            )
-            if visitor.visitor_mode == 'anonymous':
-                visitor.visitor_mode = 'registered'
-            visitor.visitor_category = 'business_prospect'
-            visitor.save(update_fields=['visitor_mode', 'visitor_category', 'updated_at'])
-            record_consent_change(visitor, 'followup_contact', True, consent_source='chat_text_extraction')
-            record_consent_change(visitor, 'data_storage', True, consent_source='chat_text_extraction')
-            if conversation.follow_up_offer_state != 'accepted':
-                conversation.follow_up_offer_state = 'accepted'
-                conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
-
-        # 4. Extract contact person's name if explicitly introduced
-        name_match = re.search(r'\b(?:my name is|i am|i\'m|this is|myself|name\s*[:\-])\s+([A-Z][a-zA-Z\s]{1,30})\b', msg)
-        if name_match:
-            candidate_name = name_match.group(1).strip()
-            non_names = {'looking', 'trying', 'interested', 'working', 'searching', 'exploring', 'a student', 'student', 'from', 'at'}
-            if not any(candidate_name.lower().startswith(nn) for nn in non_names) and len(candidate_name.split()) <= 4:
-                rec = cls.upsert_extracted_field(
-                    conversation, visitor, 'contact_name', candidate_name,
-                    provenance='CONFIRMED', confidence=0.90, evidence_excerpt=msg, source_message_id=message_id,
-                )
-                if rec:
-                    updated_fields.append(rec)
-                if not visitor.full_name or visitor.full_name in ('Expo Visitor', 'Pending Registration'):
-                    visitor.full_name = candidate_name
-                    visitor.save(update_fields=['full_name', 'updated_at'])
-
-        # 5. Extract company name if explicitly stated in message
-        company_match = re.search(
-            r'\b(?:company is|from|at|we are|work at|run)\s+([A-Z][A-Za-z0-9&\-\s]{2,45}?(?:Pvt\.?\s*Ltd\.?|Ltd\.?|Industries|Motors|Textiles|Mills|Logistics|Engineering|Pumps|Solutions|Tech|Software|Systems))\b',
-            msg,
+    def prepare_discovery_input(cls, conversation, visitor, user_message, visitor_intent_info, ai_result, message_id=''):
+        """Load current facts for the pure planner; caller is responsible for authorization."""
+        from django.core.exceptions import PermissionDenied
+        from apps.consultations.discovery_planning import CurrentField, DiscoveryInput
+        if conversation.visitor_id != visitor.pk:
+            raise PermissionDenied('Visitor does not own this conversation')
+        current = tuple(CurrentField(f.field_name, f.field_value, f.provenance, str(f.id))
+                        for f in ExtractedBusinessField.objects.filter(conversation=conversation, is_current=True))
+        context = ai_result.get('context_state', {}) or {}
+        return DiscoveryInput(
+            message=user_message or '', message_id=message_id or '',
+            visitor_intent=visitor_intent_info.get('visitor_intent', VisitorIntentCategory.UNCLEAR_INTENT),
+            business_relevance=float(visitor_intent_info.get('business_relevance_score', 0.0)),
+            confidence=float(visitor_intent_info.get('confidence_score', 0.75)),
+            primary_problem=context.get('primary_problem') or context.get('known_so_far') or '',
+            reply=ai_result.get('reply') or '', is_error=bool(ai_result.get('is_error')),
+            visitor_name=visitor.full_name, company_name=visitor.company_name, industry=visitor.industry,
+            operational_scale=visitor.operational_scale, is_anonymized=visitor.is_anonymized,
+            visitor_category=visitor.visitor_category, visitor_mode=visitor.visitor_mode,
+            email_verification_status=visitor.email_verification_status,
+            follow_up_state=conversation.follow_up_offer_state,
+            prior_assistant_count=conversation.messages.filter(role='assistant').count(),
+            business_turn_count=IntentClassificationRecord.objects.filter(
+                conversation=conversation, visitor_intent__in=VisitorIntentCategory.BUSINESS_CATEGORIES).count(),
+            fields=current,
         )
-        if not company_match:
-            company_match = re.search(
-                r'\b(?:my company|our company|my firm|our firm)\s+(?:is\s+)?([A-Z][A-Za-z0-9&\-\s]{2,40})\b',
-                msg,
-            )
-        if company_match:
-            comp_name = company_match.group(1).strip(' .,')
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'company_name', comp_name,
-                provenance='CONFIRMED', confidence=0.92, evidence_excerpt=msg, source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-            if visitor.is_anonymized is False and not visitor.company_name:
-                visitor.company_name = comp_name
-                visitor.save(update_fields=['company_name', 'updated_at'])
 
-        # 6. Extract workforce/unit scale (e.g., "150 employees", "3 plants", "40 vehicles", "2 warehouses")
-        scale_match = re.search(
-            r'\b(\d{1,5}\s*(?:\+\s*)?(?:employees|workers|staff|machines|looms|vehicles|trucks|warehouses|plants|factories|units|shifts))\b',
-            msg_lower,
-        )
-        if scale_match:
-            scale_val = scale_match.group(1).strip()
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'operational_scale', scale_val,
-                provenance='CONFIRMED', confidence=0.93, evidence_excerpt=msg, source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-            if not visitor.operational_scale:
-                visitor.operational_scale = scale_val
-                visitor.save(update_fields=['operational_scale', 'updated_at'])
-
-        # 7. Extract industry / business domain (CONFIRMED if explicitly named or first-person stated, else INFERRED)
-        for domain_label, patterns in cls.DOMAIN_MAP:
-            if any(re.search(p, msg_lower) for p in patterns):
-                prov = 'CONFIRMED' if any(tok in msg_lower for tok in ['our ', 'we ', 'my ', 'company', 'factory', 'plant', 'shop']) else 'INFERRED'
-                rec = cls.upsert_extracted_field(
-                    conversation, visitor, 'industry_domain', domain_label,
-                    provenance=prov, confidence=0.88 if prov == 'CONFIRMED' else 0.72,
-                    evidence_excerpt=msg, source_message_id=message_id,
+    @classmethod
+    def apply_discovery_proposal(cls, conversation, visitor, proposal):
+        """Apply all planned changes atomically; ownership/revalidation belongs to caller."""
+        from django.core.exceptions import PermissionDenied
+        if conversation.visitor_id != visitor.pk:
+            raise PermissionDenied('Visitor does not own this conversation')
+        updated_fields = []
+        with transaction.atomic():
+            for field in proposal.fields:
+                record = cls.upsert_extracted_field(
+                    conversation, visitor, field.name, field.value, field.provenance,
+                    confidence=field.confidence, evidence_excerpt=field.evidence,
+                    source_message_id=field.message_id,
                 )
-                if rec:
-                    updated_fields.append(rec)
-                if prov == 'CONFIRMED' and not visitor.industry:
-                    visitor.industry = domain_label
-                    visitor.save(update_fields=['industry', 'updated_at'])
-                break
-
-        # 8. Extract existing tools/systems
-        found_tools = [t.upper() if t in ('sap', 'erpnext') else t.title() for t in cls.EXISTING_TOOLS_PATTERNS if re.search(rf'\b{re.escape(t)}\b', msg_lower)]
-        if found_tools:
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'current_systems', ', '.join(sorted(set(found_tools))),
-                provenance='CONFIRMED', confidence=0.90, evidence_excerpt=msg, source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-
-        # 9. Extract timeline / urgency
-        for pat, label in cls.TIMELINE_PATTERNS:
-            if re.search(pat, msg_lower):
-                rec = cls.upsert_extracted_field(
-                    conversation, visitor, 'timeline_urgency', label,
-                    provenance='CONFIRMED', confidence=0.86, evidence_excerpt=msg, source_message_id=message_id,
+                if record:
+                    updated_fields.append(record)
+            for identity in proposal.identities:
+                VisitorIdentity.objects.update_or_create(
+                    visitor=visitor, identity_type=identity.kind,
+                    defaults={'identity_value': identity.value, 'validation_status': 'PENDING_VERIFICATION'},
                 )
-                if rec:
-                    updated_fields.append(rec)
-                break
-
-        # 10. Primary challenge (confirmed if business enquiry with substantive description)
-        ctx = ai_result.get('context_state', {}) or {}
-        primary_prob = ctx.get('primary_problem') or ctx.get('known_so_far')
-        if is_business and primary_prob and len(msg.split()) >= 5:
-            rec = cls.upsert_extracted_field(
-                conversation, visitor, 'primary_challenge', str(primary_prob)[:280],
-                provenance='CONFIRMED' if visitor_intent_info.get('business_relevance_score', 0) >= 0.7 else 'INFERRED',
-                confidence=round(float(visitor_intent_info.get('confidence_score', 0.75)), 2),
-                evidence_excerpt=msg,
-                source_message_id=message_id,
-            )
-            if rec:
-                updated_fields.append(rec)
-
-        # 11. Evaluate progressive follow-up readiness (without pushing!)
-        cls.evaluate_follow_up_readiness(conversation, visitor, visitor_intent_info, ai_result)
-
+                if visitor.visitor_mode == 'anonymous':
+                    visitor.visitor_mode = 'registered'
+                visitor.visitor_category = 'business_prospect'
+                update_fields = ['visitor_mode', 'visitor_category', 'updated_at']
+                if identity.kind == 'email':
+                    if visitor.email_verification_status == 'NOT_PROVIDED':
+                        visitor.email_verification_status = 'PENDING_VERIFICATION'
+                    update_fields.append('email_verification_status')
+                visitor.save(update_fields=update_fields)
+                record_consent_change(visitor, 'followup_contact', True, consent_source='chat_text_extraction')
+                record_consent_change(visitor, 'data_storage', True, consent_source='chat_text_extraction')
+            for attribute, value in (('full_name', proposal.name), ('company_name', proposal.company),
+                                     ('industry', proposal.industry), ('operational_scale', proposal.scale)):
+                if value is not None:
+                    setattr(visitor, attribute, value)
+                    visitor.save(update_fields=[attribute, 'updated_at'])
+            if conversation.follow_up_offer_state != proposal.follow_up_state:
+                conversation.follow_up_offer_state = proposal.follow_up_state
+                conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
         return updated_fields
 
     @classmethod
-    def evaluate_follow_up_readiness(
-        cls,
-        conversation,
-        visitor,
-        visitor_intent_info: Dict[str, Any],
-        ai_result: Dict[str, Any],
-    ) -> str:
-        """
-        Determines whether the UI and AI assistant may present the progressive follow-up prompt.
-        STRICT RULES:
-        - NEVER offers to students, academic visitors, or general curiosity browsers.
-        - Triggers automatically when a business prospect discusses operational solutions.
-        - Accumulates cross-turn business evidence so multi-turn conversations qualify reliably.
-        """
-        if conversation.follow_up_offer_state in ('accepted', 'declined'):
-            return conversation.follow_up_offer_state
+    def extract_from_turn(cls, conversation, visitor, user_message, visitor_intent_info, ai_result, message_id=''):
+        from apps.consultations.discovery_planning import calculate_discovery
+        context = cls.prepare_discovery_input(conversation, visitor, user_message, visitor_intent_info, ai_result, message_id)
+        return cls.apply_discovery_proposal(conversation, visitor, calculate_discovery(context))
 
-        if visitor.email_verification_status == 'VERIFIED':
-            conversation.follow_up_offer_state = 'accepted'
+    @classmethod
+    def evaluate_follow_up_readiness(cls, conversation, visitor, visitor_intent_info, ai_result):
+        """Apply the shared planner's follow-up decision for existing direct callers."""
+        from apps.consultations.discovery_planning import calculate_discovery
+        context = cls.prepare_discovery_input(conversation, visitor, '', visitor_intent_info, ai_result)
+        target = calculate_discovery(context).follow_up_state
+        if conversation.follow_up_offer_state != target:
+            conversation.follow_up_offer_state = target
             conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
-            return 'accepted'
-
-        intent_cat = visitor_intent_info.get('visitor_intent', VisitorIntentCategory.UNCLEAR_INTENT)
-        biz_rel = float(visitor_intent_info.get('business_relevance_score', 0.0))
-
-        # STRICT SAFEGUARD: Never offer lead capture to students, academic, or career seekers
-        if intent_cat in VisitorIntentCategory.NON_COMMERCIAL_CATEGORIES or visitor.visitor_category == 'student_academic':
-            return conversation.follow_up_offer_state
-
-        if intent_cat not in VisitorIntentCategory.BUSINESS_CATEGORIES and biz_rel < 0.60:
-            return conversation.follow_up_offer_state
-
-        if ai_result.get('is_error'):
-            return conversation.follow_up_offer_state
-
-        has_value_delivered = (
-            conversation.messages.filter(role='assistant').count() >= 1
-            or bool((ai_result.get('reply') or '').strip())
-        )
-        explicit_action_intent = intent_cat in (
-            VisitorIntentCategory.DEMO_REQUEST,
-            VisitorIntentCategory.PRICING_OR_PROPOSAL_ENQUIRY,
-            VisitorIntentCategory.PARTNERSHIP_ENQUIRY,
-        )
-        has_confirmed_fields = ExtractedBusinessField.objects.filter(
-            conversation=conversation,
-            is_current=True,
-            provenance='CONFIRMED',
-        ).exists()
-
-        # Cumulative cross-turn business tracking: count total business-intent turns in this conversation
-        business_turn_count = IntentClassificationRecord.objects.filter(
-            conversation=conversation,
-            visitor_intent__in=VisitorIntentCategory.BUSINESS_CATEGORIES,
-        ).count()
-
-        is_genuine_business = (
-            explicit_action_intent
-            or has_confirmed_fields
-            or biz_rel >= 0.60
-            or business_turn_count >= 1
-            or intent_cat == VisitorIntentCategory.BUSINESS_ENQUIRY
-        )
-
-        if has_value_delivered and is_genuine_business:
-            if conversation.follow_up_offer_state == 'not_offered':
-                conversation.follow_up_offer_state = 'offered'
-                conversation.save(update_fields=['follow_up_offer_state', 'updated_at'])
-        return conversation.follow_up_offer_state
+        return target
 
 
 def compute_next_missing_discovery_question(conversation) -> str:

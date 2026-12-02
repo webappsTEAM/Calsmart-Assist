@@ -17,6 +17,7 @@ import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
 import { RelevantProductsCard } from './RelevantProductsCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { useVoice } from './useVoice';
 import { EditContextModal } from './EditContextModal';
 import { ImplementationPlanModal } from './ImplementationPlanModal';
 import { ArchitectureModal } from './ArchitectureModal';
@@ -279,10 +280,18 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     text: string;
   } | null>(null);
   const actionNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const voiceDraftRef = useRef(false);
+  const autoReplyTargetRef = useRef<{ conversation: string; userId: string } | null>(null);
+  const [autoVoice, setAutoVoice] = useState(false);
+  const autoVoiceRef = useRef(false);
+  autoVoiceRef.current = autoVoice;
+  useEffect(() => { setAutoVoice(false); }, [session.session_token]);
+  const voice = useVoice(session.session_token || '', activeConversationId, (text) => {
+    voiceDraftRef.current = true;
+    setInputText(previous => previous ? `${previous} ${text}` : text);
+  });
 
   // Speech recognition
-  const [isListening, setIsListening] = useState(false);
 
   // FIFO Queue state
   const [queueItems, setQueueItems] = useState<QueuedMessageItem[]>([]);
@@ -295,6 +304,22 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const currentConvIdRef = useRef(activeConversationId);
+  const submittingRef = useRef(false);
+
+  useEffect(() => () => {
+    autoReplyTargetRef.current = null;
+    voiceDraftRef.current = false;
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    const target = autoReplyTargetRef.current;
+    if (!target || !autoVoice || target.conversation !== activeConversationId) return;
+    const reply = messages.find(m => m.role === 'assistant' && m.user_message_id === target.userId);
+    if (reply) {
+      autoReplyTargetRef.current = null;
+      if (!reply.is_error && !reply.metadata?.is_error) voice.autoPlay(reply.id);
+    }
+  }, [messages, activeConversationId, autoVoice, voice]);
 
   // Load approved product catalog once for structured recommendations
   useEffect(() => {
@@ -369,7 +394,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     api.getUploadPolicy().then((p) => {
       if (p) setUploadPolicy(p);
     }).catch(() => {});
-    const tok = session?.session_token || session?.id;
+    const tok = session?.session_token;
     if (tok && !visitor.email_masked) {
       api.getVisitorProfile(tok).then((fresh) => {
         if (fresh?.id) {
@@ -557,6 +582,10 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleSelectConversation = (newId: string) => {
     if (newId === activeConversationId) return;
+    autoVoiceRef.current = false; autoReplyTargetRef.current = null;
+    voice.cancel(); voice.stopPlayback();
+    autoReplyTargetRef.current = null;
+    voiceDraftRef.current = false;
     setMessages([]);
     setConsultationState(null);
     setCompletionResult(null);
@@ -572,6 +601,9 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   };
 
   const handleNewChat = async () => {
+    voice.cancel(); voice.stopPlayback();
+    autoReplyTargetRef.current = null;
+    voiceDraftRef.current = false;
     try {
       setLoading(true);
       setMessages([]);
@@ -602,10 +634,16 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     textToSend?: string,
     options?: { originatingMessageId?: string; selectedSuggestion?: string }
   ) => {
+    if (submittingRef.current) return;
     const rawText = (textToSend !== undefined ? textToSend : inputText).trim();
     const stagedDocs = textToSend === undefined ? [...pendingAttachments] : [];
 
     if (!rawText && stagedDocs.length === 0) return;
+    submittingRef.current = true;
+    const conversationId = activeConversationId;
+    const idempotencyKey = crypto.randomUUID();
+    const shouldAutoSpeak = autoVoice && voice.enabled && textToSend === undefined && voiceDraftRef.current;
+    if (textToSend === undefined) voiceDraftRef.current = false;
 
     const finalText =
       rawText ||
@@ -653,23 +691,26 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         original_filename: d.original_filename,
       }));
       const res = await api.sendMessage(
-        activeConversationId,
+        conversationId,
         finalText,
         attachmentPayload,
-        undefined,
+        idempotencyKey,
         6.0,
         options
       );
 
+      if (currentConvIdRef.current !== conversationId) return;
+
       if (res.status === 201 && res.data?.id) {
         const assistantReply: ConversationMessage = res.data;
+        if (shouldAutoSpeak && autoVoiceRef.current && assistantReply.queue_status !== 'failed' && !assistantReply.is_error && !assistantReply.metadata?.is_error) voice.autoPlay(assistantReply.id);
         setMessages((prev) => {
           const updated = prev.map((m) =>
             m.id === tempId
               ? {
                   ...m,
                   id: assistantReply.user_message_id || m.id,
-                  queue_status: 'completed' as const,
+                  queue_status: assistantReply.queue_status === 'failed' ? 'failed' as const : 'completed' as const,
                 }
               : m
           );
@@ -677,14 +718,16 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         });
 
         const updatedState = await api
-          .getConsultationState(activeConversationId)
+          .getConsultationState(conversationId)
           .catch(() => null);
+        if (currentConvIdRef.current !== conversationId) return;
         if (updatedState) setConsultationState(updatedState);
 
         setSidebarRefreshKey((k) => k + 1);
-        pollQueueStatus(activeConversationId);
+        pollQueueStatus(conversationId);
       } else if (res.status === 202) {
         const queuedInfo = res.data;
+        if (shouldAutoSpeak && autoVoiceRef.current && queuedInfo.user_message?.id) autoReplyTargetRef.current = { conversation: conversationId, userId: queuedInfo.user_message.id };
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id === tempId) {
@@ -700,7 +743,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           })
         );
 
-        pollQueueStatus(activeConversationId);
+        pollQueueStatus(conversationId);
       } else {
         setMessages((prev) =>
           prev.map((m) => (m.id === tempId ? { ...m, queue_status: 'failed' as const } : m))
@@ -708,9 +751,12 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
       }
     } catch (err) {
       console.error('Message failed:', err);
+      if (currentConvIdRef.current !== conversationId) return;
       setMessages((prev) =>
         prev.map((m) => (m.id === tempId ? { ...m, queue_status: 'failed' as const } : m))
       );
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -787,39 +833,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
       setLightboxState({ isOpen: true, images: targetList, index: idx });
     } else {
       setPreviewDocument(normalized);
-    }
-  };
-
-  const handleVoiceToggle = () => {
-    const win = window as any;
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      setVoiceError('Speech dictation is not supported in this browser. Please type your inquiry.');
-      setTimeout(() => setVoiceError(null), 4000);
-      return;
-    }
-    const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'en-US';
-    recognition.interimResults = false;
-
-    if (!isListening) {
-      setVoiceError(null);
-      setIsListening(true);
-      recognition.start();
-      recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        setIsListening(false);
-      };
-      recognition.onerror = () => {
-        setIsListening(false);
-      };
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-    } else {
-      setIsListening(false);
-      recognition.stop();
     }
   };
 
@@ -1028,6 +1041,8 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleResetAll = () => {
     clearAttachmentMediaCache();
+    autoVoiceRef.current = false; autoReplyTargetRef.current = null;
+    voice.cancel(); voice.stopPlayback();
     onResetSession();
   };
 
@@ -1550,6 +1565,15 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                           ) : (
                             <>
                               <MarkdownRenderer content={m.content} />
+                              {voice.enabled && isPersistedMsg && !isErrorMsg && (
+                                <div className="flex gap-2 text-xs" aria-label="Voice playback controls">
+                                  <button type="button" onClick={() => voice.play(m.id)} disabled={Boolean(voice.loading)} className="text-[#126D65] underline">
+                                    {voice.loading === m.id ? 'Preparing audio…' : voice.playing === m.id && !voice.browserPlaying ? (voice.paused ? 'Resume' : 'Pause') : 'Speak'}
+                                  </button>
+                                  {(voice.playing === m.id || voice.loading === m.id) && <button type="button" onClick={() => { voice.cancel(); voice.stopPlayback(); }} className="text-[#126D65] underline">Stop</button>}
+                                </div>
+                              )}
+                              {voice.fallbackAvailable && voice.fallbackConsent && isPersistedMsg && !isErrorMsg && <button type="button" className="text-xs text-[#126D65] underline" onClick={() => voice.browserPlaying && voice.playing === m.id ? voice.stopPlayback() : voice.browserSpeak(m.id, m.content)}>{voice.browserPlaying && voice.playing === m.id ? 'Stop browser speech' : 'Speak with browser'}</button>}
 
                               {/* Error Recovery */}
                               {isErrorMsg && (
@@ -2099,7 +2123,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={onResetSession}
+                      onClick={() => { autoVoiceRef.current = false; autoReplyTargetRef.current = null; voice.cancel(); voice.stopPlayback(); onResetSession(); }}
                       className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#0B3D2E] hover:bg-[#0D4A38] text-white text-xs font-semibold cursor-pointer"
                     >
                       Finish Consultation
@@ -2150,17 +2174,20 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           <div className="border-t border-[#DDE2DE] bg-white px-4 sm:px-6 lg:px-8 py-3 shrink-0 z-20">
             <div className="max-w-4xl xl:max-w-5xl mx-auto w-full space-y-2.5">
               {/* Error / Status Alerts */}
-              {(uploadError || voiceError) && (
+              {voice.enabled && <p className="text-xs text-[#68716D]">Voice recordings are sent to Groq for transcription; spoken replies use Google Cloud. Avoid confidential details in shared spaces.</p>}
+              {voice.enabled && <label className="text-xs text-[#68716D] flex items-center gap-2"><input type="checkbox" checked={autoVoice} onChange={e => { autoVoiceRef.current = e.target.checked; setAutoVoice(e.target.checked); if (!e.target.checked) { autoReplyTargetRef.current = null; voice.stopPlayback(); } }} />Automatically speak replies to voice messages</label>}
+              {voice.fallbackAvailable && <label className="text-xs text-[#68716D] flex items-center gap-2"><input type="checkbox" checked={voice.fallbackConsent} onChange={e => { voice.cancel(); voice.stopPlayback(); voice.setFallbackConsent(e.target.checked); }} />Allow browser speech services for this session; audio may be sent to your browser provider.</label>}
+              {(uploadError || voice.error) && (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span className="truncate font-medium">{uploadError || voiceError}</span>
+                    <span className="truncate font-medium">{uploadError || voice.error}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
                       setUploadError(null);
-                      setVoiceError(null);
+                      voice.clearError();
                     }}
                     aria-label="Dismiss error"
                     className="w-7 h-7 rounded-md flex items-center justify-center text-rose-700 hover:bg-rose-100 cursor-pointer"
@@ -2399,7 +2426,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                     e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       handleSendMessage();
                     }
@@ -2409,17 +2436,21 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   className="flex-1 bg-transparent text-xs sm:text-sm text-[#191D1B] placeholder-[#7B8480] outline-none resize-none max-h-32 min-h-[44px] leading-relaxed px-1.5 py-2.5"
                 />
 
-                {/* Mic Input Button */}
+                {(voice.enabled || (voice.fallbackAvailable && voice.fallbackConsent)) && <select aria-label="Voice language" title="Select the voice language" value={voice.language} onChange={e => voice.setLanguage(e.target.value)} disabled={voice.state !== 'idle'} className="max-w-20 text-xs bg-transparent">
+                  <option value="auto">Auto</option><option value="en">English</option><option value="ta">Tamil</option><option value="hi">Hindi</option>
+                </select>}
+                {voice.state !== 'idle' && <span role="status" className="text-xs text-[#126D65]">{voice.state === 'recording' ? `${voice.seconds}s` : voice.state === 'permission' ? 'Permission…' : 'Transcribing…'}</span>}
+                {voice.state === 'recording' && <span aria-label="Microphone audio level" className="w-8 h-2 bg-[#E5F4EC] rounded"><span className="block h-full bg-[#126D65] rounded" style={{ width: `${voice.level * 100}%` }} /></span>}
+                {voice.state !== 'idle' && <button type="button" onClick={voice.cancel} className="text-xs text-rose-700">Cancel</button>}
+                {voice.fallbackAvailable && voice.fallbackConsent && voice.state === 'idle' && <button type="button" onClick={voice.browserStart} className="text-xs text-[#126D65] underline">Browser mic</button>}
+                {voice.fallbackAvailable && voice.fallbackConsent && !voice.enabled && voice.state === 'recording' && <button type="button" onClick={voice.browserStop} className="text-xs text-[#126D65] underline">Stop mic</button>}
                 <button
                   type="button"
-                  onClick={handleVoiceToggle}
-                  aria-label={isListening ? 'Stop listening' : 'Voice dictation'}
-                  title={isListening ? 'Listening...' : 'Voice dictation'}
-                  className={`w-11 h-11 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                    isListening
-                      ? 'bg-rose-600 text-white animate-pulse'
-                      : 'text-[#545E59] hover:text-[#0B3D2E] hover:bg-[#EAF2EC]'
-                  }`}
+                  onClick={voice.state === 'recording' ? voice.stop : voice.start}
+                  disabled={!voice.enabled || (voice.state !== 'idle' && voice.state !== 'recording')}
+                  aria-label={voice.state === 'recording' ? 'Stop recording' : 'Voice input'}
+                  title={voice.enabled ? 'Voice input' : 'Voice input unavailable'}
+                  className="w-11 h-11 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 text-[#545E59] hover:bg-[#EAF2EC]"
                 >
                   <Mic className="w-4 h-4" />
                 </button>

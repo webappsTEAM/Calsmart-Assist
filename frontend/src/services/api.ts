@@ -23,19 +23,7 @@ import {
   ConversationQueueStatus
 } from '../types';
 
-const getApiBase = (): string => {
-  if (typeof window !== 'undefined' && window.location) {
-    if (window.location.port === '8000') {
-      return '/api/v1';
-    }
-    if (window.location.hostname) {
-      return `http://${window.location.hostname}:8000/api/v1`;
-    }
-  }
-  return 'http://localhost:8000/api/v1';
-};
-
-const API_BASE = getApiBase();
+const API_BASE = '/api/v1';
 
 export const formatRetentionCountdown = (
   expiresAt?: string | null,
@@ -584,11 +572,19 @@ class ApiService {
     if (options?.selectedSuggestion) {
       payload.selected_suggestion = options.selectedSuggestion;
     }
-    const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/`, {
+    const send = () => fetch(`${API_BASE}/conversations/${conversationId}/messages/`, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify(payload)
     });
+    let res: Response;
+    try {
+      res = await send();
+    } catch (error) {
+      // Only replay requests with a stable key; the server rejects conflicting reuse.
+      if (!idempotencyKey) throw error;
+      res = await send();
+    }
     let data: any = null;
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -627,7 +623,6 @@ class ApiService {
     if (params?.timeframe) query.append('timeframe', params.timeframe);
     if (params?.page) query.append('page', params.page.toString());
     if (params?.page_size) query.append('page_size', params.page_size.toString());
-    if (params?.session_token) query.append('session_token', params.session_token);
 
     const res = await fetch(`${API_BASE}/conversations/?${query.toString()}`, {
       headers: this.getHeaders(params?.session_token)

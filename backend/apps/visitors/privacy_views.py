@@ -116,17 +116,17 @@ class VisitorErasureRequestView(APIView):
             status='requested',
         )
         summary = anonymize_visitor_data(visitor, reason=reason, actor_id=requested_by)
-        erasure_req.status = 'completed'
+        erasure_req.status = 'failed' if summary.get('attachments_failed') else 'completed'
         erasure_req.summary = summary
-        erasure_req.completed_at = timezone.now()
+        erasure_req.completed_at = timezone.now() if erasure_req.status == 'completed' else None
         erasure_req.save(update_fields=['status', 'summary', 'completed_at', 'updated_at'])
 
         return Response({
-            'success': True,
+            'success': erasure_req.status == 'completed',
             'request_id': str(erasure_req.id),
             'status': erasure_req.status,
             'summary': summary,
-        }, status=status.HTTP_200_OK)
+        }, status=status.HTTP_200_OK if erasure_req.status == 'completed' else status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class DashboardPrivacyRequestsView(APIView):

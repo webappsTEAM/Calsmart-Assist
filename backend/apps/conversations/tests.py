@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 from apps.visitors.models import Visitor
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage, QueuedMessage
-from apps.conversations.queue_service import queue_service
+from apps.conversations.queue_service import queue_service, IdempotencyConflict, InvalidAttachment
 
 
 class FifoQueueTests(TestCase):
@@ -35,6 +35,58 @@ class FifoQueueTests(TestCase):
     def tearDown(self):
         self.patcher.stop()
 
+    def test_enqueue_retry_does_not_consume_sequence_and_rejects_conflict(self):
+        first = queue_service.enqueue_message(self.conversation, 'Hello', idempotency_key='retry-key')
+        retry = queue_service.enqueue_message(self.conversation, 'Hello', idempotency_key='retry-key')
+        self.assertEqual(first.id, retry.id)
+        self.assertEqual(first.status, 'queued')
+        self.conversation.refresh_from_db()
+        self.assertEqual(self.conversation.current_sequence_counter, 1)
+        with self.assertRaises(IdempotencyConflict):
+            queue_service.enqueue_message(self.conversation, 'Different', idempotency_key='retry-key')
+
+    def test_invalid_attachment_is_rejected_without_persisting_turn(self):
+        with self.assertRaises(InvalidAttachment):
+            queue_service.enqueue_message(self.conversation, 'Review', attachments=[{'id': str(uuid.uuid4())}])
+        self.assertFalse(self.conversation.messages.exists())
+
+    def test_message_request_rejects_invalid_wait_and_types(self):
+        from apps.conversations.views import MessageRequestSerializer
+        for value in ('NaN', 'Infinity', 9, -1, 'bad'):
+            serializer = MessageRequestSerializer(data={'message': 'Hello', 'wait_seconds': value})
+            self.assertFalse(serializer.is_valid(), value)
+        serializer = MessageRequestSerializer(data={'message': 'Hello', 'attachments': 'invalid'})
+        self.assertFalse(serializer.is_valid())
+
+    def test_session_closure_requires_exact_token_and_boolean(self):
+        url = f'/api/v1/sessions/{self.session.id}/end/'
+        response = self.client.post(url, {'send_report_email': False}, format='json')
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(url, {'send_report_email': 'false'}, format='json',
+                                    HTTP_X_SESSION_TOKEN=str(self.session.session_token))
+        self.assertEqual(response.status_code, 400)
+        self.session.refresh_from_db()
+        self.assertTrue(self.session.is_active)
+        response = self.client.post(url, {'send_report_email': False}, format='json',
+                                    HTTP_X_SESSION_TOKEN=str(self.session.session_token))
+        self.assertEqual(response.status_code, 200)
+        self.session.refresh_from_db()
+        self.assertFalse(self.session.is_active)
+
+    def test_session_resource_id_and_query_token_are_not_credentials(self):
+        url = f'/api/v1/conversations/{self.conversation.id}/messages/'
+        self.assertEqual(self.client.get(url, HTTP_X_SESSION_TOKEN=str(self.session.id)).status_code, 403)
+        self.assertEqual(self.client.get(url + f'?session_token={self.session.session_token}').status_code, 403)
+        self.assertEqual(self.client.get(url, HTTP_X_SESSION_TOKEN='not-a-uuid').status_code, 403)
+        self.assertEqual(self.client.get(url, HTTP_X_SESSION_TOKEN=str(self.session.session_token)).status_code, 200)
+
+    def test_create_conversation_requires_matching_session_secret(self):
+        url = '/api/v1/conversations/create/'
+        payload = {'session_id': str(self.session.id), 'topic': 'New'}
+        self.assertEqual(self.client.post(url, payload, format='json').status_code, 401)
+        self.assertEqual(self.client.post(url, payload, format='json', HTTP_X_SESSION_TOKEN=str(self.session.id)).status_code, 401)
+        self.assertEqual(self.client.post(url, payload, format='json', HTTP_X_SESSION_TOKEN=str(self.session.session_token)).status_code, 201)
+
     @patch('apps.ai.service.ai_orchestrator.process_turn')
     def test_enqueue_atomic_sequence_monotonicity(self, mock_process):
         mock_process.return_value = {
@@ -59,7 +111,7 @@ class FifoQueueTests(TestCase):
     def test_sequential_fifo_order_execution(self, mock_process):
         processed_sequence = []
 
-        def side_effect(conv, text):
+        def side_effect(conv, text, **kwargs):
             processed_sequence.append(text)
             return {
                 'reply': f"Response to: {text}",
@@ -131,7 +183,7 @@ class FifoQueueTests(TestCase):
             title="Second Conversation"
         )
 
-        mock_process.side_effect = lambda conv, text: {'reply': f"Processed {conv.id}: {text}", 'stage': 'solution'}
+        mock_process.side_effect = lambda conv, text, **kwargs: {'reply': f"Processed {conv.id}: {text}", 'stage': 'solution'}
 
         item1 = queue_service.enqueue_message(self.conversation, "Conv 1 Turn")
         item2 = queue_service.enqueue_message(conv2, "Conv 2 Turn")
@@ -165,6 +217,7 @@ class ConversationAndContextLifecycleTests(TestCase):
 
     def test_new_conversation_creates_database_persisted_greeting(self):
         """Verify New Chat endpoint creates a genuinely new conversation with persisted greeting in DB."""
+        self.client.credentials(HTTP_X_SESSION_TOKEN=str(self.session.session_token))
         response = self.client.post('/api/v1/conversations/create/', {
             'session_id': str(self.session.id),
             'topic': 'New Consultation'
@@ -189,6 +242,7 @@ class ConversationAndContextLifecycleTests(TestCase):
 
     def test_new_conversation_idempotency_guard(self):
         """Verify explicit New Chat creates distinct conversations unless explicit idempotency_key is reused."""
+        self.client.credentials(HTTP_X_SESSION_TOKEN=str(self.session.session_token))
         # 1. Distinct new conversations without idempotency key
         resp1 = self.client.post('/api/v1/conversations/create/', {'session_id': str(self.session.id)})
         self.assertEqual(resp1.status_code, 201)
@@ -332,6 +386,8 @@ class ConversationAndContextLifecycleTests(TestCase):
 
         doc.refresh_from_db()
         self.assertEqual(doc.message_id, queue_item.user_message.id)
+        self.assertEqual(queue_item.attachments, [{'id': str(doc.id)}])
+        self.assertNotIn('extracted_text', queue_item.user_message.metadata['user_attachments'][0])
 
         # Fetch messages endpoint
         resp = self.client.get(

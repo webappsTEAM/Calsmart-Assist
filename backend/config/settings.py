@@ -68,7 +68,31 @@ INSTALLED_APPS = [
     'apps.knowledge',
     'apps.ai',
     'apps.uploads',
+    'apps.voice',
 ]
+
+# Voice is opt-in. Credentials remain exclusively on the server.
+VOICE_ENABLED = os.getenv('VOICE_ENABLED', 'false').lower() == 'true'
+VOICE_BROWSER_FALLBACK_ENABLED = os.getenv('VOICE_BROWSER_FALLBACK_ENABLED', 'false').lower() == 'true'
+GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
+GROQ_STT_MODEL = os.getenv('GROQ_STT_MODEL', 'whisper-large-v3-turbo')
+VOICE_MAX_RECORD_SECONDS = int(os.getenv('VOICE_MAX_RECORD_SECONDS', '30'))
+VOICE_MAX_UPLOAD_BYTES = int(os.getenv('VOICE_MAX_UPLOAD_BYTES', '5242880'))
+VOICE_PROVIDER_TIMEOUT_SECONDS = int(os.getenv('VOICE_PROVIDER_TIMEOUT_SECONDS', '20'))
+VOICE_STT_DAILY_REQUESTS = int(os.getenv('VOICE_STT_DAILY_REQUESTS', '1800'))
+VOICE_STT_MINUTE_REQUESTS = int(os.getenv('VOICE_STT_MINUTE_REQUESTS', '18'))
+VOICE_DECODE_PER_SESSION_MINUTE = int(os.getenv('VOICE_DECODE_PER_SESSION_MINUTE', '6'))
+VOICE_STT_HOURLY_SECONDS = int(os.getenv('VOICE_STT_HOURLY_SECONDS', '6480'))
+VOICE_STT_DAILY_SECONDS = int(os.getenv('VOICE_STT_DAILY_SECONDS', '25920'))
+VOICE_TTS_MONTHLY_CHARS = int(os.getenv('VOICE_TTS_MONTHLY_CHARS', '3600000'))
+VOICE_SESSION_STT_SECONDS = int(os.getenv('VOICE_SESSION_STT_SECONDS', '300'))
+VOICE_SESSION_TTS_CHARS = int(os.getenv('VOICE_SESSION_TTS_CHARS', '10000'))
+VOICE_RESERVATION_RETENTION_DAYS = max(62, int(os.getenv('VOICE_RESERVATION_RETENTION_DAYS', '90')))
+VOICE_QUOTA_ALERT_PERCENT = int(os.getenv('VOICE_QUOTA_ALERT_PERCENT', '80'))
+VOICE_TTS_VOICE_MAP = os.getenv('VOICE_TTS_VOICE_MAP', '{}')
+VOICE_TTS_MAX_CHUNKS = int(os.getenv('VOICE_TTS_MAX_CHUNKS', '8'))
+VOICE_TTS_MAX_BYTES = int(os.getenv('VOICE_TTS_MAX_BYTES', '5000'))
+QUEUE_DB_IDLE_TIMEOUT_SECONDS = int(os.getenv('QUEUE_DB_IDLE_TIMEOUT_SECONDS', '180'))
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',

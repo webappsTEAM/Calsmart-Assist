@@ -11,15 +11,16 @@ interface EditContextModalProps {
   onStateUpdated: (newState: ConsultationState) => void;
 }
 
-export const EditContextModal: React.FC<EditContextModalProps> = ({
-  isOpen,
+export const EditContextModal: React.FC<EditContextModalProps> = (props) => (
+  props.isOpen ? <EditContextForm {...props} /> : null
+);
+
+const EditContextForm: React.FC<EditContextModalProps> = ({
   onClose,
   conversationId,
   currentState,
   onStateUpdated
 }) => {
-  if (!isOpen) return null;
-
   const [industry, setIndustry] = useState(currentState?.discovered_industry || 'Manufacturing');
   const [currentFocus, setCurrentFocus] = useState(currentState?.current_focus || 'Inventory Tracking');
   const [knownSoFar, setKnownSoFar] = useState(currentState?.known_so_far || 'Warehouse image shared, tracking issues');

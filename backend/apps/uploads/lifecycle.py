@@ -103,11 +103,12 @@ def delete_document_and_artifacts(doc: UploadedDocument, actor: str = 'system_cl
         except Exception as exc:
             errors.append(f"Artifact cleanup error: {exc}")
 
-    if errors and not soft_fail:
+    if errors:
         err_msg = "; ".join(errors)[:500]
         doc.status = 'deletion_failed'
+        doc.is_active = False
         doc.last_deletion_error = err_msg
-        doc.save(update_fields=['status', 'last_deletion_error', 'updated_at'])
+        doc.save(update_fields=['status', 'is_active', 'last_deletion_error', 'updated_at'])
         if doc.deletion_attempts >= 3:
             SystemNotification.objects.create(
                 category='system_error',
@@ -116,6 +117,45 @@ def delete_document_and_artifacts(doc: UploadedDocument, actor: str = 'system_cl
                 related_resource_type='UploadedDocument',
                 related_resource_id=str(doc.id),
             )
+        return False
+
+    # Older queue/message snapshots could contain copies of extracted document text.
+    from apps.conversations.models import ConversationMessage, QueuedMessage
+    doc_id = str(doc.id)
+    def scrub(entries):
+        changed = False
+        result = []
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and str(entry.get('id')) == doc_id:
+                entry = dict(entry)
+                for key in ('extracted_text', 'text_summary', 'summary'):
+                    if key in entry:
+                        entry.pop(key)
+                        changed = True
+                if entry.get('status') != 'deleted':
+                    entry['status'] = 'deleted'
+                    changed = True
+            result.append(entry)
+        return result, changed
+    try:
+        for message in ConversationMessage.objects.filter(conversation_id=doc.conversation_id).iterator():
+            metadata = dict(message.metadata or {})
+            if isinstance(metadata.get('user_attachments'), list):
+                metadata['user_attachments'], changed = scrub(metadata['user_attachments'])
+                if changed:
+                    message.metadata = metadata
+                    message.save(update_fields=['metadata', 'updated_at'])
+        for item in QueuedMessage.objects.filter(conversation_id=doc.conversation_id).iterator():
+            attachments, changed = scrub(item.attachments)
+            if changed:
+                item.attachments = attachments
+                item.save(update_fields=['attachments', 'updated_at'])
+    except Exception:
+        logger.exception('Failed to scrub document derivatives for %s', doc.id)
+        doc.status = 'deletion_failed'
+        doc.is_active = False
+        doc.last_deletion_error = 'Failed to scrub stored attachment derivatives.'
+        doc.save(update_fields=['status', 'is_active', 'last_deletion_error', 'updated_at'])
         return False
 
     doc.status = 'deleted'

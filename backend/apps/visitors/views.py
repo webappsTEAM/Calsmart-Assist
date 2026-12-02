@@ -257,13 +257,8 @@ class UpgradeVisitorContactView(APIView):
     """
 
     def post(self, request):
-        token = request.headers.get('X-Session-Token') or request.data.get('session_token')
-        if not token:
-            return Response({'error': 'Active session token is required.'}, status=status.HTTP_401_UNAUTHORIZED)
-
-        session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
-        if not session:
-            session = VisitorSession.objects.filter(id=token, is_active=True).first()
+        from apps.core.permissions import resolve_visitor_session
+        session = resolve_visitor_session(request)
         if not session:
             return Response({'error': 'Invalid or expired session.'}, status=status.HTTP_401_UNAUTHORIZED)
 

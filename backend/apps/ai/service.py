@@ -5,7 +5,7 @@ import time
 import logging
 from typing import Tuple, List, Dict, Any
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from google import genai
 from google.genai import types
 from apps.products.models import Product, ProductCapability
@@ -508,20 +508,12 @@ class AIOrchestrator:
 
         return "\n".join(knowledge_lines), sources_used
 
-    def get_attached_documents_context(self, conversation, user_message: str = "", active_domain: str = ""):
+    def get_attached_documents_context(self, conversation, user_message: str = "", active_domain: str = "", documents=None):
         """Retrieves authorized, non-expired uploaded visitor documents/images ONLY when relevant.
         Enforces strict E02 expiry checks and isolates untrusted document text from system instructions.
         """
-        from django.utils import timezone as dj_tz
-        now = dj_tz.now()
-        docs = [
-            d for d in conversation.uploaded_documents.filter(
-                processing_status='ready',
-                is_active=True,
-                status='active',
-            )
-            if not d.expires_at or d.expires_at > now
-        ]
+        from apps.ai.attachment_selection import eligible_conversation_documents
+        docs = list(eligible_conversation_documents(conversation) if documents is None else documents)
         if not docs:
             return "", []
 
@@ -1258,17 +1250,11 @@ You MUST return ONLY valid JSON matching this schema:
 """
         return prompt
 
-    def process_turn(self, conversation, user_message_text, exclude_message_ids=None, originating_message_id=None):
-        visitor = conversation.visitor
-        visitor_profile = {
-            'name': visitor.full_name,
-            'company': visitor.company_name,
-            'industry': visitor.industry,
-            'designation': visitor.designation,
-        }
+    def _build_turn_context(self, state, visitor):
+        """Build the current context values without database writes.
 
-        # Retrieve existing consultation state and multi-domain ledger from state.facts
-        state, _ = ConsultationState.objects.get_or_create(conversation=conversation)
+        The caller owns loading and authorization; this is not a versioned snapshot.
+        """
         established_domains: Dict[str, Dict[str, Any]] = {}
         raw_facts = list(state.facts or []) if isinstance(state.facts, list) else []
         for entry in raw_facts:
@@ -1298,198 +1284,14 @@ You MUST return ONLY valid JSON matching this schema:
             'established_domains': established_domains,
         }
 
-        # Ensure user message is in conversation.messages for direct callers (e.g. tests)
-        if conversation and not conversation.messages.filter(role='user', content=user_message_text).exists():
-            try:
-                from apps.conversations.models import ConversationMessage
-                ConversationMessage.objects.create(
-                    conversation=conversation,
-                    role='user',
-                    content=user_message_text
-                )
-            except Exception:
-                pass
+        return previous_context, established_domains, raw_facts
 
-        # Retrieve the LATEST 10 messages (ordered descending then reversed chronologically)
-        # so multi-turn conversations (>12 turns) never lose recent context!
-        recent_qs = conversation.messages.order_by('-created_at')
-        if exclude_message_ids:
-            recent_qs = recent_qs.exclude(id__in=exclude_message_ids)
-        recent_msgs = list(recent_qs[:10])
-        recent_msgs.reverse()
-
-        originating_msg = None
-        if originating_message_id and conversation:
-            originating_msg = conversation.messages.filter(id=originating_message_id).first()
-
-        # 1. DUAL CLASSIFIER SEPARATION:
-        #    (a) intent_classifier: WHAT domain / product / turn orchestration intent is active
-        #    (b) visitor_intent_classifier: WHY the visitor is engaging
-        intent_info = intent_classifier.classify(
-            user_message_text,
-            recent_msgs,
-            previous_context=previous_context,
-            originating_message=originating_msg,
-        )
-        intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE)
-        orch_intent = intent_info.get('orchestration_intent', OrchestrationIntent.GENERAL_KNOWLEDGE)
-        active_domain = intent_info.get('domain', DomainType.GENERAL)
-        target_product = intent_info.get('target_product')
-
-        # Build domain-scoped history & originating message context
-        scoped_msgs = list(recent_msgs)
-        if originating_msg and all(str(getattr(m, 'id', '')) != str(originating_msg.id) for m in scoped_msgs):
-            scoped_msgs = [originating_msg] + scoped_msgs[-8:]
-
-        if orch_intent == OrchestrationIntent.NEW_DOMAIN:
-            # Keep only the latest user turn in active prompt history so prior domain replies don't bleed into the fresh domain
-            history_lines = [f"{m.role.upper()}: {m.content[:1200]}" for m in scoped_msgs[-2:]]
-        elif orch_intent == OrchestrationIntent.TOPIC_COMBINATION and conversation:
-            # Pull relevant assistant context from earlier turns across involved domains if outside latest 10 turns
-            sec_domains = list(intent_info.get('secondary_domains') or [])
-            target_domains = [active_domain] + sec_domains
-            extra_snippets = []
-            seen_ids = {str(getattr(m, 'id', '')) for m in scoped_msgs}
-            for earlier in conversation.messages.filter(role='assistant').order_by('-created_at')[:30]:
-                if str(earlier.id) in seen_ids:
-                    continue
-                low = (earlier.content or '').lower()
-                for d_key in target_domains:
-                    d_kws = ResponseQualityValidator.DOMAIN_KEYWORDS.get(d_key, set())
-                    if d_kws and any(kw in low for kw in d_kws):
-                        extra_snippets.append(f"EARLIER ({d_key.upper()}) ASSISTANT SUMMARY: {earlier.content[:900]}")
-                        seen_ids.add(str(earlier.id))
-                        break
-                if len(extra_snippets) >= 2:
-                    break
-            history_lines = list(reversed(extra_snippets)) + [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
-        else:
-            history_lines = [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
-
-        history_text = "\n".join(history_lines)
-
-        established_domains_summary = ""
-        if established_domains:
-            ed_lines = ["- Preserved Multi-Domain Consultation Memory (background record — do not mix unrelated domains unless asked to integrate):"]
-            for d_k, d_info in established_domains.items():
-                ed_lines.append(
-                    f"  * {d_info.get('domain_label', d_k)} (`{d_k}`): Problem='{d_info.get('primary_problem', '')[:140]}' | Solution='{d_info.get('proposed_solution', '')[:140]}'"
-                )
-            established_domains_summary = "\n".join(ed_lines)
-
-        originating_context_block = ""
-        if originating_msg:
-            originating_context_block = (
-                f"- Clicked Follow-up Suggestion Anchor (Originating Assistant Message ID: {originating_msg.id}):\n"
-                f"  \"{(originating_msg.content or '')[:1200]}\""
-            )
-
-        full_user_prompt = f"CONVERSATION HISTORY:\n{history_text}\n\nLATEST VISITOR MESSAGE:\n{user_message_text}"
-
-        visitor_intent_info = visitor_intent_classifier.classify(
-            user_message_text,
-            recent_messages=recent_msgs,
-            visitor_profile={
-                'company_name': visitor.company_name,
-                'designation': visitor.designation,
-                'industry': visitor.industry,
-            },
-            topic_intent_info=intent_info,
-        )
-
-        # Persist IntentClassificationRecord and update Visitor intent/category safely
-        try:
-            latest_user_msg = conversation.messages.filter(role='user').order_by('-created_at').first()
-            IntentClassificationRecord.objects.create(
-                conversation=conversation,
-                visitor=visitor,
-                message_id=str(latest_user_msg.id) if latest_user_msg else '',
-                topic_intent=intent,
-                visitor_intent=visitor_intent_info['visitor_intent'],
-                secondary_intent=visitor_intent_info.get('secondary_intent', ''),
-                visitor_role_hypothesis=visitor_intent_info.get('visitor_role_hypothesis', 'UNKNOWN'),
-                confidence_score=visitor_intent_info.get('confidence_score', 0.0),
-                confidence_band=visitor_intent_info.get('confidence_band', 'LOW'),
-                supporting_evidence=visitor_intent_info.get('supporting_evidence', []),
-                business_relevance_score=visitor_intent_info.get('business_relevance_score', 0.0),
-                recommended_next_action=visitor_intent_info.get('recommended_next_action', 'answer_and_clarify'),
-                needs_clarification=visitor_intent_info.get('needs_clarification', False),
-                clarification_question=visitor_intent_info.get('clarification_question', ''),
-            )
-            suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
-            visitor.business_intent = visitor_intent_info['visitor_intent']
-            if visitor.visitor_category != 'returning_business':
-                if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
-                    visitor.visitor_category = 'student_academic'
-                elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
-                    visitor.visitor_category = 'business_prospect'
-            visitor.save(update_fields=['business_intent', 'visitor_category', 'updated_at'])
-            if conversation:
-                conversation.intent_summary = visitor_intent_info['visitor_intent']
-                conversation.save(update_fields=['intent_summary', 'updated_at'])
-        except Exception as vi_err:
-            logger.error(f"Failed to persist IntentClassificationRecord: {vi_err}")
-
-        # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
-        retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
-        attached_docs_context, image_docs = self.get_attached_documents_context(
-            conversation,
-            user_message=user_message_text,
-            active_domain=active_domain,
-        )
-
-        # 3. BUILD DYNAMIC SYSTEM PROMPT
-        system_prompt = self.build_system_prompt(
-            visitor_profile,
-            retrieved_knowledge,
-            previous_context,
-            attached_docs_context,
-            intent_info=intent_info,
-            visitor_intent_info=visitor_intent_info,
-            conversation=conversation,
-            established_domains_summary=established_domains_summary,
-            originating_context_block=originating_context_block,
-        )
-
-        # Log intent classification into ActivityAuditLog
-        try:
-            from apps.core.models import ActivityAuditLog
-            ActivityAuditLog.objects.create(
-                actor_type='ai',
-                actor_id='intent_classifier',
-                action='intent_classified',
-                resource_type='Conversation',
-                resource_id=str(conversation.id),
-                details={
-                    'intent': intent,
-                    'target_product': target_product,
-                    'confidence': intent_info.get('confidence', 0.95),
-                    'message_snippet': user_message_text[:80],
-                    'sources_count': len(knowledge_sources),
-                    'sources': knowledge_sources
-                }
-            )
-        except Exception as audit_err:
-            logger.error(f"Failed to record intent audit log: {audit_err}")
-
-        # Construct multimodal contents payload
-        gemini_contents = []
-        for img_doc in image_docs:
-            try:
-                if os.path.exists(img_doc.file.path):
-                    with open(img_doc.file.path, 'rb') as f:
-                        img_bytes = f.read()
-                    mime = img_doc.normalized_mime_type
-                    img_part = types.Part.from_bytes(data=img_bytes, mime_type=mime)
-                    gemini_contents.append(f"[Visual Attachment: {img_doc.original_filename}]")
-                    gemini_contents.append(img_part)
-            except Exception as e:
-                logger.error(f"Error loading image attachment {img_doc.original_filename}: {e}")
-
-        gemini_contents.append(full_user_prompt)
-
+    def _generate_provider_response(self, gemini_contents, system_prompt, user_message_text,
+                                    intent_info, previous_context, full_user_prompt, expo_day_num):
+        """Run Gemini calls and return telemetry proposals without database writes."""
         parsed_data = None
         last_error_message = None
+        telemetry = []
 
         # Execute with model fallback chain and real API telemetry logging
         if self.client:
@@ -1507,10 +1309,6 @@ You MUST return ONLY valid JSON matching this schema:
                 if m and m not in seen_models:
                     seen_models.add(m)
                     unique_models.append(m)
-
-            expo_day_num = 1
-            if conversation and conversation.session and conversation.session.expo_day:
-                expo_day_num = conversation.session.expo_day.day_number
 
             for model_name in unique_models:
                 start_time = time.time()
@@ -1535,24 +1333,10 @@ You MUST return ONLY valid JSON matching this schema:
                         c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
                         t_tokens = getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0
 
-                        # Record real API consumption in database telemetry
-                        try:
-                            from apps.staff.models import ApiUsageLog, ApiLimitConfig
-                            ApiUsageLog.objects.create(
-                                provider='gemini',
-                                model_or_service=model_name,
-                                endpoint='models.generate_content',
-                                status_code=200,
-                                latency_ms=latency_ms,
-                                tokens_consumed=t_tokens,
-                                prompt_tokens=p_tokens,
-                                completion_tokens=c_tokens,
-                                is_error=False,
-                                expo_day_number=expo_day_num
-                            )
-                            ApiLimitConfig.objects.filter(provider__in=['gemini', 'global']).update(used_requests=models.F('used_requests') + 1)
-                        except Exception as log_err:
-                            logger.error(f"Failed to record API usage log: {log_err}")
+                        telemetry.append(dict(provider='gemini', model_or_service=model_name,
+                            endpoint='models.generate_content', status_code=200, latency_ms=latency_ms,
+                            tokens_consumed=t_tokens, prompt_tokens=p_tokens, completion_tokens=c_tokens,
+                            is_error=False, expo_day_number=expo_day_num))
 
                         logger.info(f"Successfully generated response with model: {model_name} in {latency_ms}ms ({t_tokens} tokens)")
                         break
@@ -1560,21 +1344,10 @@ You MUST return ONLY valid JSON matching this schema:
                     last_error_message = str(e)
                     latency_ms = round((time.time() - start_time) * 1000, 2)
                     is_rate = '429' in str(e) or 'quota' in str(e).lower()
-                    try:
-                        from apps.staff.models import ApiUsageLog
-                        ApiUsageLog.objects.create(
-                            provider='gemini',
-                            model_or_service=model_name,
-                            endpoint='models.generate_content',
-                            status_code=429 if is_rate else 500,
-                            latency_ms=latency_ms,
-                            is_error=True,
-                            is_rate_limited=is_rate,
-                            error_message=str(e)[:500],
-                            expo_day_number=expo_day_num
-                        )
-                    except Exception:
-                        pass
+                    telemetry.append(dict(provider='gemini', model_or_service=model_name,
+                        endpoint='models.generate_content', status_code=429 if is_rate else 500,
+                        latency_ms=latency_ms, is_error=True, is_rate_limited=is_rate,
+                        error_message=str(e)[:500], expo_day_number=expo_day_num))
                     logger.warning(f"Model {model_name} failed: {e}. Trying next model in cascade...")
                     continue
 
@@ -1609,60 +1382,28 @@ You MUST return ONLY valid JSON matching this schema:
                         except Exception as retry_err:
                             logger.warning(f"Corrective retry with {retry_model} failed: {retry_err}")
 
-        # In offline deterministic unit-test mode where client is explicitly mocked to None:
-        if not parsed_data and not self.client:
-            parsed_data = self._generate_dynamic_consulting_turn(
-                visitor,
-                user_message_text,
-                previous_context,
-                recent_msgs,
-                conversation=conversation,
-                intent_info=intent_info,
-                knowledge_sources=knowledge_sources
-            )
+        return parsed_data, last_error_message, telemetry
 
-        # If all Gemini models fail in live mode, return an explicit error state with Retry option
-        # Never silently substitute a generic AI response that replaces meaningful answers (Requirements 8, 9, 10)
-        if not parsed_data:
-            err_summary = last_error_message or "Unable to connect to Gemini AI service."
-            logger.error(f"All Gemini models failed: {err_summary}")
-            return {
-                'is_error': True,
-                'can_retry': True,
-                'error_message': f"AI Reasoning Service Error: {err_summary[:300]}",
-                'reply': (
-                    "⚠️ **AI Consultation Service Temporarily Unavailable**\n\n"
-                    f"We encountered an issue connecting to the Gemini AI reasoning engine ({err_summary[:200]}).\n\n"
-                    "Your requirement and conversation history have been preserved. Please click **Retry** below to regenerate the response."
-                ),
-                'stage': 'discovery',
-                'intent': intent,
-                'context_state': previous_context,
-                'quick_replies': [],
-                'roadmap': None,
-                'product_fit': {
-                    'status': 'not_applicable',
-                    'title': 'Service Error',
-                    'message': 'API service error. Retry option provided.'
-                }
-            }
+    def _persist_provider_telemetry(self, events):
+        """Apply provider usage proposals using the existing telemetry rules."""
+        from apps.staff.models import ApiUsageLog, ApiLimitConfig
+        for event in events:
+            try:
+                ApiUsageLog.objects.create(**event)
+                if not event['is_error']:
+                    ApiLimitConfig.objects.filter(provider__in=['gemini', 'global']).update(used_requests=models.F('used_requests') + 1)
+            except Exception as exc:
+                logger.error('Failed to record API usage log: %s', exc)
 
-        # Attach classified intent, orchestration intent, domain & verified knowledge sources to output payload
-        parsed_data['intent'] = intent
-        parsed_data['orchestration_intent'] = orch_intent
-        parsed_data['domain'] = active_domain
-        parsed_data['knowledge_sources'] = knowledge_sources
+    def _persist_generated_turn(self, *, parsed_data, state, conversation, visitor,
+                                user_message_text, intent_info, orch_intent,
+                                established_domains, raw_facts, retrieved_knowledge,
+                                previous_context, visitor_intent_info, turn_snapshot=None):
+        """Apply the existing post-generation business updates.
 
-        # Enforce zero CALDIM promotion boundary when product promotion is not authorized
-        if intent == IntentType.GENERAL_KNOWLEDGE or not intent_info.get('allow_product_promotion', False):
-            if intent == IntentType.GENERAL_KNOWLEDGE:
-                parsed_data['product_fit'] = {
-                    'status': 'not_applicable',
-                    'title': 'Not Applicable',
-                    'message': 'General technology knowledge query — no product promotion.',
-                    'matched_products': []
-                }
-
+        Callers currently provide the transaction and ownership protection. This
+        method is an intermediate boundary, not yet a complete staged commit.
+        """
         # Update ConsultationState
         context_state = parsed_data.get('context_state', {})
         state.current_phase = parsed_data.get('stage', 'discovery')
@@ -1838,23 +1579,368 @@ You MUST return ONLY valid JSON matching this schema:
         )
 
         # Progressive provenanced extraction & follow-up readiness evaluation
-        try:
+        if turn_snapshot is not None:
+            from apps.ai.turn_contracts import StagedTurnResult
+            from apps.consultations.discovery_planning import calculate_discovery, discovery_input_from_snapshot
+            discovery = calculate_discovery(discovery_input_from_snapshot(turn_snapshot, visitor_intent_info, parsed_data))
+            # This carrier stages discovery only. It is applied in the legacy
+            # transaction; it is not yet a complete generated-turn result.
+            staged = StagedTurnResult(turn_snapshot.fingerprint, parsed_data.get('reply') or '', discovery=discovery)
+            BusinessDiscoveryExtractor.apply_discovery_proposal(conversation, visitor, staged.discovery)
+        else:
             latest_user_msg = conversation.messages.filter(role='user').order_by('-created_at').first()
             BusinessDiscoveryExtractor.extract_from_turn(
-                conversation=conversation,
-                visitor=visitor,
-                user_message=user_message_text,
-                visitor_intent_info=visitor_intent_info,
-                ai_result=parsed_data,
+                conversation=conversation, visitor=visitor, user_message=user_message_text,
+                visitor_intent_info=visitor_intent_info, ai_result=parsed_data,
                 message_id=str(latest_user_msg.id) if latest_user_msg else '',
             )
-            parsed_data['visitor_intent'] = visitor_intent_info
-            parsed_data['visitor_category'] = visitor.visitor_category
-            parsed_data['follow_up_offer_state'] = conversation.follow_up_offer_state
-        except Exception as ext_err:
-            logger.error(f"Failed progressive extraction on turn: {ext_err}")
+        parsed_data['visitor_intent'] = visitor_intent_info
+        parsed_data['visitor_category'] = visitor.visitor_category
+        parsed_data['follow_up_offer_state'] = conversation.follow_up_offer_state
 
         return parsed_data
+
+
+    def process_turn(self, conversation, user_message_text, exclude_message_ids=None, originating_message_id=None, turn_snapshot=None):
+        if turn_snapshot is not None and (
+            turn_snapshot.conversation.id != str(conversation.id)
+            or turn_snapshot.visitor.id != str(conversation.visitor_id)
+            or turn_snapshot.current_message.content != user_message_text
+        ):
+            from django.core.exceptions import PermissionDenied
+            raise PermissionDenied('Turn snapshot does not match the conversation')
+        visitor = conversation.visitor
+        generation_visitor = visitor
+        generation_conversation = conversation
+        generation_documents = None
+        snapshot_state = None
+        if turn_snapshot is not None:
+            # Snapshots may outlive a retention change. Do not feed a document
+            # that is already unavailable into the provider. This is not a
+            # substitute for commit-time revalidation or concurrency fencing.
+            from apps.ai.attachment_selection import eligible_conversation_documents
+            from django.core.exceptions import PermissionDenied
+            document_ids = {d.id for d in (*turn_snapshot.attachments, *turn_snapshot.implicit_attachments)}
+            if document_ids:
+                eligible_ids = {str(pk) for pk in eligible_conversation_documents(conversation)
+                                .filter(id__in=document_ids).values_list('id', flat=True)}
+                if eligible_ids != document_ids:
+                    raise PermissionDenied('Snapshot attachment is unavailable')
+            from apps.ai.snapshot_inputs import snapshot_generation_inputs
+            generation_visitor, snapshot_state, generation_conversation, generation_documents = snapshot_generation_inputs(turn_snapshot)
+        visitor_profile = {
+            'name': generation_visitor.full_name,
+            'company': generation_visitor.company_name,
+            'industry': generation_visitor.industry,
+            'designation': generation_visitor.designation,
+        }
+
+        # Retrieve existing consultation state and multi-domain ledger from state.facts
+        state = ConsultationState.objects.filter(conversation=conversation).first()
+        if state is None:
+            state = ConsultationState(conversation=conversation)
+        previous_context, established_domains, raw_facts = self._build_turn_context(snapshot_state or state, generation_visitor)
+
+        # Direct callers may not have enqueued a user message. Keep a transient
+        # message in the prompt history and persist it only after generation.
+        pending_user_message = None
+        if turn_snapshot is None and conversation and not conversation.messages.filter(role='user', content=user_message_text).exists():
+            from apps.conversations.models import ConversationMessage
+            pending_user_message = ConversationMessage(
+                conversation=conversation, role='user', content=user_message_text,
+            )
+
+        # Retrieve the LATEST 10 messages (ordered descending then reversed chronologically)
+        # so multi-turn conversations (>12 turns) never lose recent context!
+        if turn_snapshot is not None:
+            from types import SimpleNamespace
+            excluded = {str(message_id) for message_id in (exclude_message_ids or ())}
+            def snapshot_message(message):
+                # Metadata is used by the originating-message classifier.
+                metadata = dict(message.metadata or ())
+                if isinstance(metadata.get('context_state'), tuple):
+                    metadata['context_state'] = dict(metadata['context_state'])
+                return SimpleNamespace(id=message.id, role=message.role, content=message.content,
+                                       metadata=metadata)
+            snapshot_history = [snapshot_message(m) for m in turn_snapshot.history if m.id not in excluded]
+            recent_msgs = snapshot_history[-10:]
+        else:
+            recent_qs = conversation.messages.order_by('-created_at')
+            if exclude_message_ids:
+                recent_qs = recent_qs.exclude(id__in=exclude_message_ids)
+            recent_msgs = list(recent_qs[:10])
+            recent_msgs.reverse()
+        if pending_user_message is not None:
+            recent_msgs = (recent_msgs + [pending_user_message])[-10:]
+
+        originating_msg = None
+        if originating_message_id and conversation:
+            if turn_snapshot is not None:
+                originating_msg = next((m for m in snapshot_history if m.id == str(originating_message_id)), None)
+            else:
+                originating_msg = conversation.messages.filter(id=originating_message_id).first()
+
+        # 1. DUAL CLASSIFIER SEPARATION:
+        #    (a) intent_classifier: WHAT domain / product / turn orchestration intent is active
+        #    (b) visitor_intent_classifier: WHY the visitor is engaging
+        intent_info = intent_classifier.classify(
+            user_message_text,
+            recent_msgs,
+            previous_context=previous_context,
+            originating_message=originating_msg,
+        )
+        intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE)
+        orch_intent = intent_info.get('orchestration_intent', OrchestrationIntent.GENERAL_KNOWLEDGE)
+        active_domain = intent_info.get('domain', DomainType.GENERAL)
+        target_product = intent_info.get('target_product')
+
+        # Build domain-scoped history & originating message context
+        scoped_msgs = list(recent_msgs)
+        if originating_msg and all(str(getattr(m, 'id', '')) != str(originating_msg.id) for m in scoped_msgs):
+            scoped_msgs = [originating_msg] + scoped_msgs[-8:]
+
+        if orch_intent == OrchestrationIntent.NEW_DOMAIN:
+            # Keep only the latest user turn in active prompt history so prior domain replies don't bleed into the fresh domain
+            history_lines = [f"{m.role.upper()}: {m.content[:1200]}" for m in scoped_msgs[-2:]]
+        elif orch_intent == OrchestrationIntent.TOPIC_COMBINATION and conversation:
+            # Pull relevant assistant context from earlier turns across involved domains if outside latest 10 turns
+            sec_domains = list(intent_info.get('secondary_domains') or [])
+            target_domains = [active_domain] + sec_domains
+            extra_snippets = []
+            seen_ids = {str(getattr(m, 'id', '')) for m in scoped_msgs}
+            earlier_messages = (list(reversed([m for m in snapshot_history if m.role == 'assistant']))[:30]
+                                if turn_snapshot is not None else
+                                conversation.messages.filter(role='assistant').order_by('-created_at')[:30])
+            for earlier in earlier_messages:
+                if str(earlier.id) in seen_ids:
+                    continue
+                low = (earlier.content or '').lower()
+                for d_key in target_domains:
+                    d_kws = ResponseQualityValidator.DOMAIN_KEYWORDS.get(d_key, set())
+                    if d_kws and any(kw in low for kw in d_kws):
+                        extra_snippets.append(f"EARLIER ({d_key.upper()}) ASSISTANT SUMMARY: {earlier.content[:900]}")
+                        seen_ids.add(str(earlier.id))
+                        break
+                if len(extra_snippets) >= 2:
+                    break
+            history_lines = list(reversed(extra_snippets)) + [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
+        else:
+            history_lines = [f"{m.role.upper()}: {m.content[:1500]}" for m in scoped_msgs]
+
+        history_text = "\n".join(history_lines)
+
+        established_domains_summary = ""
+        if established_domains:
+            ed_lines = ["- Preserved Multi-Domain Consultation Memory (background record — do not mix unrelated domains unless asked to integrate):"]
+            for d_k, d_info in established_domains.items():
+                ed_lines.append(
+                    f"  * {d_info.get('domain_label', d_k)} (`{d_k}`): Problem='{d_info.get('primary_problem', '')[:140]}' | Solution='{d_info.get('proposed_solution', '')[:140]}'"
+                )
+            established_domains_summary = "\n".join(ed_lines)
+
+        originating_context_block = ""
+        if originating_msg:
+            originating_context_block = (
+                f"- Clicked Follow-up Suggestion Anchor (Originating Assistant Message ID: {originating_msg.id}):\n"
+                f"  \"{(originating_msg.content or '')[:1200]}\""
+            )
+
+        full_user_prompt = f"CONVERSATION HISTORY:\n{history_text}\n\nLATEST VISITOR MESSAGE:\n{user_message_text}"
+
+        visitor_intent_info = visitor_intent_classifier.classify(
+            user_message_text,
+            recent_messages=recent_msgs,
+            visitor_profile={
+                'company_name': generation_visitor.company_name,
+                'designation': generation_visitor.designation,
+                'industry': generation_visitor.industry,
+            },
+            topic_intent_info=intent_info,
+        )
+
+        # Preserve the category used to build the prompt, without saving it yet.
+        suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
+        visitor.business_intent = visitor_intent_info['visitor_intent']
+        if visitor.visitor_category != 'returning_business':
+            if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
+                visitor.visitor_category = 'student_academic'
+            elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
+                visitor.visitor_category = 'business_prospect'
+        if generation_visitor is not visitor:
+            generation_visitor.business_intent = visitor_intent_info['visitor_intent']
+            if generation_visitor.visitor_category != 'returning_business':
+                if suggested_cat == 'student_academic' and generation_visitor.visitor_category != 'business_prospect':
+                    generation_visitor.visitor_category = 'student_academic'
+                elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
+                    generation_visitor.visitor_category = 'business_prospect'
+
+        # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
+        retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
+        attached_docs_context, image_docs = self.get_attached_documents_context(
+            conversation,
+            user_message=user_message_text,
+            active_domain=active_domain,
+            documents=generation_documents,
+        )
+
+        # 3. BUILD DYNAMIC SYSTEM PROMPT
+        system_prompt = self.build_system_prompt(
+            visitor_profile,
+            retrieved_knowledge,
+            previous_context,
+            attached_docs_context,
+            intent_info=intent_info,
+            visitor_intent_info=visitor_intent_info,
+            conversation=generation_conversation,
+            established_domains_summary=established_domains_summary,
+            originating_context_block=originating_context_block,
+        )
+
+        # Construct multimodal contents payload
+        gemini_contents = []
+        for img_doc in image_docs:
+            try:
+                if os.path.exists(img_doc.file.path):
+                    with open(img_doc.file.path, 'rb') as f:
+                        img_bytes = f.read()
+                    mime = img_doc.normalized_mime_type
+                    img_part = types.Part.from_bytes(data=img_bytes, mime_type=mime)
+                    gemini_contents.append(f"[Visual Attachment: {img_doc.original_filename}]")
+                    gemini_contents.append(img_part)
+            except Exception as e:
+                logger.error(f"Error loading image attachment {img_doc.original_filename}: {e}")
+
+        gemini_contents.append(full_user_prompt)
+
+        expo_day_num = 1
+        if self.client and conversation and conversation.session and conversation.session.expo_day:
+            expo_day_num = conversation.session.expo_day.day_number
+        parsed_data, last_error_message, telemetry = self._generate_provider_response(
+            gemini_contents, system_prompt, user_message_text,
+            intent_info, previous_context, full_user_prompt, expo_day_num,
+        )
+        self._persist_provider_telemetry(telemetry)
+
+        # In offline deterministic unit-test mode where client is explicitly mocked to None:
+        if not parsed_data and not self.client:
+            parsed_data = self._generate_dynamic_consulting_turn(
+                generation_visitor,
+                user_message_text,
+                previous_context,
+                recent_msgs,
+                conversation=generation_conversation,
+                intent_info=intent_info,
+                knowledge_sources=knowledge_sources
+            )
+
+        # If all Gemini models fail in live mode, return an explicit error state with Retry option
+        # Never silently substitute a generic AI response that replaces meaningful answers (Requirements 8, 9, 10)
+        if not parsed_data:
+            err_summary = last_error_message or "Unable to connect to Gemini AI service."
+            logger.error(f"All Gemini models failed: {err_summary}")
+            return {
+                'is_error': True,
+                'can_retry': True,
+                'error_message': f"AI Reasoning Service Error: {err_summary[:300]}",
+                'reply': (
+                    "⚠️ **AI Consultation Service Temporarily Unavailable**\n\n"
+                    f"We encountered an issue connecting to the Gemini AI reasoning engine ({err_summary[:200]}).\n\n"
+                    "Your requirement and conversation history have been preserved. Please click **Retry** below to regenerate the response."
+                ),
+                'stage': 'discovery',
+                'intent': intent,
+                'context_state': previous_context,
+                'quick_replies': [],
+                'roadmap': None,
+                'product_fit': {
+                    'status': 'not_applicable',
+                    'title': 'Service Error',
+                    'message': 'API service error. Retry option provided.'
+                }
+            }
+
+        with transaction.atomic():
+            if pending_user_message is not None:
+                pending_user_message.save()
+            # Persist IntentClassificationRecord and update Visitor intent/category safely
+            try:
+                latest_user_msg = (turn_snapshot.current_message if turn_snapshot is not None else
+                                   conversation.messages.filter(role='user').order_by('-created_at').first())
+                IntentClassificationRecord.objects.create(
+                    conversation=conversation,
+                    visitor=visitor,
+                    message_id=str(latest_user_msg.id) if latest_user_msg else '',
+                    topic_intent=intent,
+                    visitor_intent=visitor_intent_info['visitor_intent'],
+                    secondary_intent=visitor_intent_info.get('secondary_intent', ''),
+                    visitor_role_hypothesis=visitor_intent_info.get('visitor_role_hypothesis', 'UNKNOWN'),
+                    confidence_score=visitor_intent_info.get('confidence_score', 0.0),
+                    confidence_band=visitor_intent_info.get('confidence_band', 'LOW'),
+                    supporting_evidence=visitor_intent_info.get('supporting_evidence', []),
+                    business_relevance_score=visitor_intent_info.get('business_relevance_score', 0.0),
+                    recommended_next_action=visitor_intent_info.get('recommended_next_action', 'answer_and_clarify'),
+                    needs_clarification=visitor_intent_info.get('needs_clarification', False),
+                    clarification_question=visitor_intent_info.get('clarification_question', ''),
+                )
+                suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
+                visitor.business_intent = visitor_intent_info['visitor_intent']
+                if visitor.visitor_category != 'returning_business':
+                    if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
+                        visitor.visitor_category = 'student_academic'
+                    elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
+                        visitor.visitor_category = 'business_prospect'
+                visitor.save(update_fields=['business_intent', 'visitor_category', 'updated_at'])
+                if conversation:
+                    conversation.intent_summary = visitor_intent_info['visitor_intent']
+                    conversation.save(update_fields=['intent_summary', 'updated_at'])
+            except Exception as vi_err:
+                logger.error(f"Failed to persist IntentClassificationRecord: {vi_err}")
+
+            # Log intent classification into ActivityAuditLog
+            try:
+                from apps.core.models import ActivityAuditLog
+                ActivityAuditLog.objects.create(
+                    actor_type='ai',
+                    actor_id='intent_classifier',
+                    action='intent_classified',
+                    resource_type='Conversation',
+                    resource_id=str(conversation.id),
+                    details={
+                        'intent': intent,
+                        'target_product': target_product,
+                        'confidence': intent_info.get('confidence', 0.95),
+                        'message_snippet': user_message_text[:80],
+                        'sources_count': len(knowledge_sources),
+                        'sources': knowledge_sources
+                    }
+                )
+            except Exception as audit_err:
+                logger.error(f"Failed to record intent audit log: {audit_err}")
+
+            # Attach classified intent, orchestration intent, domain & verified knowledge sources to output payload
+            parsed_data['intent'] = intent
+            parsed_data['orchestration_intent'] = orch_intent
+            parsed_data['domain'] = active_domain
+            parsed_data['knowledge_sources'] = knowledge_sources
+
+            # Enforce zero CALDIM promotion boundary when product promotion is not authorized
+            if intent == IntentType.GENERAL_KNOWLEDGE or not intent_info.get('allow_product_promotion', False):
+                if intent == IntentType.GENERAL_KNOWLEDGE:
+                    parsed_data['product_fit'] = {
+                        'status': 'not_applicable',
+                        'title': 'Not Applicable',
+                        'message': 'General technology knowledge query — no product promotion.',
+                        'matched_products': []
+                    }
+
+            return self._persist_generated_turn(
+                parsed_data=parsed_data, state=state, conversation=conversation,
+                visitor=visitor, user_message_text=user_message_text, intent_info=intent_info,
+                orch_intent=orch_intent, established_domains=established_domains,
+                raw_facts=raw_facts, retrieved_knowledge=retrieved_knowledge,
+                previous_context=previous_context, visitor_intent_info=visitor_intent_info,
+                turn_snapshot=turn_snapshot,
+            )
 
     @classmethod
     def is_explicit_visual_request(cls, text: str) -> Tuple[bool, str]:

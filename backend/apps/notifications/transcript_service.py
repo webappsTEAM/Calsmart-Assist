@@ -200,13 +200,11 @@ def enqueue_transcript_report_job(
         return None, 'not_eligible_unverified_email'
 
     profile_consent = visitor.consents.filter(consent_type='email_summary', is_granted=True).first()
-    has_explicit_consent = bool(session.report_consent_granted or profile_consent)
+    has_explicit_consent = bool(session.report_consent_granted if session.report_consent_at else profile_consent)
     if not has_explicit_consent:
         return None, 'not_requested'
 
     conv = Conversation.objects.filter(session=session).order_by('-updated_at').first()
-    if not conv:
-        conv = Conversation.objects.filter(visitor=visitor).order_by('-updated_at').first()
 
     meaningful, _ = is_meaningful_conversation(conv)
     if not meaningful:
@@ -216,7 +214,7 @@ def enqueue_transcript_report_job(
     consent_ver = session.report_consent_version or (profile_consent.policy_version if profile_consent else 'v1.0_expo_2026')
 
     has_pending = QueuedMessage.objects.filter(
-        conversation=conv,
+        conversation__session=session,
         status__in=['pending', 'queued', 'processing'],
     ).exists()
 
@@ -285,6 +283,12 @@ def generate_consultation_report_pdf(job: TranscriptEmailJob) -> bytes:
     report_cfg = branding['report_config']
     session = job.session
     visitor = job.visitor
+    if job.conversation_id and (job.conversation.session_id != job.session_id or job.conversation.visitor_id != job.visitor_id):
+        job.status = 'cancelled'
+        job.last_error = 'Cancelled: report conversation does not belong to this session.'
+        job.completed_at = timezone.now()
+        job.save(update_fields=['status', 'last_error', 'completed_at', 'updated_at'])
+        return False
     conv = job.conversation
 
     if not job.consultation_reference:
@@ -369,7 +373,8 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
     visitor = job.visitor
     # Validate verified email, anonymization, and consent before work
     consent_withdrawn = visitor.consents.filter(consent_type='email_summary', is_granted=False).exists()
-    if visitor.is_anonymized or consent_withdrawn or not VisitorIdentity.objects.filter(
+    session_declined = bool(job.session.report_consent_at and not job.session.report_consent_granted)
+    if visitor.is_anonymized or consent_withdrawn or session_declined or not VisitorIdentity.objects.filter(
         visitor=visitor, identity_type='email', identity_value=job.recipient_email, is_verified=True
     ).exists():
         job.status = 'cancelled'
@@ -402,6 +407,19 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
         return False
 
     job.refresh_from_db()
+    pending = QueuedMessage.objects.filter(conversation__session=job.session, status__in=['pending', 'queued', 'processing']).exists()
+    if pending:
+        now = timezone.now()
+        deadline = (job.session.ended_at or now) + timedelta(seconds=120)
+        job.has_pending_ai_turns = True
+        job.status = 'retry_scheduled' if now < deadline else 'failed'
+        job.next_attempt_at = now + timedelta(seconds=15) if now < deadline else None
+        job.last_error = 'Waiting for consultation responses.' if now < deadline else 'Pending consultation responses exceeded the report deadline.'
+        job.save(update_fields=['has_pending_ai_turns', 'status', 'next_attempt_at', 'last_error', 'updated_at'])
+        return False
+    if job.has_pending_ai_turns:
+        job.has_pending_ai_turns = False
+        job.save(update_fields=['has_pending_ai_turns', 'updated_at'])
     if not job.consultation_reference:
         job.consultation_reference = _compute_consultation_reference(job.session)
     job.attempt_count += 1
@@ -505,7 +523,13 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
     attempt = EmailDeliveryAttempt(notification=notif, attempt_number=job.attempt_count, status='failed')
     try:
         # Final pre-send consent re-check immediately prior to SMTP transmission
-        if visitor.consents.filter(consent_type='email_summary', is_granted=False).exists() or visitor.is_anonymized:
+        visitor.refresh_from_db(fields=['is_anonymized'])
+        job.session.refresh_from_db(fields=['report_consent_at', 'report_consent_granted'])
+        session_declined = bool(job.session.report_consent_at and not job.session.report_consent_granted)
+        email_still_verified = VisitorIdentity.objects.filter(
+            visitor=visitor, identity_type='email', identity_value=job.recipient_email, is_verified=True
+        ).exists()
+        if visitor.consents.filter(consent_type='email_summary', is_granted=False).exists() or visitor.is_anonymized or session_declined or not email_still_verified:
             job.status = 'cancelled'
             job.last_error = 'Cancelled: visitor revoked consent or requested erasure immediately prior to SMTP send.'
             job.completed_at = timezone.now()

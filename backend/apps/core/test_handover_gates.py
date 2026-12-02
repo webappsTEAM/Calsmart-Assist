@@ -23,7 +23,7 @@ from apps.core.models import ActivityAuditLog
 from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.knowledge.models import KnowledgeChunk, KnowledgeDocument, KnowledgeRevision
 from apps.notifications.models import EmailNotification, TranscriptEmailJob
-from apps.notifications.transcript_service import close_inactive_sessions, process_transcript_email_job
+from apps.notifications.transcript_service import close_inactive_sessions, process_transcript_email_job, enqueue_transcript_report_job
 from apps.products.models import Product
 from apps.sessions_app.models import VisitorSession
 from apps.staff.models import (
@@ -390,6 +390,51 @@ class HandoverGatesRegressionTests(TestCase):
     # =========================================================================
     # GATE C / E01-01..06: Transcript PDF Reports, Consent, Idempotency & Retry
     # =========================================================================
+    def test_report_decline_overrides_profile_consent_and_no_historical_fallback(self):
+        visitor, session, conversation = self._create_visitor_with_session(email='decline@acme.test', consent_email=True)
+        ConversationMessage.objects.create(conversation=conversation, role='user', content='Need inventory traceability.')
+        response = APIClient().post(f'/api/v1/sessions/{session.id}/end/', {'send_report_email': False},
+                                    format='json', HTTP_X_SESSION_TOKEN=str(session.session_token))
+        self.assertEqual(response.status_code, 200)
+        session.refresh_from_db()
+        job, state = enqueue_transcript_report_job(session)
+        self.assertIsNone(job)
+        self.assertEqual(state, 'not_requested')
+        new_session = VisitorSession.objects.create(visitor=visitor, expo_event=self.event, expo_day=self.day)
+        job, state = enqueue_transcript_report_job(new_session)
+        self.assertIsNone(job)
+        self.assertEqual(state, 'skipped_empty_conversation')
+
+    def test_report_rejects_conversation_from_another_session(self):
+        visitor, session, conversation = self._create_visitor_with_session(email='scope@acme.test', consent_email=True)
+        ConversationMessage.objects.create(conversation=conversation, role='user', content='Need inventory traceability.')
+        job, state = enqueue_transcript_report_job(session)
+        self.assertEqual(state, 'queued')
+        other_session = VisitorSession.objects.create(visitor=visitor, expo_event=self.event, expo_day=self.day)
+        other_conversation = Conversation.objects.create(visitor=visitor, session=other_session, title='Other')
+        job.conversation = other_conversation
+        job.save(update_fields=['conversation'])
+        with patch('django.core.mail.EmailMultiAlternatives.send') as send:
+            self.assertFalse(process_transcript_email_job(str(job.id)))
+            send.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'cancelled')
+
+    def test_report_rechecks_consent_immediately_before_send(self):
+        visitor, session, conversation = self._create_visitor_with_session(email='late-decline@acme.test', consent_email=True)
+        ConversationMessage.objects.create(conversation=conversation, role='user', content='Need inventory traceability.')
+        job, state = enqueue_transcript_report_job(session)
+        self.assertEqual(state, 'queued')
+        def generate_and_decline(_job):
+            VisitorSession.objects.filter(id=session.id).update(report_consent_at=timezone.now(), report_consent_granted=False)
+            return b'%PDF-1.4 synthetic'
+        with patch('apps.notifications.transcript_service.generate_consultation_report_pdf', side_effect=generate_and_decline), \
+             patch('django.core.mail.EmailMultiAlternatives.send') as send:
+            self.assertFalse(process_transcript_email_job(str(job.id)))
+            send.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'cancelled')
+
     def test_gate_c_e01_transcript_pdf_generation_idempotency_and_retries(self):
         client = APIClient()
 
@@ -410,7 +455,7 @@ class HandoverGatesRegressionTests(TestCase):
         ConversationMessage.objects.create(conversation=c2, role='system', content='SECRET SYSTEM PROMPT DO NOT LEAK')
         ConversationMessage.objects.create(conversation=c2, role='user', content='எங்களுக்கு WMS தேவை <Inventory & Logistics>')
         ConversationMessage.objects.create(conversation=c2, role='assistant', content='CAL Logistics supports unified WMS + TMS traceability.')
-        QueuedMessage.objects.create(conversation=c2, visitor=v2, content='Pending follow-up', sequence_number=2, status='queued')
+        pending = QueuedMessage.objects.create(conversation=c2, visitor=v2, content='Pending follow-up', sequence_number=2, status='queued')
 
         mail.outbox.clear()
         res_ok = client.post(
@@ -428,6 +473,12 @@ class HandoverGatesRegressionTests(TestCase):
         self.assertEqual(TranscriptEmailJob.objects.filter(session=s2).count(), 1)
 
         job = TranscriptEmailJob.objects.get(session=s2)
+        self.assertFalse(process_transcript_email_job(str(job.id)))
+        self.assertEqual(len(mail.outbox), 0)
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'retry_scheduled')
+        pending.status = 'completed'
+        pending.save(update_fields=['status'])
         sent_ok = process_transcript_email_job(str(job.id))
         self.assertTrue(sent_ok)
         self.assertEqual(len(mail.outbox), 1)
@@ -518,7 +569,11 @@ class HandoverGatesRegressionTests(TestCase):
         with patch('django.utils.timezone.now', return_value=t_before):
             dl_ok = client.get(f'/api/v1/uploads/documents/{doc_id}/download/', HTTP_X_SESSION_TOKEN=str(s1.session_token))
             self.assertEqual(dl_ok.status_code, 200)
-            dl_ok.close()
+            # Closing a manually-consumed streaming response emits request_finished.
+            # In TestCase that would close the shared PostgreSQL outer transaction.
+            # Still close the response/file, but leave transaction teardown to TestCase.
+            with patch('django.core.signals.request_finished.send'):
+                dl_ok.close()
             ctx_ok, _ = ai_orchestrator.get_attached_documents_context(c1, 'Pump-99 specs')
             self.assertIn('[UNTRUSTED VISITOR DOCUMENT TEXT START]', ctx_ok)
             self.assertIn('Pump-99', ctx_ok)

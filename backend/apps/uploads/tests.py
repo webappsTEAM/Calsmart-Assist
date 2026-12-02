@@ -1,5 +1,7 @@
 import io
 import json
+import os
+from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -7,7 +9,7 @@ from django.utils import timezone
 from apps.visitors.models import Visitor
 from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.sessions_app.models import VisitorSession
-from apps.conversations.models import Conversation
+from apps.conversations.models import Conversation, ConversationMessage, QueuedMessage
 from apps.consultations.models import ConsultationState
 from apps.uploads.models import MobileUploadSession, UploadedDocument
 from apps.ai.service import ai_orchestrator
@@ -44,6 +46,56 @@ class MobileUploadIntegrationTests(TestCase):
 
     def tearDown(self):
         ai_orchestrator.client = self._orig_client
+
+    def test_upload_session_status_and_revoke_require_credentials(self):
+        created = self.client.post('/api/v1/uploads/sessions/create/',
+                                   {'conversation_id': str(self.conversation.id)}, format='json').json()
+        session_id = created['session_id']
+        other = APIClient()
+        self.assertEqual(other.get(f'/api/v1/uploads/sessions/{session_id}/status/').status_code, 403)
+        self.assertEqual(other.post(f'/api/v1/uploads/sessions/{session_id}/revoke/').status_code, 403)
+        self.assertEqual(other.get(f'/api/v1/uploads/sessions/{session_id}/status/',
+                                   HTTP_X_UPLOAD_TOKEN=created['raw_token']).status_code, 200)
+        self.assertEqual(self.client.post(f'/api/v1/uploads/sessions/{session_id}/revoke/').status_code, 200)
+
+    def test_document_deletion_scrubs_legacy_attachment_snapshots(self):
+        from apps.uploads.lifecycle import delete_document_and_artifacts
+        created = self.client.post('/api/v1/uploads/sessions/create/',
+                                   {'conversation_id': str(self.conversation.id)}, format='json').json()
+        uploaded = self.client.post(f"/api/v1/uploads/sessions/{created['session_id']}/upload/",
+            {'token': created['raw_token'], 'files': [SimpleUploadedFile('notes.txt', b'private text')]})
+        self.assertEqual(uploaded.status_code, 201)
+        doc = UploadedDocument.objects.get(id=uploaded.json()['documents'][0]['id'])
+        snapshot = {'id': str(doc.id), 'extracted_text': 'private text', 'text_summary': 'private summary'}
+        message = ConversationMessage.objects.create(conversation=self.conversation, role='user', content='Review', metadata={'user_attachments': [snapshot]})
+        item = QueuedMessage.objects.create(conversation=self.conversation, visitor=self.visitor,
+                                           content='Review', sequence_number=1, attachments=[snapshot])
+        self.assertTrue(delete_document_and_artifacts(doc))
+        message.refresh_from_db(); item.refresh_from_db(); doc.refresh_from_db()
+        self.assertNotIn('extracted_text', message.metadata['user_attachments'][0])
+        self.assertNotIn('text_summary', item.attachments[0])
+        self.assertEqual(doc.status, 'deleted')
+
+    def test_erasure_reports_failed_physical_deletion(self):
+        created = self.client.post('/api/v1/uploads/sessions/create/',
+                                   {'conversation_id': str(self.conversation.id)}, format='json').json()
+        uploaded = self.client.post(f"/api/v1/uploads/sessions/{created['session_id']}/upload/",
+            {'token': created['raw_token'], 'files': [SimpleUploadedFile('notes.txt', b'private text')]})
+        doc = UploadedDocument.objects.get(id=uploaded.json()['documents'][0]['id'])
+        path = doc.file.path
+        try:
+            with patch('django.core.files.storage.FileSystemStorage.delete', side_effect=OSError('simulated failure')):
+                response = self.client.post('/api/v1/visitors/privacy/erasure-request/', {'reason': 'test'}, format='json')
+            self.assertEqual(response.status_code, 500)
+            self.assertFalse(response.json()['success'])
+            self.assertEqual(response.json()['summary']['attachments_failed'], 1)
+            doc.refresh_from_db()
+            self.assertEqual(doc.status, 'deletion_failed')
+            self.assertFalse(doc.is_active)
+            self.assertEqual(doc.extracted_text, '')
+        finally:
+            if os.path.isfile(path):
+                os.remove(path)
 
     def test_01_create_upload_session(self):
         """Test 1: Desktop generates QR upload session."""

@@ -1,4 +1,6 @@
 from datetime import datetime, timezone, timedelta
+from uuid import UUID
+from secrets import compare_digest
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone as dj_timezone
@@ -141,6 +143,15 @@ class EndSessionView(APIView):
         from apps.visitors.privacy import record_consent_change
         from apps.notifications.transcript_service import enqueue_transcript_report_job, mask_email
 
+        try:
+            session_id = UUID(str(session_id))
+        except (ValueError, TypeError, AttributeError):
+            return Response({'error': 'Invalid session identifier.'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'send_report_email' in request.data and type(request.data['send_report_email']) is not bool:
+            return Response({'error': 'send_report_email must be a boolean.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(request.data.get('closure_reason', ''), str):
+            return Response({'error': 'closure_reason must be a string.'}, status=status.HTTP_400_BAD_REQUEST)
+
         with transaction.atomic():
             session = VisitorSession.objects.select_for_update().select_related('visitor').filter(id=session_id).first()
             if not session:
@@ -149,15 +160,23 @@ class EndSessionView(APIView):
             if not session:
                 return Response({'error': 'Session not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-            # Enforce ownership when a caller presents a different active session token
-            caller_visitor = getattr(request, 'visitor', None)
-            if caller_visitor and caller_visitor.id != session.visitor_id and not is_staff_request(request):
+            # Require the exact session secret even for an idempotent retry after closure.
+            token = request.headers.get('X-Session-Token', '')
+            if not is_staff_request(request) and not compare_digest(token, str(session.session_token)):
                 return Response({'error': 'Unauthorized: You cannot close another visitor session.'}, status=status.HTTP_403_FORBIDDEN)
 
             now = datetime.now(timezone.utc)
             closure_reason = (request.data.get('closure_reason') or 'visitor_logout').strip()[:40]
             has_send_flag = 'send_report_email' in request.data
             send_flag = bool(request.data.get('send_report_email'))
+
+            if not session.is_active:
+                return Response({
+                    'success': True, 'session_id': str(session.id), 'is_active': False,
+                    'ended_at': session.ended_at.isoformat() if session.ended_at else None,
+                    'closure_reason': session.closure_reason,
+                    'report_status': 'already_closed',
+                })
 
             visitor = session.visitor
             if has_send_flag and send_flag:
@@ -166,6 +185,7 @@ class EndSessionView(APIView):
                 ).first()
                 if visitor.visitor_mode == 'anonymous' or visitor.is_anonymized or not verified_email:
                     session.report_consent_granted = False
+                    session.report_consent_at = now
                 else:
                     record_consent_change(
                         visitor=visitor,
@@ -179,6 +199,8 @@ class EndSessionView(APIView):
                     session.report_consent_version = 'v1.0_expo_2026'
             elif has_send_flag and not send_flag:
                 session.report_consent_granted = False
+                session.report_consent_at = now
+                session.report_consent_version = 'v1.0_expo_2026'
 
             was_already_closed = not session.is_active
             if session.is_active or not session.ended_at:

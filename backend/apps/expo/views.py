@@ -48,6 +48,7 @@ from apps.uploads.utils import generate_qr_data_url
 from apps.uploads.views import get_network_ip
 from apps.visitors.models import Visitor, VisitorIdentity
 from apps.visitors.serializers import VisitorSerializer
+from apps.core.permissions import resolve_visitor_session
 
 
 class StaffExpoBaseView(APIView):
@@ -55,17 +56,7 @@ class StaffExpoBaseView(APIView):
 
 
 def _resolve_session_from_request(request) -> VisitorSession | None:
-    token = (
-        request.headers.get('X-Session-Token')
-        or request.headers.get('x-session-token')
-        or request.query_params.get('session_token')
-    )
-    if not token:
-        return None
-    sess = VisitorSession.objects.filter(session_token=token, is_active=True).select_related('visitor').first()
-    if not sess:
-        sess = VisitorSession.objects.filter(id=token, is_active=True).select_related('visitor').first()
-    return sess
+    return resolve_visitor_session(request)
 
 
 def _resolve_verified_registered_session(request) -> VisitorSession | None:

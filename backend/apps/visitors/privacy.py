@@ -95,6 +95,7 @@ def anonymize_visitor_data(
         'visitor_id': str(visitor.id),
         'identities_scrubbed': 0,
         'attachments_purged': 0,
+        'attachments_failed': 0,
         'emails_redacted': 0,
         'sessions_revoked': 0,
         'fields_scrubbed': 0,
@@ -156,11 +157,12 @@ def anonymize_visitor_data(
         from apps.uploads.models import UploadedDocument
         from apps.uploads.lifecycle import delete_document_and_artifacts
         for doc in UploadedDocument.objects.filter(visitor=visitor):
-            delete_document_and_artifacts(doc, actor='privacy_erasure', soft_fail=True)
+            deleted = delete_document_and_artifacts(doc, actor='privacy_erasure', soft_fail=True)
             doc.original_filename = 'redacted-attachment'
-            doc.text_summary = '[Attachment deleted per privacy request]'
-            doc.save(update_fields=['original_filename', 'text_summary', 'updated_at'])
-            summary['attachments_purged'] += 1
+            doc.extracted_text = ''
+            doc.text_summary = '[Attachment deleted per privacy request]' if deleted else '[Attachment removal pending]'
+            doc.save(update_fields=['original_filename', 'extracted_text', 'text_summary', 'updated_at'])
+            summary['attachments_purged' if deleted else 'attachments_failed'] += 1
 
         # 6. Redact EmailNotification PII & cancel pending transcript jobs
         from apps.notifications.models import EmailNotification, TranscriptEmailJob

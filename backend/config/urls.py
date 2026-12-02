@@ -223,6 +223,7 @@ urlpatterns = [
 
     # Mobile QR, File Uploads & Temporary Retention Governance
     path('api/v1/uploads/', include('apps.uploads.urls')),
+    path('api/v1/voice/', include('apps.voice.urls')),
     path('api/v1/dashboard/upload-retention/', AdminRetentionPolicyView.as_view(), name='dashboard_upload_retention'),
     path('api/v1/dashboard/uploads/', AdminUploadedDocumentsView.as_view(), name='dashboard_uploads'),
 

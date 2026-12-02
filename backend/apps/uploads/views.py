@@ -23,7 +23,7 @@ from apps.uploads.lifecycle import (
 )
 from apps.conversations.views import check_conversation_ownership
 from apps.core.models import ActivityAuditLog
-from apps.core.permissions import IsStaffAdmin, IsStaffManagerOrAdmin, is_staff_request, resolve_staff_context
+from apps.core.permissions import IsStaffAdmin, IsStaffManagerOrAdmin, is_staff_request, resolve_staff_context, resolve_visitor_session
 
 
 def check_document_ownership(request, doc: UploadedDocument) -> bool:
@@ -34,17 +34,14 @@ def check_document_ownership(request, doc: UploadedDocument) -> bool:
     # Check upload session token
     raw_token = request.headers.get('X-Upload-Token') or request.query_params.get('token')
     if raw_token and doc.upload_session:
-        if hash_token(raw_token) == doc.upload_session.token_hash:
+        if (doc.upload_session.is_active and doc.upload_session.visitor_session.is_active
+                and secrets.compare_digest(hash_token(raw_token), doc.upload_session.token_hash)):
             return True
 
     # Check visitor session token
-    session_token = request.headers.get('X-Session-Token') or request.headers.get('x-session-token') or request.query_params.get('session_token')
-    if session_token:
-        session = VisitorSession.objects.filter(session_token=session_token, is_active=True).first()
-        if not session:
-            session = VisitorSession.objects.filter(id=session_token, is_active=True).first()
-        if session and session.visitor_id == doc.visitor_id:
-            return True
+    session = resolve_visitor_session(request)
+    if session and session.visitor_id == doc.visitor_id:
+        return True
 
     return False
 
@@ -273,6 +270,13 @@ class UploadSessionStatusView(APIView):
     def get(self, request, session_id):
         upload_session = get_object_or_404(MobileUploadSession, id=session_id)
 
+        caller = resolve_visitor_session(request)
+        token = request.headers.get('X-Upload-Token') or request.query_params.get('token')
+        upload_authorized = bool(token and upload_session.is_active and upload_session.visitor_session.is_active
+                                 and secrets.compare_digest(hash_token(token), upload_session.token_hash))
+        if not (is_staff_request(request) or (caller and caller.id == upload_session.visitor_session_id) or upload_authorized):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+
         # Check and update expiry
         if upload_session.status not in ['revoked', 'expired'] and timezone.now() > upload_session.expires_at:
             upload_session.status = 'expired'
@@ -301,7 +305,7 @@ class MobileConnectView(APIView):
         if not raw_token or hash_token(raw_token) != upload_session.token_hash:
             return Response({'error': 'Invalid or missing upload authorization token'}, status=status.HTTP_403_FORBIDDEN)
 
-        if not upload_session.is_active:
+        if not upload_session.is_active or not upload_session.visitor_session.is_active:
             return Response({'error': f'Upload session is {upload_session.status}'}, status=status.HTTP_400_BAD_REQUEST)
 
         if upload_session.status == 'created':
@@ -329,7 +333,7 @@ class UploadFilesView(APIView):
         if not raw_token or hash_token(raw_token) != upload_session.token_hash:
             return Response({'error': 'Unauthorized: Invalid upload token'}, status=status.HTTP_403_FORBIDDEN)
 
-        if not upload_session.is_active:
+        if not upload_session.is_active or not upload_session.visitor_session.is_active:
             return Response({'error': f'Upload session is {upload_session.status}'}, status=status.HTTP_400_BAD_REQUEST)
 
         files = request.FILES.getlist('files')
@@ -484,7 +488,8 @@ class DeleteDocumentView(APIView):
         upload_session = get_object_or_404(MobileUploadSession, id=session_id)
         raw_token = request.headers.get('X-Upload-Token') or request.query_params.get('token')
 
-        if not raw_token or hash_token(raw_token) != upload_session.token_hash:
+        if (not raw_token or not upload_session.is_active or not upload_session.visitor_session.is_active
+                or not secrets.compare_digest(hash_token(raw_token), upload_session.token_hash)):
             return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
 
         policy = get_effective_retention_policy()
@@ -509,6 +514,9 @@ class RevokeSessionView(APIView):
 
     def post(self, request, session_id):
         upload_session = get_object_or_404(MobileUploadSession, id=session_id)
+        caller = resolve_visitor_session(request)
+        if not is_staff_request(request) and not (caller and caller.id == upload_session.visitor_session_id):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
         upload_session.revoke()
         return Response({
             'success': True,

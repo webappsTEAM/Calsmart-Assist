@@ -104,7 +104,9 @@ class ConversationContextResolver:
             if score == 0:
                 try:
                     from apps.consultations.models import ConsultationState
-                    st = ConsultationState.objects.filter(conversation=conversation).first()
+                    st = (getattr(conversation, 'consultation_state', None)
+                          if getattr(conversation, '_snapshot_only', False)
+                          else ConsultationState.objects.filter(conversation=conversation).first())
                     if st:
                         st_text = f"{st.current_focus or ''} {st.known_so_far or ''}"
                         s_dom, s_lbl, s_score = classifier.determine_domain(st_text)

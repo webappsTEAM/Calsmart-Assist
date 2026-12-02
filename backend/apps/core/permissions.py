@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import uuid
 from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
@@ -7,6 +8,15 @@ from rest_framework import permissions, authentication
 from apps.sessions_app.models import VisitorSession
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_visitor_session(request):
+    """Only an active session secret in the header authenticates a visitor."""
+    try:
+        token = uuid.UUID(request.headers.get('X-Session-Token', ''))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return VisitorSession.objects.filter(session_token=token, is_active=True).select_related('visitor').first()
 
 
 def hash_staff_token(raw_token: str) -> str:
@@ -127,18 +137,7 @@ class VisitorSessionAuthentication(authentication.BaseAuthentication):
     Attaches request.visitor and request.visitor_session to the request.
     """
     def authenticate(self, request):
-        token = (
-            request.headers.get('X-Session-Token') or
-            request.headers.get('x-session-token') or
-            request.query_params.get('session_token') or
-            request.query_params.get('session_id')
-        )
-        if not token:
-            return None
-
-        session = VisitorSession.objects.filter(session_token=token, is_active=True).select_related('visitor').first()
-        if not session:
-            session = VisitorSession.objects.filter(id=token, is_active=True).select_related('visitor').first()
+        session = resolve_visitor_session(request)
 
         if not session:
             return None
@@ -170,18 +169,7 @@ class HasValidVisitorSession(permissions.BasePermission):
         if hasattr(request, 'visitor') and request.visitor:
             return True
 
-        token = (
-            request.headers.get('X-Session-Token') or
-            request.headers.get('x-session-token') or
-            request.query_params.get('session_token') or
-            request.query_params.get('session_id')
-        )
-        if not token:
-            return False
-
-        session = VisitorSession.objects.filter(session_token=token, is_active=True).select_related('visitor').first()
-        if not session:
-            session = VisitorSession.objects.filter(id=token, is_active=True).select_related('visitor').first()
+        session = resolve_visitor_session(request)
 
         if session:
             request.visitor_session = session
@@ -201,12 +189,10 @@ class IsConversationOwner(permissions.BasePermission):
 
         visitor = getattr(request, 'visitor', None)
         if not visitor:
-            token = request.headers.get('X-Session-Token') or request.query_params.get('session_token')
-            if token:
-                session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
-                if session:
-                    visitor = session.visitor
-                    request.visitor = visitor
+            session = resolve_visitor_session(request)
+            if session:
+                visitor = session.visitor
+                request.visitor = visitor
 
         if not visitor:
             return False
@@ -225,12 +211,10 @@ class IsDocumentOwner(permissions.BasePermission):
 
         visitor = getattr(request, 'visitor', None)
         if not visitor:
-            token = request.headers.get('X-Session-Token') or request.query_params.get('session_token')
-            if token:
-                session = VisitorSession.objects.filter(session_token=token, is_active=True).first()
-                if session:
-                    visitor = session.visitor
-                    request.visitor = visitor
+            session = resolve_visitor_session(request)
+            if session:
+                visitor = session.visitor
+                request.visitor = visitor
 
         if not visitor:
             return False

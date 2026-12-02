@@ -83,7 +83,7 @@ export const App: React.FC = () => {
         setActiveVisitor(v);
         setActiveSession(s);
         setActiveConversationId(savedConvId);
-        api.setSessionToken(s.session_token || s.id);
+        api.setSessionToken(s.session_token || null);
         if (savedTab && ['showcase', 'consultation', 'dashboard', 'knowledge'].includes(savedTab)) {
           setCurrentTab(savedTab);
         } else {
@@ -210,7 +210,7 @@ export const App: React.FC = () => {
     setActiveSession(session);
     setActiveConversationId(conversationId);
     setInitialGreeting(greeting);
-    api.setSessionToken(session.session_token || session.id);
+    api.setSessionToken(session.session_token || null);
     setCurrentTab('consultation');
     lastActivityTime.current = Date.now();
     try {
@@ -231,7 +231,7 @@ export const App: React.FC = () => {
     setActiveSession(session);
     setActiveConversationId(activeConversationId);
     setInitialGreeting(greeting);
-    api.setSessionToken(session.session_token || session.id);
+    api.setSessionToken(session.session_token || null);
     setCurrentTab('consultation');
     lastActivityTime.current = Date.now();
     try {
@@ -272,7 +272,7 @@ export const App: React.FC = () => {
         setActiveSession(res.session);
         setActiveConversationId(res.conversation_id);
         setInitialGreeting(res.greeting || '');
-        api.setSessionToken(res.session.session_token || res.session.id);
+        api.setSessionToken(res.session.session_token || null);
         setCurrentTab('consultation');
         lastActivityTime.current = Date.now();
         try {
