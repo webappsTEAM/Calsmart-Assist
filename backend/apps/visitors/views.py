@@ -130,12 +130,12 @@ class RegisterVisitorView(APIView):
                     verified_at=now_utc
                 )
 
-        # Store explicit consents with immutable consent event log
+        # Store explicit consents with immutable consent event log (email report consent defaults False unless opted in)
         ip_addr = request.META.get('REMOTE_ADDR')
         record_consent_change(visitor, 'data_storage', data.get('consent_storage', True), consent_source='registration_modal', ip_address=ip_addr)
-        record_consent_change(visitor, 'email_summary', data.get('consent_email', True), consent_source='registration_modal', ip_address=ip_addr)
+        record_consent_change(visitor, 'email_summary', bool(data.get('consent_email', False)), consent_source='registration_modal', ip_address=ip_addr)
         if 'consent_marketing' in data:
-            record_consent_change(visitor, 'marketing', data.get('consent_marketing', False), consent_source='registration_modal', ip_address=ip_addr)
+            record_consent_change(visitor, 'marketing', bool(data.get('consent_marketing', False)), consent_source='registration_modal', ip_address=ip_addr)
 
         # Use active Expo Event & Current Day
         current_day = ExpoEventDay.objects.filter(event=event, is_active=True, is_current=True).first()
@@ -233,7 +233,21 @@ class VisitorProfileView(APIView):
         if not session:
             return Response({'error': 'Invalid or expired session'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        return Response(VisitorSerializer(session.visitor).data)
+        from apps.notifications.transcript_service import mask_email
+        visitor = session.visitor
+        data = dict(VisitorSerializer(visitor).data)
+        verified_email = VisitorIdentity.objects.filter(
+            visitor=visitor, identity_type='email', is_verified=True
+        ).first()
+        raw_email = (verified_email.identity_value if verified_email else visitor.primary_email) or ''
+        consents_map = {c.consent_type: c.is_granted for c in visitor.consents.all()}
+        data.update({
+            'email_masked': mask_email(raw_email) if raw_email else '',
+            'email_verification_status': visitor.email_verification_status,
+            'has_email_summary_consent': bool(consents_map.get('email_summary', False)),
+            'consents': consents_map,
+        })
+        return Response(data)
 
 
 class UpgradeVisitorContactView(APIView):

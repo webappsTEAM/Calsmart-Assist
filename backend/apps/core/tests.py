@@ -1,6 +1,7 @@
 import json
 from django.test import TestCase, Client
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.contrib.auth.hashers import check_password
 from apps.products.models import Product
 from apps.visitors.models import Visitor, VisitorIdentity
@@ -8,6 +9,8 @@ from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage
 from apps.uploads.models import UploadedDocument
+from apps.staff.auth_views import issue_staff_session_for_user
+from apps.staff.models import StaffAssignment
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 class CaldimSecurityAndCoreTests(TestCase):
@@ -29,7 +32,16 @@ class CaldimSecurityAndCoreTests(TestCase):
             status='approved',
             industries=['Manufacturing', 'Logistics']
         )
-        self.staff_header = {'HTTP_X_STAFF_TOKEN': getattr(settings, 'STAFF_API_KEY', 'caldim-staff-expo-2026')}
+        self.staff_user = User.objects.create_user(
+            username='admin_tester',
+            email='admin@caldim.local',
+            password='StrongPassword!2026',
+            is_staff=True,
+            is_superuser=True,
+        )
+        StaffAssignment.objects.create(user=self.staff_user, role='admin')
+        raw_staff_token, _ = issue_staff_session_for_user(self.staff_user)
+        self.staff_header = {'HTTP_X_STAFF_TOKEN': raw_staff_token}
 
     def test_health_check(self):
         response = self.client.get('/api/v1/health/')
@@ -54,16 +66,26 @@ class CaldimSecurityAndCoreTests(TestCase):
 
     def test_otp_hashing_and_no_mock_bypass(self):
         """OTP values must be cryptographically hashed in database, not returned in API, and no 123456 backdoor."""
-        # 1. Request OTP for registration
-        req_res = self.client.post('/api/v1/auth/otp/request/', {
+        from django.test import override_settings
+
+        # With SMS disabled in non-debug/production, mobile OTP must honestly refuse rather than fake dispatch
+        disabled_res = self.client.post('/api/v1/auth/otp/request/', {
             'identifier': '+91 98421 11111',
             'intent': 'register'
         }, content_type='application/json')
-        self.assertEqual(req_res.status_code, 200)
-        req_data = req_res.json()
-        self.assertTrue(req_data['success'])
-        # Must NOT expose test_otp in response
-        self.assertNotIn('test_otp', req_data)
+        self.assertEqual(disabled_res.status_code, 400)
+        self.assertEqual(disabled_res.json().get('code'), 'SMS_PROVIDER_UNCONFIGURED')
+
+        # With explicit dev SMS console adapter enabled in DEBUG, verify cryptographic OTP hashing & no 123456 backdoor
+        with override_settings(DEBUG=True, OTP_SMS_PROVIDER='console'):
+            req_res = self.client.post('/api/v1/auth/otp/request/', {
+                'identifier': '+91 98421 11111',
+                'intent': 'register'
+            }, content_type='application/json')
+            self.assertEqual(req_res.status_code, 200)
+            req_data = req_res.json()
+            self.assertTrue(req_data['success'])
+            self.assertNotIn('test_otp', req_data)
 
         # 2. Check DB storage is hashed
         ident = VisitorIdentity.objects.filter(identity_value='9842111111').first()

@@ -136,18 +136,83 @@ class RestoreSessionView(APIView):
 
 class EndSessionView(APIView):
     def post(self, request, session_id):
-        session = VisitorSession.objects.filter(id=session_id).first()
-        if not session:
-            # Check by session_token as well
-            session = VisitorSession.objects.filter(session_token=session_id).first()
+        from django.db import transaction
+        from apps.core.permissions import is_staff_request
+        from apps.visitors.privacy import record_consent_change
+        from apps.notifications.transcript_service import enqueue_transcript_report_job, mask_email
 
-        if session:
-            session.is_active = False
-            session.is_kiosk_cleared = True
-            session.ended_at = datetime.now(timezone.utc)
-            session.save()
+        with transaction.atomic():
+            session = VisitorSession.objects.select_for_update().select_related('visitor').filter(id=session_id).first()
+            if not session:
+                session = VisitorSession.objects.select_for_update().select_related('visitor').filter(session_token=session_id).first()
 
-        return Response({'success': True, 'message': 'Kiosk display cleared and session securely ended.'})
+            if not session:
+                return Response({'error': 'Session not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+            # Enforce ownership when a caller presents a different active session token
+            caller_visitor = getattr(request, 'visitor', None)
+            if caller_visitor and caller_visitor.id != session.visitor_id and not is_staff_request(request):
+                return Response({'error': 'Unauthorized: You cannot close another visitor session.'}, status=status.HTTP_403_FORBIDDEN)
+
+            now = datetime.now(timezone.utc)
+            closure_reason = (request.data.get('closure_reason') or 'visitor_logout').strip()[:40]
+            has_send_flag = 'send_report_email' in request.data
+            send_flag = bool(request.data.get('send_report_email'))
+
+            visitor = session.visitor
+            if has_send_flag and send_flag:
+                verified_email = VisitorIdentity.objects.filter(
+                    visitor=visitor, identity_type='email', is_verified=True
+                ).first()
+                if visitor.visitor_mode == 'anonymous' or visitor.is_anonymized or not verified_email:
+                    session.report_consent_granted = False
+                else:
+                    record_consent_change(
+                        visitor=visitor,
+                        consent_type='email_summary',
+                        is_granted=True,
+                        consent_source='logout_dialog',
+                        ip_address=request.META.get('REMOTE_ADDR'),
+                    )
+                    session.report_consent_granted = True
+                    session.report_consent_at = now
+                    session.report_consent_version = 'v1.0_expo_2026'
+            elif has_send_flag and not send_flag:
+                session.report_consent_granted = False
+
+            was_already_closed = not session.is_active
+            if session.is_active or not session.ended_at:
+                session.is_active = False
+                session.is_kiosk_cleared = True
+                session.ended_at = session.ended_at or now
+                session.closure_reason = session.closure_reason or closure_reason
+                session.save(update_fields=[
+                    'is_active', 'is_kiosk_cleared', 'ended_at', 'closure_reason',
+                    'report_consent_granted', 'report_consent_at', 'report_consent_version', 'updated_at',
+                ])
+            elif has_send_flag:
+                session.save(update_fields=[
+                    'report_consent_granted', 'report_consent_at', 'report_consent_version', 'updated_at',
+                ])
+
+        # Close/queue transcript email strictly outside lock, idempotently per session
+        if has_send_flag and not send_flag and not was_already_closed:
+            report_job, report_status = (None, 'not_requested')
+        else:
+            report_job, report_status = enqueue_transcript_report_job(session, closure_reason=session.closure_reason or closure_reason)
+
+        msg = (
+            'Your consultation report has been queued for delivery.'
+            if report_status == 'queued'
+            else 'Kiosk display cleared and session securely ended.'
+        )
+        return Response({
+            'success': True,
+            'message': msg,
+            'report_status': report_status,
+            'job_id': str(report_job.id) if report_job else None,
+            'recipient_masked': mask_email(report_job.recipient_email) if report_job else '',
+        })
 
 
 def _get_client_ip(request) -> str:

@@ -254,13 +254,15 @@ class ConversationAndContextLifecycleTests(TestCase):
     def test_otp_registration_flow_for_new_and_existing_visitors(self):
         """Verify OTP request, OTP verify, and registration flow works with hashed OTP in DB."""
         from django.contrib.auth.hashers import make_password
+        from django.test import override_settings
         from apps.visitors.models import VisitorIdentity
 
-        # 1. Request OTP for brand new number
-        req_resp = self.client.post('/api/v1/auth/otp/request/', {
-            'identifier': '+919876543210',
-            'intent': 'register'
-        })
+        # 1. Request OTP for brand new number under dev SMS console adapter
+        with override_settings(DEBUG=True, OTP_SMS_PROVIDER='console'):
+            req_resp = self.client.post('/api/v1/auth/otp/request/', {
+                'identifier': '+919876543210',
+                'intent': 'register'
+            })
         self.assertEqual(req_resp.status_code, 200)
         req_data = req_resp.json()
         self.assertTrue(req_data['success'])

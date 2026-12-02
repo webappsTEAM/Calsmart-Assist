@@ -11,18 +11,24 @@ from rest_framework.response import Response
 from rest_framework import status
 from apps.conversations.models import Conversation
 from apps.sessions_app.models import VisitorSession
-from apps.uploads.models import MobileUploadSession, UploadedDocument
+from apps.uploads.models import MobileUploadSession, RetentionPolicyConfig, UploadedDocument
 from apps.uploads.serializers import MobileUploadSessionSerializer, UploadedDocumentSerializer
 from apps.uploads.utils import generate_upload_token, hash_token, generate_qr_data_url, sanitize_filename
 from apps.uploads.extractor import calculate_checksum, validate_file_content, extract_document_text
+from apps.uploads.lifecycle import (
+    compute_upload_expiry,
+    delete_document_and_artifacts,
+    get_effective_retention_policy,
+    serialize_retention_policy,
+)
 from apps.conversations.views import check_conversation_ownership
+from apps.core.models import ActivityAuditLog
+from apps.core.permissions import IsStaffAdmin, IsStaffManagerOrAdmin, is_staff_request, resolve_staff_context
+
 
 def check_document_ownership(request, doc: UploadedDocument) -> bool:
     """Verifies that the request belongs to the document owner or authorized staff."""
-    if request.user and (getattr(request.user, 'is_staff', False) or getattr(request.user, 'is_superuser', False)):
-        return True
-    staff_key = getattr(settings, 'STAFF_API_KEY', None)
-    if staff_key and (request.headers.get('X-Staff-Token') == staff_key or request.headers.get('x-staff-token') == staff_key):
+    if is_staff_request(request):
         return True
 
     # Check upload session token
@@ -68,6 +74,142 @@ def get_network_ip(request=None) -> str:
         return ip
     except Exception:
         return '192.168.1.27'
+
+
+class UploadPolicyView(APIView):
+    """GET /api/v1/uploads/policy/ — Returns effective temporary document retention policy for UI notice."""
+
+    def get(self, request):
+        policy = get_effective_retention_policy()
+        return Response(serialize_retention_policy(policy))
+
+
+class AdminRetentionPolicyView(APIView):
+    """GET / PATCH /api/v1/dashboard/upload-retention/ — Admin configurable document retention policy."""
+
+    def get_permissions(self):
+        if self.request.method in ('PATCH', 'POST', 'PUT'):
+            return [IsStaffAdmin()]
+        return [IsStaffManagerOrAdmin()]
+
+    def get(self, request):
+        policy = get_effective_retention_policy()
+        return Response(serialize_retention_policy(policy))
+
+    def patch(self, request):
+        current = get_effective_retention_policy()
+        _, _, _, actor = resolve_staff_context(request)
+
+        try:
+            retention_hours = int(request.data.get('retention_hours', current.retention_hours))
+        except (TypeError, ValueError):
+            return Response({'error': 'retention_hours must be an integer.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not (1 <= retention_hours <= 720):
+            return Response({'error': 'retention_hours must be between 1 and 720 hours (30 days).'}, status=status.HTTP_400_BAD_REQUEST)
+
+        allow_manual = bool(request.data.get('allow_manual_deletion', current.allow_manual_deletion))
+        # §5: Administrator must not disable mandatory cleanup while retaining automatic deletion promise
+        if 'auto_cleanup_enabled' in request.data and not bool(request.data.get('auto_cleanup_enabled')):
+            return Response(
+                {
+                    'error': 'Mandatory automatic document cleanup cannot be disabled while temporary retention notices promise automatic deletion.',
+                    'code': 'MANDATORY_CLEANUP_CANNOT_BE_DISABLED',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            max_file_size_mb = int(request.data.get('max_file_size_mb', current.max_file_size_mb or 25))
+            cleanup_max_retries = int(request.data.get('cleanup_max_retries', current.cleanup_max_retries or 5))
+            cleanup_retry_delay_minutes = int(
+                request.data.get('cleanup_retry_delay_minutes', current.cleanup_retry_delay_minutes or 15)
+            )
+        except (TypeError, ValueError):
+            return Response({'error': 'Numeric upload policy limits must be integers.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not (1 <= max_file_size_mb <= 50):
+            return Response({'error': 'max_file_size_mb must be between 1 and 50 MB.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not (1 <= cleanup_max_retries <= 20):
+            return Response({'error': 'cleanup_max_retries must be between 1 and 20.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not (1 <= cleanup_retry_delay_minutes <= 120):
+            return Response({'error': 'cleanup_retry_delay_minutes must be between 1 and 120.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        safe_extensions_pool = {'.pdf', '.docx', '.xlsx', '.pptx', '.csv', '.txt', '.png', '.jpg', '.jpeg', '.webp'}
+        raw_exts = request.data.get('allowed_extensions')
+        if raw_exts is not None:
+            if not isinstance(raw_exts, list):
+                return Response({'error': 'allowed_extensions must be a list.'}, status=status.HTTP_400_BAD_REQUEST)
+            cleaned_exts = [str(e).strip().lower() for e in raw_exts if str(e).strip().lower() in safe_extensions_pool]
+            if not cleaned_exts:
+                return Response({'error': 'At least one safe document extension must remain enabled.'}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            cleaned_exts = list(current.allowed_extensions or sorted(safe_extensions_pool))
+
+        days_display = round(retention_hours / 24, 1) if retention_hours % 24 else retention_hours // 24
+        default_notice = (
+            'Your uploaded documents are temporarily stored for five days and will be automatically deleted after the retention period.'
+            if retention_hours == 120
+            else f"Your uploaded documents are temporarily stored for {days_display} days ({retention_hours} hours) and will be automatically deleted after the retention period."
+        )
+        notice_text = str(request.data.get('notice_text') or '').strip() or default_notice
+
+        RetentionPolicyConfig.objects.filter(is_active=True).update(is_active=False)
+        new_policy = RetentionPolicyConfig.objects.create(
+            policy_version=current.policy_version + 1,
+            retention_hours=retention_hours,
+            allow_manual_deletion=allow_manual,
+            auto_cleanup_enabled=True,
+            cleanup_max_retries=cleanup_max_retries,
+            cleanup_retry_delay_minutes=cleanup_retry_delay_minutes,
+            max_file_size_mb=max_file_size_mb,
+            allowed_extensions=cleaned_exts,
+            notice_text=notice_text,
+            updated_by=actor,
+            is_active=True,
+        )
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='upload_retention_policy_updated',
+            resource_type='RetentionPolicyConfig',
+            resource_id=str(new_policy.id),
+            details={
+                'policy_version': new_policy.policy_version,
+                'retention_hours': retention_hours,
+                'allow_manual_deletion': allow_manual,
+                'max_file_size_mb': max_file_size_mb,
+                'allowed_extensions': cleaned_exts,
+            },
+        )
+        return Response({'success': True, 'policy': serialize_retention_policy(new_policy)})
+
+
+class AdminUploadedDocumentsView(APIView):
+    """GET /api/v1/dashboard/uploads/ — Staff visibility over temporary uploads, expiry & cleanup state."""
+    permission_classes = [IsStaffManagerOrAdmin]
+
+    def get(self, request):
+        docs = UploadedDocument.objects.select_related('visitor', 'conversation').order_by('-created_at')[:150]
+        return Response({
+            'count': UploadedDocument.objects.count(),
+            'results': [
+                {
+                    'id': str(d.id),
+                    'original_filename': d.original_filename,
+                    'visitor_id': str(d.visitor_id),
+                    'visitor_name': d.visitor.full_name,
+                    'file_size_formatted': d.file_size_formatted,
+                    'status': 'expired' if (d.status == 'active' and d.is_expired) else d.status,
+                    'uploaded_at': d.uploaded_at.isoformat() if d.uploaded_at else d.created_at.isoformat(),
+                    'expires_at': d.expires_at.isoformat() if d.expires_at else None,
+                    'deleted_at': d.deleted_at.isoformat() if d.deleted_at else None,
+                    'deletion_attempts': d.deletion_attempts,
+                    'last_deletion_error': d.last_deletion_error,
+                    'retention_policy_version': d.retention_policy_version,
+                }
+                for d in docs
+            ],
+        })
 
 
 class CreateUploadSessionView(APIView):
@@ -204,7 +346,12 @@ class UploadFilesView(APIView):
                 'error': f'Upload exceeds maximum allowed files ({max_files} files per session).'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        max_bytes = getattr(settings, 'MAX_UPLOAD_SIZE_BYTES', 25 * 1024 * 1024)
+        policy = get_effective_retention_policy()
+        max_bytes = min(
+            getattr(settings, 'MAX_UPLOAD_SIZE_BYTES', 25 * 1024 * 1024),
+            int(policy.max_file_size_mb or 25) * 1024 * 1024,
+        )
+        allowed_exts = set(policy.allowed_extensions or ['.pdf', '.docx', '.xlsx', '.pptx', '.csv', '.txt', '.png', '.jpg', '.jpeg', '.webp'])
         processed_docs = []
         errors = []
 
@@ -221,12 +368,14 @@ class UploadFilesView(APIView):
 
             checksum = calculate_checksum(f)
 
-            # Prevent duplicate uploads within the same conversation
+            # Prevent duplicate active non-expired uploads within the same conversation
             existing = UploadedDocument.objects.filter(
                 conversation=upload_session.conversation,
-                checksum=checksum
+                checksum=checksum,
+                status='active',
+                is_active=True,
             ).first()
-            if existing:
+            if existing and not existing.is_expired:
                 processed_docs.append(existing)
                 continue
 
@@ -234,21 +383,45 @@ class UploadFilesView(APIView):
             if not is_valid:
                 errors.append(f"{orig_name}: {err_msg}")
                 continue
+            if ext.lower() not in allowed_exts:
+                errors.append(f"{orig_name}: Extension {ext} is disabled by administrator document policy.")
+                continue
 
-            # Create document record
-            doc = UploadedDocument.objects.create(
-                upload_session=upload_session,
-                visitor=upload_session.visitor,
-                conversation=upload_session.conversation,
-                original_filename=orig_name,
-                file=f,
-                file_type=f.content_type or 'application/octet-stream',
-                file_extension=ext,
-                file_size=file_size,
-                checksum=checksum,
-                validation_status='valid',
-                processing_status='processing'
-            )
+            uploaded_now = timezone.now()
+            expires_at = compute_upload_expiry(uploaded_now, policy)
+
+            # Create document record cleanly; remove orphaned file if persistence fails
+            doc = None
+            try:
+                doc = UploadedDocument.objects.create(
+                    upload_session=upload_session,
+                    visitor=upload_session.visitor,
+                    conversation=upload_session.conversation,
+                    original_filename=orig_name,
+                    file=f,
+                    file_type=f.content_type or 'application/octet-stream',
+                    file_extension=ext,
+                    file_size=file_size,
+                    checksum=checksum,
+                    validation_status='valid',
+                    processing_status='processing',
+                    storage_type='local_private',
+                    uploaded_at=uploaded_now,
+                    expires_at=expires_at,
+                    status='active',
+                    retention_policy_version=policy.policy_version,
+                )
+                if doc.file:
+                    doc.storage_key = doc.file.name
+                    doc.save(update_fields=['storage_key', 'updated_at'])
+            except Exception as save_err:
+                if doc and doc.file:
+                    try:
+                        doc.file.delete(save=False)
+                    except Exception:
+                        pass
+                errors.append(f"{orig_name}: Failed to persist upload ({save_err})")
+                continue
 
             # Extract text & summary
             try:
@@ -276,26 +449,36 @@ class UploadFilesView(APIView):
 
 
 class DirectDeleteDocumentView(APIView):
-    """Allows deleting a document directly from the consultation attached files card with authorization."""
+    """Allows deleting a document from consultation/admin using lifecycle cleanup and audit logging."""
 
     def delete(self, request, document_id):
         doc = get_object_or_404(UploadedDocument, id=document_id)
         if not check_document_ownership(request, doc):
             return Response({'error': 'Unauthorized: You do not have permission to delete this document.'}, status=status.HTTP_403_FORBIDDEN)
 
-        doc_name = doc.original_filename
-        if doc.file:
-            try:
-                if os.path.isfile(doc.file.path):
-                    os.remove(doc.file.path)
-            except Exception:
-                pass
-        doc.delete()
-        return Response({'success': True, 'message': f'Document {doc_name} deleted.'})
+        is_staff, _, _, actor = resolve_staff_context(request)
+        if not is_staff:
+            policy = get_effective_retention_policy()
+            if not policy.allow_manual_deletion:
+                return Response({'error': 'Manual document deletion is disabled by current policy.'}, status=status.HTTP_403_FORBIDDEN)
+            actor = f"visitor:{doc.visitor_id}"
+
+        deleted_ok = delete_document_and_artifacts(doc, actor=actor, soft_fail=False)
+        if not deleted_ok:
+            return Response(
+                {'success': False, 'status': doc.status, 'error': 'Physical cleanup failed and was logged for retry.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        return Response({
+            'success': True,
+            'status': doc.status,
+            'deleted_at': doc.deleted_at.isoformat() if doc.deleted_at else None,
+            'message': 'Document permanently deleted.',
+        })
 
 
 class DeleteDocumentView(APIView):
-    """Deletes an uploaded document from the conversation."""
+    """Deletes an uploaded document via QR mobile upload session using lifecycle cleanup."""
 
     def delete(self, request, session_id, document_id):
         upload_session = get_object_or_404(MobileUploadSession, id=session_id)
@@ -304,17 +487,21 @@ class DeleteDocumentView(APIView):
         if not raw_token or hash_token(raw_token) != upload_session.token_hash:
             return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
 
-        doc = get_object_or_404(UploadedDocument, id=document_id, upload_session=upload_session)
-        doc_name = doc.original_filename
-        if doc.file:
-            try:
-                if os.path.isfile(doc.file.path):
-                    os.remove(doc.file.path)
-            except Exception:
-                pass
-        doc.delete()
+        policy = get_effective_retention_policy()
+        if not policy.allow_manual_deletion:
+            return Response({'error': 'Manual document deletion is disabled by policy.'}, status=status.HTTP_403_FORBIDDEN)
 
-        return Response({'success': True, 'message': f'Document {doc_name} deleted.'})
+        doc = get_object_or_404(UploadedDocument, id=document_id, upload_session=upload_session)
+        deleted_ok = delete_document_and_artifacts(doc, actor=f"visitor:{upload_session.visitor_id}", soft_fail=False)
+        if not deleted_ok:
+            return Response({'success': False, 'status': doc.status, 'error': 'Deletion failed.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        return Response({
+            'success': True,
+            'status': doc.status,
+            'deleted_at': doc.deleted_at.isoformat() if doc.deleted_at else None,
+            'message': 'Document deleted.',
+        })
 
 
 class RevokeSessionView(APIView):
@@ -331,12 +518,37 @@ class RevokeSessionView(APIView):
 
 
 class DownloadDocumentView(APIView):
-    """Secure authorized download of an uploaded document with ownership verification."""
+    """Secure authorized download enforcing ownership AND strict server-side expiration (E02-02)."""
 
     def get(self, request, document_id):
         doc = get_object_or_404(UploadedDocument, id=document_id)
         if not check_document_ownership(request, doc):
             return Response({'error': 'Unauthorized: You do not have permission to access or download this document.'}, status=status.HTTP_403_FORBIDDEN)
+
+        # Enforce server-side expiration immediately even before scheduled worker runs
+        if doc.is_expired:
+            if doc.status == 'active':
+                doc.status = 'expired'
+                doc.save(update_fields=['status', 'updated_at'])
+            return Response(
+                {
+                    'error': 'This temporary document has expired or been deleted and is no longer accessible.',
+                    'code': 'DOCUMENT_EXPIRED',
+                    'status': doc.status,
+                    'expires_at': doc.expires_at.isoformat() if doc.expires_at else None,
+                },
+                status=status.HTTP_410_GONE,
+            )
+
+        # Enforce clamped link expiry if optional exp query param provided
+        raw_exp = request.query_params.get('exp')
+        if raw_exp:
+            try:
+                exp_ts = int(raw_exp)
+                if exp_ts < int(timezone.now().timestamp()) or (doc.expires_at and exp_ts > int(doc.expires_at.timestamp())):
+                    return Response({'error': 'Download link has expired.', 'code': 'LINK_EXPIRED'}, status=status.HTTP_410_GONE)
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid expiration parameter.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not doc.file or not os.path.exists(doc.file.path):
             return Response({'error': 'File not found on server storage'}, status=status.HTTP_404_NOT_FOUND)
@@ -350,13 +562,13 @@ class DownloadDocumentView(APIView):
 
 
 class ConversationDocumentsView(APIView):
-    """Returns all ready and active uploaded documents for an authorized conversation."""
+    """Returns uploaded documents for an authorized conversation (omitting physically deleted text/files)."""
 
     def get(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
         if not check_conversation_ownership(request, conv):
             return Response({'error': 'Unauthorized: You do not have permission to view documents for this conversation.'}, status=status.HTTP_403_FORBIDDEN)
 
-        docs = conv.uploaded_documents.all()
+        docs = conv.uploaded_documents.exclude(status='deleted').order_by('created_at')
         return Response(UploadedDocumentSerializer(docs, many=True).data)
 

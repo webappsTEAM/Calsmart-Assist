@@ -51,7 +51,10 @@ Production requires copying `.env.production.example` to `.env` or `backend/.env
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://caldim_user:PASSWORD@db:5432/caldim_db` |
 | `REDIS_URL` | Redis connection string | `redis://redis:6379/0` |
 | `GEMINI_API_KEY` | Google Gemini API key | Production Google Cloud Service / API key. |
-| `STAFF_ACCESS_TOKEN` | Bearer token for Command Center | High-entropy random secret for staff authentication. |
+| `STAFF_API_KEY` | Optional service token (disabled by default) | Keep empty in production unless strictly needed; interactive staff use individual login tokens. |
+| `BACKGROUND_WORKER_MODE` | Chat queue & transcript job runner mode | **`external`** in production with `worker` service running. |
+| `OTP_SMS_PROVIDER` | Mobile SMS OTP gateway mode | `disabled` (Email OTP enforced) or `webhook` with `OTP_SMS_WEBHOOK_URL`. |
+| `EXTERNAL_RESEARCH_PROVIDER` | Live web research adapter | `disabled` unless an authorized search integration is enabled. |
 | `SESSION_COOKIE_SECURE`| Cookie transmission over HTTPS only | **`True`** |
 | `CSRF_COOKIE_SECURE` | CSRF cookie over HTTPS only | **`True`** |
 
@@ -83,11 +86,21 @@ docker compose up -d
 ```bash
 docker compose ps
 ```
-All containers (`caldim_db`, `caldim_redis`, `caldim_backend`, `caldim_frontend`) must report healthy/running status.
+All containers (`caldim_db`, `caldim_redis`, `caldim_backend`, `caldim_worker`, `caldim_frontend`) must report healthy/running status.
 
-### Step 4: Create Initial Staff Superuser
+### Step 4: Bootstrap Initial Staff Admin User
 ```bash
-docker compose exec backend python manage.py createsuperuser
+docker compose exec backend python manage.py seed_staff_user --username admin --role admin --email ops@caldimengg.in --full-name "CALDIM Ops Admin" --password "<STRONG_PASSWORD>"
+```
+
+### Step 5: Verify Background Worker & Document Retention Cleanup
+```bash
+# Inspect worker logs & DB heartbeat
+docker compose logs -f worker
+
+# Run an immediate manual retention cleanup sweep (dry-run or live)
+docker compose exec backend python manage.py cleanup_expired_documents --dry-run
+docker compose exec backend python manage.py cleanup_expired_documents
 ```
 
 ---
@@ -138,8 +151,13 @@ python scripts/restore_db.py caldim_db_backup_20261106_095012.sqlite3
 ```
 *Note: The script automatically takes a `.pre_restore.bak` snapshot of the active database before executing the restoration.*
 
-### 4.4 Automated Cron Schedule
-Add to system crontab (`crontab -e`):
+### 4.4 Automated Cron & Worker Schedule
+- `caldim_worker` (`python manage.py run_background_worker`) continuously runs:
+  - Leased FIFO conversation message execution + stale lease recovery (`recover_stale_leases()`).
+  - Consent-verified consultation transcript PDF email generation & bounded exponential SMTP retries.
+  - Server-side inactivity timeout sweeps (`close_inactive_sessions()`).
+  - Periodic expired temporary document physical purge (`cleanup_expired_visitor_documents`, every 5 minutes).
+Add database backup schedule to system crontab (`crontab -e`):
 ```cron
 # Daily database backup at 02:00 UTC
 0 2 * * * cd /opt/calsmart-assist && /usr/bin/python3 scripts/backup_db.py >> /var/log/caldim_backup.log 2>&1
@@ -198,5 +216,19 @@ tail -f backend/logs/app.log
 | `403 Forbidden` on Staff API | Invalid or missing `X-Staff-Token` | Verify `STAFF_ACCESS_TOKEN` in `backend/.env`. |
 | Slow or timeout AI responses | Gemini API latency or network bottleneck | Verify `GEMINI_API_KEY` validity; check `proxy_read_timeout` in Nginx (set to 180s). |
 | Database connection refused | Postgres container starting or misconfigured | Run `docker compose exec db pg_isready -U caldim_user`. Verify credentials in `DATABASE_URL`. |
-| Queue message processing stall | Transient worker exception | Check `app.log` for sequence errors; queue auto-releases lock after timeout. |
+| Queue message processing stall | Transient worker exception | Check `docker compose logs worker`; stale worker leases automatically recover via `recover_stale_leases()`. |
+| Temporary document still listed or `410 Gone` | Expected behavior after retention expiry (default 120h) | Verify `Admin -> Expo Config -> Upload Retention`; run `python manage.py cleanup_expired_documents` if manual sweep needed. |
+| Transcript report email shows `failed_permanent` | SMTP outage or rejected recipient | Verify Zoho SMTP credentials, check `SystemNotification` alerts, and click **Resend** under *Command Center -> Email & Notifications -> Transcript Jobs*. |
+
+---
+
+## 8. Product & Compliance Governance Sign-Off Checklist (Handover §5)
+
+Before opening live public traffic, confirm the product owner's sign-off on these configurable defaults:
+
+1. **Transcript Email Consent Default:** Default unchecked (`consent_email=False`) unless explicitly opted in during registration, Logout confirmation modal, or Privacy settings.
+2. **Inactivity Closure Policy:** Auto-closed inactive sessions only email transcript reports if the visitor already opted in prior to timing out (`send_report_email` omitted on `inactivity_timeout`).
+3. **Temporary Upload Retention Window:** Default `120` hours (`5 days`) prospective policy adjustable by Admin in *Expo Configuration*; manual deletion and automated cleanup physically purge stored files and `derived_artifacts`.
+4. **SMS OTP Delivery Mode:** `OTP_SMS_PROVIDER=disabled` in production until an SMS webhook gateway (`OTP_SMS_WEBHOOK_URL`) is provisioned; Email OTP remains mandatory in Registered access mode.
+5. **External Web Market Research:** `EXTERNAL_RESEARCH_PROVIDER=disabled` by default so external platforms are only shown as clearly labeled illustrative design patterns.
 

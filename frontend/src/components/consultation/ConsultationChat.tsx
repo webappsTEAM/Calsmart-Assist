@@ -11,7 +11,7 @@ import type {
   MessageAttachment,
   ConversationCompletionResult,
 } from '../../types';
-import { api, formatLocalTimestamp } from '../../services/api';
+import { api, formatExactExpiry, formatLocalTimestamp, formatRetentionCountdown } from '../../services/api';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
 import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
@@ -85,7 +85,10 @@ interface ConsultationChatProps {
   session: VisitorSession;
   conversationId: string;
   initialGreeting?: string;
+  expoName?: string;
+  brandName?: string;
   onResetSession: () => void;
+  onForceLogoutAfterErasure?: () => void;
   onSelectTab?: (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => void;
   onConversationChange?: (newConversationId: string) => void;
   onVisitorUpdated?: (updatedVisitor: Visitor) => void;
@@ -198,7 +201,10 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   session,
   conversationId: initialConversationId,
   initialGreeting,
+  expoName = 'CALDIM Exhibition',
+  brandName = 'CALDIM IntelliSolve AI',
   onResetSession,
+  onForceLogoutAfterErasure,
   onSelectTab,
   onConversationChange,
   onVisitorUpdated,
@@ -249,6 +255,16 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const [submittingFollowUpDecision, setSubmittingFollowUpDecision] = useState(false);
   const [completionResult, setCompletionResult] = useState<ConversationCompletionResult | null>(null);
   const [isCompleting, setIsCompleting] = useState(false);
+  const [uploadPolicy, setUploadPolicy] = useState<{
+    retention_hours: number;
+    retention_days: number;
+    notice_text: string;
+    max_upload_size_mb: number;
+  } | null>(null);
+  const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
+  const [privacyConsents, setPrivacyConsents] = useState<Record<string, boolean>>({});
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [privacyConfirmErase, setPrivacyConfirmErase] = useState(false);
 
   // Message interaction states
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -348,6 +364,20 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   useEffect(() => {
     setActiveConversationId(initialConversationId);
   }, [initialConversationId]);
+
+  useEffect(() => {
+    api.getUploadPolicy().then((p) => {
+      if (p) setUploadPolicy(p);
+    }).catch(() => {});
+    const tok = session?.session_token || session?.id;
+    if (tok && !visitor.email_masked) {
+      api.getVisitorProfile(tok).then((fresh) => {
+        if (fresh?.id) {
+          onVisitorUpdated?.({ ...visitor, ...fresh });
+        }
+      }).catch(() => {});
+    }
+  }, [session?.id]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     messagesEndRef.current?.scrollIntoView({ behavior });
@@ -1064,7 +1094,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
           <div className="hidden sm:flex flex-col min-w-0">
             <h1 className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
-              IntelliSolve AI
+              {brandName.replace(/^CALDIM\s+/i, '') || 'IntelliSolve AI'}
             </h1>
             <p className="text-[10.5px] sm:text-[11px] text-white/75 leading-tight truncate">
               Industrial Technology &amp; Operations Advisor
@@ -1076,7 +1106,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2.5 relative z-10 shrink-0">
           <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 border border-white/15 text-white text-xs font-medium">
             <Calendar className="w-3.5 h-3.5 text-[#7AE0BC]" />
-            <span>PSG Alumni Expo 2026</span>
+            <span>{session.expo_event_name || expoName}</span>
           </div>
 
           <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#135C46] border border-[#2D8D6F]/60 text-[#DDF5E8] text-[11px] font-semibold">
@@ -1109,7 +1139,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                 <div className="py-2.5 space-y-2 text-xs">
                   <div className="p-2.5 rounded-lg bg-[#F6F8F6] border border-[#E5EAE6]">
                     <div className="font-semibold text-[#191D1B]">
-                      PSG Alumni Expo 2026 Live Session
+                      {session.expo_event_name || expoName} Live Session
                     </div>
                     <div className="text-[11px] text-[#5E6763] mt-0.5">
                       Session Day {session.expo_day_number || 1} active for {visitor.company_name}.
@@ -1282,6 +1312,26 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                 )}
 
                 <div className="h-px bg-[#EEF1EE] my-1" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileDropdownOpen(false);
+                    setPrivacyConfirmErase(false);
+                    setIsPrivacyModalOpen(true);
+                    api.getPrivacyConsents().then((res) => {
+                      const map: Record<string, boolean> = {};
+                      for (const c of res?.consents || []) {
+                        map[c.consent_type] = Boolean(c.is_granted);
+                      }
+                      setPrivacyConsents(map);
+                    }).catch(() => {});
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#191D1B] hover:bg-[#F3F6F3] rounded-lg text-left cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4 text-[#126D65]" />
+                  <span>Privacy &amp; Data Rights</span>
+                </button>
 
                 <button
                   type="button"
@@ -2152,9 +2202,18 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
               {/* Collapsible Conversation Files Drawer */}
               {isFilesDrawerOpen && attachedDocuments.length > 0 && (
-                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DDE2DE] flex flex-wrap gap-2 max-h-36 overflow-y-auto">
+                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DDE2DE] space-y-2 max-h-44 overflow-y-auto">
+                  {uploadPolicy?.notice_text && (
+                    <div className="text-[10.5px] text-[#4E5954] bg-white border border-[#DCE6E0] rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-[#126D65] shrink-0" />
+                      <span>{uploadPolicy.notice_text}</span>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
                   {attachedDocuments.map((doc) => {
                     const isImg = isImageAttachment(doc);
+                    const expiryInfo = formatRetentionCountdown(doc.expires_at, doc.remaining_seconds, doc.status);
+                    const exactExp = formatExactExpiry(doc.expires_at);
                     return (
                       <div
                         key={doc.id}
@@ -2165,9 +2224,20 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                         ) : (
                           <FileText className="w-3.5 h-3.5 text-[#0B3D2E] shrink-0" />
                         )}
-                        <span className="max-w-[150px] truncate font-medium text-[#191D1B]">
-                          {doc.original_filename}
-                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="max-w-[140px] truncate font-medium text-[#191D1B]">
+                              {doc.original_filename}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#E8F2F0] text-[#0B3D2E] text-[9.5px] font-semibold shrink-0">
+                              Temporary Storage
+                            </span>
+                          </div>
+                          <div className={`text-[10px] ${expiryInfo.isExpired ? 'text-rose-700 font-semibold' : 'text-[#5E6763]'}`}>
+                            {doc.file_size_formatted} • {doc.processing_status === 'ready' ? 'Ready' : doc.processing_status} • {expiryInfo.label}
+                            {exactExp ? ` • Deletes ${exactExp}` : ''}
+                          </div>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleOpenAttachmentPreview(doc, attachedDocuments)}
@@ -2189,6 +2259,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
 
@@ -2262,9 +2333,13 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   </button>
 
                   {isAttachmentMenuOpen && (
-                    <div className="absolute left-0 bottom-13 w-68 bg-white border border-[#DDE2DE] rounded-xl shadow-xl p-2 z-40">
+                    <div className="absolute left-0 bottom-13 w-76 bg-white border border-[#DDE2DE] rounded-xl shadow-xl p-2 z-40">
                       <div className="text-[10.5px] font-bold text-[#68716D] px-2.5 py-1 uppercase tracking-wider">
                         Attach to Consultation
+                      </div>
+                      <div className="mx-1.5 mb-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4F8F5] border border-[#DCE8E1] text-[10.5px] text-[#355248] leading-snug">
+                        {uploadPolicy?.notice_text ||
+                          'Your uploaded documents are temporarily stored for five days and will be automatically deleted after the retention period.'}
                       </div>
                       <button
                         type="button"
@@ -2496,6 +2571,118 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
             });
           }}
         />
+      )}
+
+      {isPrivacyModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-[#DDE2DE] rounded-2xl shadow-2xl overflow-hidden text-[#191D1B]">
+            <div className="px-5 py-4 bg-[#0B3D2E] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#7AE0BC]" />
+                <h3 className="text-sm font-bold">Privacy &amp; Data Rights</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPrivacyModalOpen(false)}
+                className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-[#F4F8F5] border border-[#D4E4DC] text-[#355248] leading-relaxed">
+                {uploadPolicy?.notice_text ||
+                  'Uploaded documents are stored temporarily for up to 5 days (120 hours) and automatically purged upon expiry.'}
+              </div>
+
+              {visitor.visitor_mode !== 'anonymous' && (
+                <div className="space-y-2.5">
+                  <div className="font-bold text-[11px] uppercase tracking-wider text-[#5E6763]">
+                    Consent Preferences
+                  </div>
+                  {(
+                    [
+                      ['email_summary', 'Email consultation transcript & summary reports'],
+                      ['followup_contact', 'CALDIM specialist follow-up outreach'],
+                      ['marketing', 'Product release notifications'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-lg border border-[#E5EAE6] hover:bg-[#F8FAF8] cursor-pointer"
+                    >
+                      <span className="text-[#191D1B]">{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(privacyConsents[key])}
+                        disabled={privacyBusy}
+                        onChange={async (e) => {
+                          const nextVal = e.target.checked;
+                          try {
+                            setPrivacyBusy(true);
+                            await api.updatePrivacyConsent(key, nextVal);
+                            setPrivacyConsents((prev) => ({ ...prev, [key]: nextVal }));
+                            if (key === 'email_summary') {
+                              onVisitorUpdated?.({ ...visitor, has_email_summary_consent: nextVal });
+                            }
+                          } finally {
+                            setPrivacyBusy(false);
+                          }
+                        }}
+                        className="rounded border-[#9CB8AC] text-[#126D65]"
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#E5EAE6] space-y-2">
+                <div className="font-bold text-[11px] uppercase tracking-wider text-rose-700">
+                  Data Erasure Request (DPDP)
+                </div>
+                <p className="text-[11px] text-[#5E6763]">
+                  Anonymize your visitor identity, purge uploaded files immediately, and end your session. Previously dispatched emails cannot be recalled.
+                </p>
+                {!privacyConfirmErase ? (
+                  <button
+                    type="button"
+                    onClick={() => setPrivacyConfirmErase(true)}
+                    className="w-full py-2 px-3 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
+                  >
+                    Erase My Data &amp; End Session
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={privacyBusy}
+                      onClick={async () => {
+                        try {
+                          setPrivacyBusy(true);
+                          await api.submitErasureRequest('Visitor requested self-service erasure in consultation');
+                          setIsPrivacyModalOpen(false);
+                          onForceLogoutAfterErasure?.();
+                        } finally {
+                          setPrivacyBusy(false);
+                        }
+                      }}
+                      className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                    >
+                      {privacyBusy ? 'Erasing...' : 'Confirm Permanent Erasure'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrivacyConfirmErase(false)}
+                      className="py-2 px-3 rounded-xl border border-[#DDE2DE] text-[#4E5954] font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {isFollowUpModalOpen && (

@@ -22,7 +22,7 @@ import { api, formatLocalTimestamp } from '../../services/api';
 import type { CommandCenterEmail } from '../../types';
 
 export const CommandCenterEmails: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'audit' | 'templates'>('audit');
+  const [activeTab, setActiveTab] = useState<'audit' | 'transcripts' | 'templates'>('audit');
 
   // Email Audit State
   const [emails, setEmails] = useState<CommandCenterEmail[]>([]);
@@ -32,6 +32,12 @@ export const CommandCenterEmails: React.FC = () => {
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [retrySuccessId, setRetrySuccessId] = useState<string | null>(null);
   const [selectedEmail, setSelectedEmail] = useState<CommandCenterEmail | null>(null);
+
+  // Transcript Report Jobs State
+  const [transcriptJobs, setTranscriptJobs] = useState<any[]>([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [resendingJobId, setResendingJobId] = useState<string | null>(null);
+  const [jobNotice, setJobNotice] = useState<string | null>(null);
 
   // Template Management State
   const [templates, setTemplates] = useState<any[]>([]);
@@ -50,8 +56,36 @@ export const CommandCenterEmails: React.FC = () => {
   useEffect(() => {
     if (activeTab === 'templates') {
       loadTemplates();
+    } else if (activeTab === 'transcripts') {
+      loadTranscriptJobs();
     }
   }, [activeTab]);
+
+  const loadTranscriptJobs = async () => {
+    try {
+      setJobsLoading(true);
+      const res = await api.getTranscriptJobs();
+      setTranscriptJobs(res?.results || []);
+    } catch (e) {
+      console.error('Failed to load transcript jobs:', e);
+    } finally {
+      setJobsLoading(false);
+    }
+  };
+
+  const handleResendTranscriptJob = async (jobId: string) => {
+    try {
+      setResendingJobId(jobId);
+      setJobNotice(null);
+      const res = await api.resendTranscriptJob(jobId);
+      setJobNotice(res?.success ? 'Transcript email resent successfully.' : `Resend outcome: ${res?.status || 'queued'}`);
+      await loadTranscriptJobs();
+    } catch (e: any) {
+      setJobNotice(e?.message || 'Failed to resend transcript email.');
+    } finally {
+      setResendingJobId(null);
+    }
+  };
 
   const loadEmails = async () => {
     try {
@@ -154,6 +188,16 @@ export const CommandCenterEmails: React.FC = () => {
                 }`}
               >
                 Dispatch Audit Log
+              </button>
+              <button
+                onClick={() => setActiveTab('transcripts')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                  activeTab === 'transcripts'
+                    ? 'bg-white text-[#191D1B] shadow-2xs'
+                    : 'text-[#68716D] hover:text-[#191D1B]'
+                }`}
+              >
+                Consultation Reports
               </button>
               <button
                 onClick={() => setActiveTab('templates')}
@@ -278,6 +322,111 @@ export const CommandCenterEmails: React.FC = () => {
                     <tr>
                       <td colSpan={5} className="text-center py-8 text-xs text-[#8E9893]">
                         No email delivery records found matching your filter criteria.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 1B: Post-Consultation PDF Transcript Delivery Jobs */}
+        {activeTab === 'transcripts' && (
+          <div className="space-y-4 pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs text-[#68716D]">
+                Consent-verified consultation transcript PDF email queue, retry attempts, and audited staff resend controls.
+              </div>
+              <button
+                type="button"
+                onClick={loadTranscriptJobs}
+                className="px-3 py-1.5 rounded-lg border border-[#DDE2DE] hover:bg-[#F7F7F4] text-xs font-semibold text-[#191D1B] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCw className={`w-3.5 h-3.5 text-[#126D65] ${jobsLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {jobNotice && (
+              <div className="p-2.5 rounded-lg bg-[#E9F5EE] border border-[#C3E1D1] text-xs text-[#0B3D2E] font-medium">
+                {jobNotice}
+              </div>
+            )}
+
+            <div className="overflow-x-auto border border-[#DDE2DE] rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F7F7F4] text-[#68716D] font-bold uppercase tracking-wider text-[10px] border-b border-[#DDE2DE]">
+                  <tr>
+                    <th className="p-3">Visitor &amp; Ref</th>
+                    <th className="p-3">Recipient Email</th>
+                    <th className="p-3">Report Gen / Email Status</th>
+                    <th className="p-3">Retries</th>
+                    <th className="p-3">Created / Sent Date</th>
+                    <th className="p-3">Failure Reason</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#DDE2DE]">
+                  {transcriptJobs.map((job) => (
+                    <tr key={job.id} className="hover:bg-[#F7F7F4]/50">
+                      <td className="p-3">
+                        <div className="font-bold text-[#191D1B]">{job.visitor_name}</div>
+                        <div className="font-mono text-[10.5px] text-[#126D65]">{job.consultation_reference || '—'}</div>
+                      </td>
+                      <td className="p-3 font-mono text-[11px] text-[#191D1B]">
+                        {job.recipient_email}
+                      </td>
+                      <td className="p-3 space-y-1">
+                        <div>
+                          <span className="text-[10px] text-[#68716D] mr-1">Report:</span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#F0F2EF] text-[#191D1B] border border-[#DDE2DE]">
+                            {job.report_generation_status || 'pending'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-[#68716D] mr-1">Email:</span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold inline-block ${
+                            job.status === 'sent' || job.status === 'accepted_by_provider' ? 'bg-[#E8F8F0] text-emerald-800 border border-emerald-200' :
+                            job.status === 'failed' || job.status === 'bounced' || job.status === 'cancelled' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
+                            'bg-amber-50 text-amber-800 border border-amber-200'
+                          }`}>
+                            {job.email_delivery_status || job.status}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="p-3 text-[11px] font-mono text-[#191D1B]">
+                        {job.attempt_count ?? 0} / {job.max_attempts ?? 4}
+                        {job.has_pending_ai_turns && (
+                          <span className="block text-[10px] text-amber-700 font-sans">Pending turn noted</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-[11px] text-[#68716D]">
+                        <div>Created: {job.created_at ? formatLocalTimestamp(job.created_at) : '—'}</div>
+                        <div>Sent: {job.sent_at ? formatLocalTimestamp(job.sent_at) : '—'}</div>
+                      </td>
+                      <td className="p-3 text-[11px] text-rose-700 max-w-[180px] truncate" title={job.last_error || job.report_error || ''}>
+                        {job.last_error || job.report_error || '—'}
+                      </td>
+                      <td className="p-3 text-right">
+                        {job.status !== 'cancelled' && (
+                          <button
+                            type="button"
+                            onClick={() => handleResendTranscriptJob(job.id)}
+                            disabled={resendingJobId === job.id}
+                            className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#126D65] hover:bg-[#104E49] text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCw className={`w-3 h-3 ${resendingJobId === job.id ? 'animate-spin' : ''}`} />
+                            <span>{resendingJobId === job.id ? 'Sending...' : 'Resend'}</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {transcriptJobs.length === 0 && !jobsLoading && (
+                    <tr>
+                      <td colSpan={7} className="text-center py-8 text-xs text-[#8E9893]">
+                        No consultation report jobs recorded yet.
                       </td>
                     </tr>
                   )}

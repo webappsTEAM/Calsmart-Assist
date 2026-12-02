@@ -1,10 +1,13 @@
 from rest_framework import serializers
 from apps.uploads.models import MobileUploadSession, UploadedDocument
 
+
 class UploadedDocumentSerializer(serializers.ModelSerializer):
     download_url = serializers.SerializerMethodField()
     file_size_formatted = serializers.SerializerMethodField()
     is_image = serializers.BooleanField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+    remaining_seconds = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = UploadedDocument
@@ -21,9 +24,17 @@ class UploadedDocumentSerializer(serializers.ModelSerializer):
             'text_summary',
             'extracted_text',
             'error_message',
+            'storage_type',
+            'uploaded_at',
+            'expires_at',
+            'status',
+            'is_expired',
+            'remaining_seconds',
+            'deleted_at',
+            'retention_policy_version',
             'created_at',
             'processed_at',
-            'download_url'
+            'download_url',
         ]
 
     def get_download_url(self, obj):
@@ -55,6 +66,5 @@ class MobileUploadSessionSerializer(serializers.ModelSerializer):
             'visitor_name',
             'company_name',
             'documents',
-            'created_at'
+            'created_at',
         ]
-

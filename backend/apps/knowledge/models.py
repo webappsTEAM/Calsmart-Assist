@@ -32,9 +32,32 @@ class KnowledgeDocument(BaseModel):
     raw_text = models.TextField(blank=True, default='')
     uploaded_by = models.CharField(max_length=150, blank=True, default='Admin')
     approved_by = models.CharField(max_length=150, blank=True, default='')
+    version = models.PositiveIntegerField(default=1)
+    submitted_by = models.CharField(max_length=150, blank=True, default='')
+    reviewed_by = models.CharField(max_length=150, blank=True, default='')
+    review_notes = models.TextField(blank=True, default='')
+    published_at = models.DateTimeField(null=True, blank=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.title} [{self.source_type}] ({self.status})"
+
+
+class KnowledgeRevision(BaseModel):
+    document = models.ForeignKey(KnowledgeDocument, on_delete=models.CASCADE, related_name='revisions')
+    version = models.PositiveIntegerField(default=1)
+    action = models.CharField(max_length=40)
+    actor = models.CharField(max_length=150)
+    from_status = models.CharField(max_length=30, blank=True, default='')
+    to_status = models.CharField(max_length=30)
+    notes = models.TextField(blank=True, default='')
+    content_checksum = models.CharField(max_length=64, blank=True, default='')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.document.title} v{self.version}: {self.action}"
 
 class KnowledgeChunk(BaseModel):
     document = models.ForeignKey(KnowledgeDocument, on_delete=models.CASCADE, related_name='chunks')

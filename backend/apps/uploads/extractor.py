@@ -59,16 +59,36 @@ def validate_file_content(file_obj, filename: str) -> Tuple[bool, str, str]:
         if not (header.startswith(b'RIFF') and b'WEBP' in header):
             return False, "Corrupt or invalid WebP image.", ext
 
-    # Deep verification for images using PIL
+    # Deep verification for images (prevent decompression bombs) and OpenXML zip packages (prevent zip-bombs/executables)
     if ext in ['.png', '.jpg', '.jpeg', '.webp']:
         try:
+            Image.MAX_IMAGE_PIXELS = 40_000_000
             file_obj.seek(0)
             with Image.open(file_obj) as img:
                 img.verify()
             file_obj.seek(0)
         except Exception as e:
             file_obj.seek(0)
-            return False, f"Corrupted or unreadable image file ({ext.upper()}): {str(e)}", ext
+            return False, f"Corrupted or unsafe image file ({ext.upper()}): {str(e)}", ext
+    elif ext in ['.docx', '.xlsx', '.pptx']:
+        import zipfile
+        try:
+            file_obj.seek(0)
+            with zipfile.ZipFile(file_obj, 'r') as zf:
+                total_uncompressed = 0
+                for info in zf.infolist():
+                    lower_member = info.filename.lower()
+                    if '..' in lower_member or lower_member.startswith(('/', '\\')):
+                        return False, "Unsafe archive path detected in document.", ext
+                    if lower_member.endswith(('.exe', '.bat', '.cmd', '.sh', '.ps1', '.vbs', 'vbaproject.bin', '.dll')):
+                        return False, "Executable or macro payload detected and rejected.", ext
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > 150 * 1024 * 1024:
+                        return False, "Archive exceeds safe uncompressed size limit.", ext
+            file_obj.seek(0)
+        except zipfile.BadZipFile:
+            file_obj.seek(0)
+            return False, f"Malformed Office package '{ext}'.", ext
 
     return True, "", ext
 

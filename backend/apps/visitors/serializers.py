@@ -34,6 +34,6 @@ class VisitorRegistrationSerializer(serializers.Serializer):
     mobile = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
     email = serializers.EmailField()
     consent_storage = serializers.BooleanField(default=True)
-    consent_email = serializers.BooleanField(default=True)
+    consent_email = serializers.BooleanField(default=False)
     consent_marketing = serializers.BooleanField(default=False)
 

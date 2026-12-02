@@ -2,6 +2,7 @@ import logging
 import threading
 import time
 from datetime import timedelta
+from django.conf import settings
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import Q
@@ -133,10 +134,47 @@ class ConversationQueueService:
                 idempotency_key=idempotency_key or f"{conv.id}:{seq}"
             )
 
-        # Trigger background queue worker if enabled
-        if trigger_worker:
+        # Trigger background queue worker ONLY in inline dev/test mode; external supervised worker claims durably in production
+        worker_mode = getattr(settings, 'BACKGROUND_WORKER_MODE', 'inline')
+        if trigger_worker and worker_mode == 'inline':
             self.trigger_worker_async(str(conversation.id))
         return queued_item
+
+    def recover_stale_leases(self) -> int:
+        """Re-queues processing items whose worker lease expired (crash/restart recovery for G06)."""
+        now = timezone.now()
+        return QueuedMessage.objects.filter(
+            status='processing',
+            lease_expires_at__isnull=False,
+            lease_expires_at__lt=now,
+        ).update(status='queued', worker_id='', lease_expires_at=None, updated_at=now)
+
+    def claim_and_process_next_conversation(self, worker_id: str = 'worker-default') -> bool:
+        """Claims the oldest ready conversation queue item with a durable lease and processes the conversation FIFO."""
+        self.recover_stale_leases()
+        now = timezone.now()
+        next_item = (
+            QueuedMessage.objects.filter(
+                Q(status__in=['pending', 'queued'])
+                & (Q(next_retry_at__isnull=True) | Q(next_retry_at__lte=now))
+            )
+            .order_by('created_at', 'sequence_number')
+            .first()
+        )
+        if not next_item:
+            return False
+
+        lease_until = now + timedelta(seconds=120)
+        with transaction.atomic():
+            claimed = QueuedMessage.objects.filter(
+                id=next_item.id,
+                status__in=['pending', 'queued'],
+            ).update(status='processing', worker_id=worker_id, lease_expires_at=lease_until, updated_at=now)
+        if not claimed:
+            return False
+
+        self.process_conversation_queue(str(next_item.conversation_id), worker_id=worker_id)
+        return True
 
     def trigger_worker_async(self, conversation_id: str):
         """Dispatches sequential processing for a conversation in a separate background thread."""
@@ -148,9 +186,9 @@ class ConversationQueueService:
         )
         thread.start()
 
-    def process_conversation_queue(self, conversation_id: str):
+    def process_conversation_queue(self, conversation_id: str, worker_id: str = 'inline'):
         """
-        Strict FIFO processor for a specific conversation.
+        Strict FIFO processor for a specific conversation with durable lease extension.
         Serializes execution so multiple messages in the same conversation never run concurrently.
         """
         conv_lock = get_conversation_lock(conversation_id)
@@ -178,8 +216,7 @@ class ConversationQueueService:
                                 conversation_id=conversation_id,
                                 status__in=['pending', 'queued', 'processing']
                             )
-                            .exclude(status='completed')
-                            .exclude(status='failed')
+                            .exclude(status__in=['completed', 'failed', 'dead_letter', 'cancelled'])
                             .order_by('sequence_number')
                             .first()
                         )
@@ -195,11 +232,13 @@ class ConversationQueueService:
                     safe_db_op(lambda: Conversation.objects.filter(id=conversation_id).update(is_processing_turn=False))
                     break
 
-                # 2. Mark processing
+                # 2. Claim/renew lease & mark processing
                 item.status = 'processing'
+                item.worker_id = worker_id
+                item.lease_expires_at = timezone.now() + timedelta(seconds=120)
                 if not item.started_at:
                     item.started_at = timezone.now()
-                safe_db_op(lambda: item.save(update_fields=['status', 'started_at', 'updated_at']))
+                safe_db_op(lambda: item.save(update_fields=['status', 'worker_id', 'lease_expires_at', 'started_at', 'updated_at']))
                 safe_db_op(lambda: Conversation.objects.filter(id=conversation_id).update(is_processing_turn=True))
 
                 # 3. Verify and wait for any uploaded attachments referenced

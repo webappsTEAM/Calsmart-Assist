@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 from django.contrib.auth.models import User
 from apps.core.models import BaseModel
 from apps.visitors.models import Visitor
@@ -106,7 +107,10 @@ class ExportAuditLog(BaseModel):
 
 class KioskConfig(BaseModel):
     kiosk_identifier = models.CharField(max_length=100, default='KIOSK-HALL-1-A', unique=True)
+    brand_name = models.CharField(max_length=120, default='CALDIM IntelliSolve AI')
+    support_email = models.EmailField(default='support@caldimengg.in')
     idle_timeout_seconds = models.IntegerField(default=60)
+    idle_countdown_seconds = models.IntegerField(default=15)
     session_reset_seconds = models.IntegerField(default=120)
     auto_cleanup_visitor = models.BooleanField(default=True)
     qr_upload_enabled = models.BooleanField(default=True)
@@ -118,6 +122,47 @@ class KioskConfig(BaseModel):
 
     def __str__(self):
         return f"{self.kiosk_identifier} (Idle: {self.idle_timeout_seconds}s)"
+
+
+class StaffSession(BaseModel):
+    staff_assignment = models.ForeignKey(StaffAssignment, on_delete=models.CASCADE, related_name='sessions')
+    token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def is_valid(self) -> bool:
+        if self.revoked_at is not None or not self.is_active:
+            return False
+        return timezone.now() < self.expires_at
+
+    def revoke(self):
+        self.revoked_at = timezone.now()
+        self.is_active = False
+        self.save(update_fields=['revoked_at', 'is_active', 'updated_at'])
+
+    def __str__(self):
+        return f"StaffSession({self.staff_assignment.user.username}, active={self.is_valid})"
+
+
+class QueueWorkerHeartbeat(BaseModel):
+    worker_id = models.CharField(max_length=100, unique=True)
+    last_seen_at = models.DateTimeField(auto_now=True, db_index=True)
+    pid = models.IntegerField(default=0)
+    status = models.CharField(max_length=30, default='idle')
+    notes = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        ordering = ['-last_seen_at']
+
+    def __str__(self):
+        return f"{self.worker_id} [{self.status}]"
 
 
 class ApiLimitConfig(BaseModel):

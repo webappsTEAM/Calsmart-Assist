@@ -3,6 +3,7 @@ import re
 from datetime import date, datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.contrib.auth.hashers import make_password
 from django.core import mail
 from django.core.cache import cache
@@ -17,6 +18,8 @@ from apps.expo.models import (
     VisitorRegistration,
 )
 from apps.sessions_app.models import VisitorSession
+from apps.staff.auth_views import issue_staff_session_for_user
+from apps.staff.models import StaffAssignment
 from apps.visitors.models import Visitor, VisitorIdentity
 
 
@@ -24,8 +27,17 @@ class RegisteredOtpAuthenticationTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = Client()
+        self.admin_user = User.objects.create_user(
+            username='expo_admin',
+            email='expo.admin@caldim.local',
+            password='StrongPassword!2026',
+            is_staff=True,
+            is_superuser=True,
+        )
+        StaffAssignment.objects.create(user=self.admin_user, role='admin')
+        staff_token, _ = issue_staff_session_for_user(self.admin_user)
         self.staff_headers = {
-            'HTTP_X_STAFF_TOKEN': getattr(settings, 'STAFF_API_KEY', 'caldim-staff-expo-2026')
+            'HTTP_X_STAFF_TOKEN': staff_token
         }
         self.event = ExpoEvent.objects.create(
             name='Test Industrial Expo',

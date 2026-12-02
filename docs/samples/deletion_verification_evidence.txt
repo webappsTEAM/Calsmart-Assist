@@ -1,0 +1,11 @@
+=== AUTOMATED 5-DAY DOCUMENT & REPORT EXPIRY VERIFICATION ===
+Retention Policy Hours: 120 (5.0 days)
+Mandatory Auto Cleanup Enabled: True
+Active Document Retained: chennai_warehouse_sop.txt (status=active, expires_at=2026-12-01 05:57:04.702370+00:00)
+Expired Document Tested: expired_gate_pass_sample.txt
+Disk File Existed Before Cleanup: True
+Cleanup Job Output: {"claimed": 1, "deleted": 1, "failed": 0}
+Expired Document DB Status After Cleanup: deleted (deleted_at=2026-11-26 05:57:06.832768+00:00)
+Disk File Exists After Cleanup: False
+Expired Report Snapshots Purged: 1
+Report JSON Cleared After Report Expiry: True

@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   RefreshCw
 } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, formatExactExpiry, formatRetentionCountdown } from '../../services/api';
 import type { UploadedDocument } from '../../types';
 
 interface MobileUploadModalProps {
@@ -42,10 +42,14 @@ export const MobileUploadModal: React.FC<MobileUploadModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
   const [revoking, setRevoking] = useState<boolean>(false);
+  const [retentionNotice, setRetentionNotice] = useState<string>('');
 
   useEffect(() => {
     if (isOpen) {
       initSession();
+      api.getUploadPolicy().then((p) => {
+        if (p?.notice_text) setRetentionNotice(p.notice_text);
+      }).catch(() => {});
     } else {
       // Clear state when closed
       setSessionId(null);
@@ -253,6 +257,9 @@ export const MobileUploadModal: React.FC<MobileUploadModalProps> = ({
                   <li>Select files (PDF, DOCX, XLSX, images up to 25 MB).</li>
                   <li>Uploaded files instantly link to this consultation.</li>
                 </ol>
+                <div className="p-2.5 rounded-lg bg-[#F4F8F5] border border-[#DCE8E1] text-[11px] text-[#355248] leading-snug">
+                  {retentionNotice || 'Your uploaded documents are temporarily stored for five days and will be automatically deleted after the retention period.'}
+                </div>
               </div>
 
               {/* Synchronized Document Feed */}
@@ -274,19 +281,28 @@ export const MobileUploadModal: React.FC<MobileUploadModalProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                    {documents.map((doc) => (
+                    {documents.map((doc) => {
+                      const expiry = formatRetentionCountdown(doc.expires_at, doc.remaining_seconds, doc.status);
+                      const exactExp = formatExactExpiry(doc.expires_at);
+                      return (
                       <div 
                         key={doc.id}
                         className="flex items-center justify-between p-2.5 rounded-lg bg-[#F7F7F4] border border-[#DDE2DE] text-xs"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           {getFileIcon(doc.file_extension)}
-                          <div className="truncate">
-                            <div className="font-semibold text-[#191D1B] truncate max-w-[180px]">
-                              {doc.original_filename}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-[#191D1B] truncate max-w-[140px]">
+                                {doc.original_filename}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#E8F2F0] text-[#0B3D2E] text-[9.5px] font-semibold shrink-0">
+                                Temporary Storage
+                              </span>
                             </div>
-                            <div className="text-[10px] text-[#68716D]">
-                              {doc.file_size_formatted} • {doc.processing_status === 'ready' ? 'Ready for AI' : doc.processing_status}
+                            <div className="text-[10px] text-[#68716D] mt-0.5">
+                              {doc.file_size_formatted} • {doc.processing_status === 'ready' ? 'Ready for AI' : doc.processing_status} • <span className={expiry.isExpired ? 'text-rose-700 font-semibold' : ''}>{expiry.label}</span>
+                              {exactExp ? ` • Deletes ${exactExp}` : ''}
                             </div>
                           </div>
                         </div>
@@ -299,7 +315,8 @@ export const MobileUploadModal: React.FC<MobileUploadModalProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

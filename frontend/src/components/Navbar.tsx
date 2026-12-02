@@ -260,7 +260,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="p-6 text-center text-xs text-[#5E6763]">
                     {isAdminView
                       ? 'No operational alerts at this time.'
-                      : `PSG Alumni Expo 2026 — Day ${expoDayNumber} active.`}
+                      : `${expoName} — Day ${expoDayNumber} active.`}
                   </div>
                 ) : (
                   notifications.map((n) => (

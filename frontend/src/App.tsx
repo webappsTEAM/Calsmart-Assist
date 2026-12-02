@@ -4,14 +4,16 @@ import { ProductShowcase } from './components/showcase/ProductShowcase';
 import { RegistrationModal } from './components/consultation/RegistrationModal';
 import { ReturningVisitorModal } from './components/consultation/ReturningVisitorModal';
 import { ConsultationChat } from './components/consultation/ConsultationChat';
+import { LogoutModal } from './components/consultation/LogoutModal';
 import { StaffDashboard } from './components/dashboard/StaffDashboard';
+import { StaffAuthGate } from './components/dashboard/StaffAuthGate';
 import { KnowledgeAdmin } from './components/admin/KnowledgeAdmin';
 import { InactivityModal } from './components/InactivityModal';
 import { MobileUploadPage } from './components/mobile/MobileUploadPage';
 import { QrEntryPage } from './components/mobile/QrEntryPage';
-import { Visitor, VisitorSession } from './types';
+import { PublicAccessConfigData, Visitor, VisitorSession } from './types';
 import { api } from './services/api';
-import { QrCode, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, QrCode, RefreshCw, X } from 'lucide-react';
 
 export const App: React.FC = () => {
   // Direct mobile QR upload view
@@ -43,6 +45,29 @@ export const App: React.FC = () => {
   } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrStatusText, setQrStatusText] = useState('Waiting for mobile scan...');
+  const [publicConfig, setPublicConfig] = useState<PublicAccessConfigData | null>(null);
+  const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
+  const [logoutNotice, setLogoutNotice] = useState<string | null>(null);
+
+  const idleTimeoutSeconds = publicConfig?.kiosk?.idle_timeout_seconds || 60;
+  const idleCountdownDefault = publicConfig?.kiosk?.idle_countdown_seconds || 15;
+  const dynamicBrandName = publicConfig?.kiosk?.brand_name || 'CALDIM IntelliSolve AI';
+  const dynamicEventName =
+    publicConfig?.event?.name || activeSession?.expo_event_name || 'CALDIM Exhibition';
+  const dynamicDayNumber =
+    activeSession?.expo_day_number || publicConfig?.event?.current_day_number || 1;
+
+  // Fetch public access configuration, dynamic branding & kiosk timers (H04)
+  useEffect(() => {
+    api
+      .getPublicAccessConfig()
+      .then((cfg) => {
+        if (cfg) {
+          setPublicConfig(cfg);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Restore session from localStorage on initial mount / refresh (Test C)
   useEffect(() => {
@@ -82,7 +107,7 @@ export const App: React.FC = () => {
       lastActivityTime.current = Date.now();
       if (showInactivityWarning) {
         setShowInactivityWarning(false);
-        setInactivityCountdown(15);
+        setInactivityCountdown(idleCountdownDefault);
       }
     };
 
@@ -95,7 +120,8 @@ export const App: React.FC = () => {
     timerRef.current = setInterval(() => {
       if (currentTab === 'consultation' && activeVisitor) {
         const idleSeconds = (Date.now() - lastActivityTime.current) / 1000;
-        if (idleSeconds >= 60 && !showInactivityWarning) {
+        if (idleSeconds >= idleTimeoutSeconds && !showInactivityWarning) {
+          setInactivityCountdown(idleCountdownDefault);
           setShowInactivityWarning(true);
         }
       }
@@ -108,7 +134,7 @@ export const App: React.FC = () => {
       window.removeEventListener('click', handleActivity);
       clearInterval(timerRef.current);
     };
-  }, [currentTab, activeVisitor, showInactivityWarning]);
+  }, [currentTab, activeVisitor, showInactivityWarning, idleTimeoutSeconds, idleCountdownDefault]);
 
   // Countdown timer when warning modal is open
   useEffect(() => {
@@ -117,21 +143,30 @@ export const App: React.FC = () => {
       countdownInterval = setInterval(() => {
         setInactivityCountdown(prev => {
           if (prev <= 1) {
-            handleResetKiosk();
+            executeSessionEndAndReset({ closureReason: 'inactivity_timeout' });
             setShowInactivityWarning(false);
-            return 15;
+            return idleCountdownDefault;
           }
           return prev - 1;
         });
       }, 1000);
     }
     return () => clearInterval(countdownInterval);
-  }, [showInactivityWarning]);
+  }, [showInactivityWarning, idleCountdownDefault]);
 
-  const handleResetKiosk = async () => {
-    if (activeSession) {
+  const executeSessionEndAndReset = async (options?: {
+    sendReportEmail?: boolean;
+    closureReason?: string;
+    skipApiEnd?: boolean;
+  }) => {
+    let reportStatus: string | undefined;
+    if (activeSession && !options?.skipApiEnd) {
       try {
-        await api.endSession(activeSession.id);
+        const res = await api.endSession(activeSession.id, {
+          sendReportEmail: options?.sendReportEmail,
+          closureReason: options?.closureReason || 'visitor_logout',
+        });
+        reportStatus = res?.report_status;
       } catch (e) {
         console.error(e);
       }
@@ -141,6 +176,7 @@ export const App: React.FC = () => {
     setActiveConversationId(null);
     setInitialGreeting('');
     setShowInactivityWarning(false);
+    setIsLogoutModalOpen(false);
     setCurrentTab('showcase');
     api.setSessionToken(null);
     try {
@@ -149,6 +185,19 @@ export const App: React.FC = () => {
       localStorage.removeItem('caldim_active_conversation_id');
       localStorage.removeItem('caldim_active_tab');
     } catch {}
+    if (reportStatus === 'queued') {
+      setLogoutNotice('Your consultation report has been queued for delivery.');
+    } else if (options?.closureReason === 'erasure_requested') {
+      setLogoutNotice('Your personal data and uploaded session files have been erased.');
+    }
+  };
+
+  const handleResetKiosk = async () => {
+    if (activeVisitor && activeSession) {
+      setIsLogoutModalOpen(true);
+      return;
+    }
+    await executeSessionEndAndReset({ closureReason: 'visitor_logout' });
   };
 
   const handleRegistrationSuccess = (
@@ -338,7 +387,12 @@ export const App: React.FC = () => {
           session={activeSession}
           conversationId={activeConversationId}
           initialGreeting={initialGreeting}
+          expoName={dynamicEventName}
+          brandName={dynamicBrandName}
           onResetSession={handleResetKiosk}
+          onForceLogoutAfterErasure={() =>
+            executeSessionEndAndReset({ closureReason: 'erasure_requested', skipApiEnd: true })
+          }
           onSelectTab={handleTabChange}
           onConversationChange={handleConversationChange}
           onVisitorUpdated={handleVisitorUpdated}
@@ -351,9 +405,21 @@ export const App: React.FC = () => {
           onStayActive={() => {
             lastActivityTime.current = Date.now();
             setShowInactivityWarning(false);
-            setInactivityCountdown(15);
+            setInactivityCountdown(idleCountdownDefault);
           }}
-          onResetNow={handleResetKiosk}
+          onResetNow={() => executeSessionEndAndReset({ closureReason: 'inactivity_timeout' })}
+        />
+
+        <LogoutModal
+          isOpen={isLogoutModalOpen}
+          visitor={activeVisitor}
+          onContinueConsultation={() => setIsLogoutModalOpen(false)}
+          onConfirmLogout={({ sendReportEmail }) =>
+            executeSessionEndAndReset({
+              sendReportEmail,
+              closureReason: 'visitor_logout',
+            })
+          }
         />
       </div>
     );
@@ -368,7 +434,8 @@ export const App: React.FC = () => {
           onSelectTab={handleTabChange}
           onResetKiosk={handleResetKiosk}
           activeVisitorName={activeVisitor ? `${activeVisitor.full_name} (${activeVisitor.company_name})` : undefined}
-          expoDayNumber={activeSession?.expo_day_number || 1}
+          expoDayNumber={dynamicDayNumber}
+          expoName={dynamicEventName}
           isSidebarOpen={isAdminSidebarOpen}
           onToggleSidebar={() => setIsAdminSidebarOpen((o) => !o)}
         />
@@ -386,6 +453,23 @@ export const App: React.FC = () => {
       }`}>
         {currentTab === 'showcase' && (
           <>
+            {logoutNotice && (
+              <div className="max-w-7xl mx-auto px-4 pt-3">
+                <div className="rounded-lg bg-[#E9F5EE] border border-[#BFE0CF] px-4 py-2.5 text-xs text-[#0B3D2E] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-medium">
+                    <CheckCircle2 className="w-4 h-4 text-[#126D65] shrink-0" />
+                    <span>{logoutNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLogoutNotice(null)}
+                    className="font-semibold underline cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             {anonymousError && (
               <div className="max-w-7xl mx-auto px-4 pt-3">
                 <div className="rounded-lg bg-[#FDF3F2] border border-[#F1B5B2] px-4 py-2.5 text-xs text-[#B94242] flex items-center justify-between gap-2">
@@ -428,21 +512,29 @@ export const App: React.FC = () => {
                     : activeVisitor.full_name
                   : undefined
               }
-              expoDayNumber={activeSession?.expo_day_number || 1}
+              expoDayNumber={dynamicDayNumber}
+              expoName={dynamicEventName}
+              brandName={dynamicBrandName}
             />
           </>
         )}
 
         {currentTab === 'dashboard' && (
-          <StaffDashboard
-            isMobileSidebarOpen={isAdminSidebarOpen}
-            onCloseMobileSidebar={() => setIsAdminSidebarOpen(false)}
-            onNavigateShowcase={() => handleTabChange('showcase')}
-          />
+          <StaffAuthGate>
+            {() => (
+              <StaffDashboard
+                isMobileSidebarOpen={isAdminSidebarOpen}
+                onCloseMobileSidebar={() => setIsAdminSidebarOpen(false)}
+                onNavigateShowcase={() => handleTabChange('showcase')}
+              />
+            )}
+          </StaffAuthGate>
         )}
 
         {currentTab === 'knowledge' && (
-          <KnowledgeAdmin />
+          <StaffAuthGate>
+            {() => <KnowledgeAdmin />}
+          </StaffAuthGate>
         )}
       </main>
 
@@ -450,8 +542,8 @@ export const App: React.FC = () => {
       {currentTab !== 'showcase' && currentTab !== 'dashboard' && (
         <footer className="sticky bottom-0 z-30 mt-auto shrink-0 border-t border-[#DDE2DE] bg-white/95 backdrop-blur-xs shadow-[0_-1px_8px_rgba(20,24,22,0.04)] px-4 py-3.5 text-center text-xs text-[#68716D]">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-            <span>© 2026 CALDIM Engineering & Technology. All rights reserved.</span>
-            <span className="text-[11px] text-[#68716D]">PSG Alumni Expo 2026 Autonomous Business Advisory System</span>
+            <span>{dynamicBrandName}</span>
+            <span className="text-[11px] text-[#68716D]">{dynamicEventName} — Autonomous Business Advisory System</span>
           </div>
         </footer>
       )}
@@ -479,6 +571,20 @@ export const App: React.FC = () => {
         }}
       />
 
+      {activeVisitor && (
+        <LogoutModal
+          isOpen={isLogoutModalOpen}
+          visitor={activeVisitor}
+          onContinueConsultation={() => setIsLogoutModalOpen(false)}
+          onConfirmLogout={({ sendReportEmail }) =>
+            executeSessionEndAndReset({
+              sendReportEmail,
+              closureReason: 'visitor_logout',
+            })
+          }
+        />
+      )}
+
       {/* Inactivity Prompt */}
       <InactivityModal
         isOpen={showInactivityWarning}
@@ -486,9 +592,9 @@ export const App: React.FC = () => {
         onStayActive={() => {
           lastActivityTime.current = Date.now();
           setShowInactivityWarning(false);
-          setInactivityCountdown(15);
+          setInactivityCountdown(idleCountdownDefault);
         }}
-        onResetNow={handleResetKiosk}
+        onResetNow={() => executeSessionEndAndReset({ closureReason: 'inactivity_timeout' })}
       />
 
       {/* Kiosk QR Entry Sync Modal */}

@@ -58,7 +58,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
   // Step 3: New visitor profile fields
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [consentStorage, setConsentStorage] = useState(true);
-  const [consentEmail, setConsentEmail] = useState(true);
+  const [consentEmail, setConsentEmail] = useState(false);
   const [consentMarketing, setConsentMarketing] = useState(false);
 
   // Step 4: Confirmed registration payload

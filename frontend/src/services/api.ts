@@ -37,6 +37,49 @@ const getApiBase = (): string => {
 
 const API_BASE = getApiBase();
 
+export const formatRetentionCountdown = (
+  expiresAt?: string | null,
+  remainingSeconds?: number | null,
+  status?: string
+): { label: string; isExpired: boolean } => {
+  if (status === 'deleted') {
+    return { label: 'Deleted', isExpired: true };
+  }
+  let secs = typeof remainingSeconds === 'number' ? remainingSeconds : null;
+  if (secs === null && expiresAt) {
+    const expMs = new Date(expiresAt).getTime();
+    if (!isNaN(expMs)) {
+      secs = Math.floor((expMs - Date.now()) / 1000);
+    }
+  }
+  if (secs === null) {
+    return { label: 'Temporary (5 days)', isExpired: false };
+  }
+  if (secs <= 0 || status === 'expired') {
+    return { label: 'Expired', isExpired: true };
+  }
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (days > 0) {
+    return { label: `${days}d ${hours}h left`, isExpired: false };
+  }
+  if (hours > 0) {
+    return { label: `${hours}h ${mins}m left`, isExpired: false };
+  }
+  return { label: `${Math.max(1, mins)}m left`, isExpired: false };
+};
+
+export const formatExactExpiry = (expiresAt?: string | null): string => {
+  if (!expiresAt) return '';
+  const d = new Date(expiresAt);
+  if (isNaN(d.getTime())) return expiresAt;
+  return new Intl.DateTimeFormat('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(d);
+};
+
 export const formatLocalTimestamp = (isoOrTimeStr?: string): string => {
   if (!isoOrTimeStr) return '';
 
@@ -112,10 +155,82 @@ class ApiService {
   getStaffToken(): string | null {
     if (this.staffToken) return this.staffToken;
     try {
-      return localStorage.getItem('caldim_staff_token') || 'caldim-staff-expo-2026';
+      const stored = localStorage.getItem('caldim_staff_token');
+      // Never inject hardcoded shared fallback credentials into client requests
+      if (!stored || stored === 'caldim-staff-expo-2026') {
+        if (stored === 'caldim-staff-expo-2026') {
+          localStorage.removeItem('caldim_staff_token');
+        }
+        return null;
+      }
+      return stored;
     } catch {
-      return 'caldim-staff-expo-2026';
+      return null;
     }
+  }
+
+  async staffLogin(username: string, password: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/staff/auth/login/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await this.parseResponse(res);
+    if (data?.token) {
+      this.setStaffToken(data.token);
+    }
+    return data;
+  }
+
+  async staffLogout(): Promise<void> {
+    try {
+      if (this.getStaffToken()) {
+        await fetch(`${API_BASE}/staff/auth/logout/`, {
+          method: 'POST',
+          headers: this.getHeaders(),
+        });
+      }
+    } finally {
+      this.setStaffToken(null);
+    }
+  }
+
+  async getStaffMe(): Promise<any> {
+    const res = await fetch(`${API_BASE}/staff/auth/me/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getStaffAccounts(): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/staff/accounts/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async createStaffAccount(payload: {
+    username: string;
+    password: string;
+    role: 'admin' | 'manager' | 'sales';
+    email?: string;
+    full_name?: string;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/staff/accounts/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    return this.parseResponse(res);
+  }
+
+  async revokeStaffAccountSessions(assignmentId: string, deactivateUser = false): Promise<any> {
+    const res = await fetch(`${API_BASE}/staff/accounts/${assignmentId}/revoke/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ deactivate_user: deactivateUser }),
+    });
+    return this.parseResponse(res);
   }
 
   private getHeaders(sessionToken?: string): Record<string, string> {
@@ -325,10 +440,94 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async endSession(sessionId: string): Promise<{ success: boolean }> {
+  async endSession(
+    sessionId: string,
+    options?: { sendReportEmail?: boolean; closureReason?: string }
+  ): Promise<{
+    success: boolean;
+    session_id?: string;
+    is_active?: boolean;
+    ended_at?: string;
+    closure_reason?: string;
+    report_status?: string;
+    report_job_id?: string | null;
+  }> {
+    const payload: Record<string, any> = {};
+    if (options?.sendReportEmail !== undefined) {
+      payload.send_report_email = options.sendReportEmail;
+    }
+    if (options?.closureReason) {
+      payload.closure_reason = options.closureReason;
+    }
     const res = await fetch(`${API_BASE}/sessions/${sessionId}/end/`, {
       method: 'POST',
-      headers: this.getHeaders()
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    return this.parseResponse(res);
+  }
+
+  // --- Visitor Privacy & Retention Controls ---
+  async getPrivacyConsents(): Promise<any> {
+    const res = await fetch(`${API_BASE}/visitors/privacy/consents/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async updatePrivacyConsent(
+    consentType: 'data_storage' | 'email_summary' | 'followup_contact' | 'marketing' | 'privacy_notice',
+    isGranted: boolean,
+    notes = ''
+  ): Promise<any> {
+    const res = await fetch(`${API_BASE}/visitors/privacy/consents/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ consent_type: consentType, is_granted: isGranted, notes }),
+    });
+    return this.parseResponse(res);
+  }
+
+  async submitErasureRequest(reason = 'Visitor requested erasure via kiosk'): Promise<any> {
+    const res = await fetch(`${API_BASE}/visitors/privacy/erasure-request/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason }),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getUploadPolicy(): Promise<{
+    retention_hours: number;
+    retention_days: number;
+    notice_text: string;
+    policy_version: string;
+    allow_manual_deletion?: boolean;
+    auto_cleanup_enabled?: boolean;
+    cleanup_max_retries?: number;
+    cleanup_retry_delay_minutes?: number;
+    max_file_size_mb?: number;
+    max_upload_size_mb: number;
+    allowed_extensions: string[];
+  }> {
+    const res = await fetch(`${API_BASE}/uploads/policy/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getReportConfig(): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/report-config/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateReportConfig(payload: Record<string, any>): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/report-config/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
     });
     return this.parseResponse(res);
   }
@@ -1302,6 +1501,75 @@ class ApiService {
       method: 'POST',
       headers,
       body
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateKnowledgeDocument(
+    docId: string,
+    payload: { action?: string; status?: string; notes?: string }
+  ): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/knowledge/${docId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    return this.parseResponse(res);
+  }
+
+  async deleteKnowledgeDocument(docId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/knowledge/${docId}/`, {
+      method: 'DELETE',
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  // --- Transcript Jobs & Admin Upload Retention ---
+  async getTranscriptJobs(): Promise<{ count: number; results: any[] }> {
+    const res = await fetch(`${API_BASE}/dashboard/transcript-jobs/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async resendTranscriptJob(jobId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/transcript-jobs/${jobId}/resend/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getAdminUploadRetention(): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/upload-retention/`, {
+      headers: this.getHeaders(),
+    });
+    return this.parseResponse(res);
+  }
+
+  async updateAdminUploadRetention(payload: {
+    retention_hours: number;
+    notice_text?: string;
+    allow_manual_deletion?: boolean;
+    auto_cleanup_enabled?: boolean;
+    max_file_size_mb?: number;
+    allowed_extensions?: string[];
+    cleanup_max_retries?: number;
+    cleanup_retry_delay_minutes?: number;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/dashboard/upload-retention/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getAdminUploads(statusFilter?: string): Promise<{ count: number; retention_policy: any; results: any[] }> {
+    const qs = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    const res = await fetch(`${API_BASE}/dashboard/uploads/${qs}`, {
+      headers: this.getHeaders(),
     });
     return this.parseResponse(res);
   }

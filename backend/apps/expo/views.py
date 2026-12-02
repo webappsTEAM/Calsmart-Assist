@@ -13,7 +13,14 @@ from rest_framework.views import APIView
 from apps.consultations.models import ConsultationState
 from apps.conversations.models import Conversation, ConversationMessage
 from apps.core.models import ActivityAuditLog
-from apps.core.permissions import IsStaffOrSuperAdmin, is_staff_user
+from apps.core.permissions import (
+    IsStaffAdmin,
+    IsStaffManagerOrAdmin,
+    IsStaffOrSuperAdmin,
+    is_staff_request,
+    is_staff_user,
+    resolve_staff_context,
+)
 from apps.expo.models import (
     ExpoEventDay,
     QrEntrySession,
@@ -79,14 +86,7 @@ _resolve_verified_scheduled_session = _resolve_verified_registered_session
 
 
 def _is_staff_request(request) -> bool:
-    if is_staff_user(request.user):
-        return True
-    staff_key = getattr(settings, 'STAFF_API_KEY', None)
-    if staff_key:
-        tok = request.headers.get('X-Staff-Token') or request.headers.get('x-staff-token')
-        if tok and tok.strip() == staff_key.strip():
-            return True
-    return False
+    return is_staff_request(request)
 
 
 def _is_authorized_for_registration(request, reg: VisitorRegistration) -> bool:
@@ -564,8 +564,9 @@ class QrEntryCompleteWalkInView(APIView):
 # ADMIN COMMAND CENTER ENDPOINTS
 # ==============================================================================
 
-class AdminAccessConfigView(StaffExpoBaseView):
+class AdminAccessConfigView(APIView):
     """GET / PATCH /api/v1/dashboard/expo-access-config/"""
+    permission_classes = [IsStaffAdmin]
 
     def get(self, request):
         event = get_active_event()
@@ -621,9 +622,10 @@ class AdminAccessConfigView(StaffExpoBaseView):
 
         cfg.save()
 
+        _, _, _, actor = resolve_staff_context(request) if hasattr(request, 'user') else (False, None, None, 'staff')
         ActivityAuditLog.objects.create(
             actor_type='staff',
-            actor_id='admin',
+            actor_id=actor,
             action='expo_access_config_updated',
             resource_type='VisitorAccessConfiguration',
             resource_id=str(cfg.id),
@@ -637,8 +639,9 @@ class AdminAccessConfigView(StaffExpoBaseView):
         })
 
 
-class AdminEventDayListCreateView(StaffExpoBaseView):
+class AdminEventDayListCreateView(APIView):
     """GET / POST /api/v1/dashboard/expo-days/"""
+    permission_classes = [IsStaffAdmin]
 
     def get(self, request):
         event = get_active_event()
@@ -693,8 +696,9 @@ class AdminEventDayListCreateView(StaffExpoBaseView):
         return Response({'success': True, 'day': serialize_event_day(day, event)}, status=status.HTTP_201_CREATED)
 
 
-class AdminEventDayDetailView(StaffExpoBaseView):
+class AdminEventDayDetailView(APIView):
     """PATCH / DELETE /api/v1/dashboard/expo-days/<day_id>/"""
+    permission_classes = [IsStaffAdmin]
 
     def patch(self, request, day_id):
         day = ExpoEventDay.objects.select_related('event').filter(id=day_id, is_active=True).first()
@@ -758,8 +762,9 @@ class AdminEventDayDetailView(StaffExpoBaseView):
         return Response({'success': True, 'message': f'Day {day.day_number} removed.'})
 
 
-class AdminRegistrationFieldsView(StaffExpoBaseView):
+class AdminRegistrationFieldsView(APIView):
     """GET / PUT / PATCH /api/v1/dashboard/expo-fields/"""
+    permission_classes = [IsStaffAdmin]
 
     def get(self, request):
         event = get_active_event()
@@ -827,8 +832,9 @@ class AdminRegistrationFieldsView(StaffExpoBaseView):
         })
 
 
-class AdminRegistrationListView(StaffExpoBaseView):
+class AdminRegistrationListView(APIView):
     """GET /api/v1/dashboard/registrations/"""
+    permission_classes = [IsStaffManagerOrAdmin]
 
     def get(self, request):
         event = get_active_event()
@@ -866,8 +872,9 @@ class AdminRegistrationListView(StaffExpoBaseView):
         })
 
 
-class AdminRegistrationAnalyticsView(StaffExpoBaseView):
+class AdminRegistrationAnalyticsView(APIView):
     """GET /api/v1/dashboard/registrations/analytics/"""
+    permission_classes = [IsStaffManagerOrAdmin]
 
     def get(self, request):
         event = get_active_event()

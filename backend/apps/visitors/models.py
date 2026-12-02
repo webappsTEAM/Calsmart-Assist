@@ -153,3 +153,23 @@ class VisitorConsentEvent(BaseModel):
         action = 'GRANTED' if self.is_granted else 'WITHDRAWN'
         return f"{self.visitor_id} [{self.consent_type}] {action} ({self.policy_version})"
 
+
+class PrivacyErasureRequest(BaseModel):
+    STATUS_CHOICES = (
+        ('requested', 'Requested'),
+        ('completed', 'Completed'),
+        ('failed', 'Failed'),
+    )
+    visitor = models.ForeignKey(Visitor, on_delete=models.CASCADE, related_name='erasure_requests')
+    requested_by = models.CharField(max_length=100, default='visitor')
+    reason = models.TextField(blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='requested', db_index=True)
+    summary = models.JSONField(default=dict, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"ErasureRequest {self.id} ({self.status})"
+

@@ -26,6 +26,8 @@ import {
   Sliders,
   Search,
   X,
+  FileText,
+  Lock,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import type {
@@ -69,12 +71,33 @@ export const CommandCenterExpoConfig: React.FC = () => {
   const [registeredInstructions, setRegisteredInstructions] = useState('');
   const [walkInInstructions, setWalkInInstructions] = useState('');
 
-  // Kiosk Safeguards State
+  // Kiosk Safeguards & Dynamic Branding State
+  const [brandName, setBrandName] = useState('CALDIM IntelliSolve AI');
+  const [supportEmail, setSupportEmail] = useState('');
   const [inactivitySeconds, setInactivitySeconds] = useState(60);
+  const [idleCountdownSeconds, setIdleCountdownSeconds] = useState(15);
   const [activeModel, setActiveModel] = useState('gemini-3.5-flash-lite');
   const [qrUploadEnabled, setQrUploadEnabled] = useState(true);
   const [multimodalVisionEnabled, setMultimodalVisionEnabled] = useState(true);
   const [autoCleanup, setAutoCleanup] = useState(true);
+
+  // Retention & Temp Upload Governance State
+  const [retentionHours, setRetentionHours] = useState(120);
+  const [retentionNoticeText, setRetentionNoticeText] = useState('');
+  const [retentionSaving, setRetentionSaving] = useState(false);
+  const [uploadedDocs, setUploadedDocs] = useState<any[]>([]);
+  const [uploadFilter, setUploadFilter] = useState('all');
+
+  // Staff Accounts & Sessions Governance State
+  const [staffAccounts, setStaffAccounts] = useState<any[]>([]);
+  const [newStaffForm, setNewStaffForm] = useState({
+    username: '',
+    password: '',
+    full_name: '',
+    email: '',
+    role: 'sales' as 'admin' | 'manager' | 'sales',
+  });
+  const [staffStatusMsg, setStaffStatusMsg] = useState<string | null>(null);
 
   // Multi-day, Fields, Analytics, Visitors
   const [days, setDays] = useState<ExpoEventDayConfig[]>([]);
@@ -134,7 +157,10 @@ export const CommandCenterExpoConfig: React.FC = () => {
     setQrEntryEnabled(res.qr_entry_enabled !== false);
     setRegisteredInstructions(res.registered_instructions || '');
     setWalkInInstructions(res.walk_in_instructions || '');
+    setBrandName(res.brand_name || 'CALDIM IntelliSolve AI');
+    setSupportEmail(res.support_email || '');
     setInactivitySeconds(res.kiosk_inactivity_seconds || 60);
+    setIdleCountdownSeconds(res.idle_countdown_seconds || 15);
     setActiveModel(res.active_gemini_model || 'gemini-3.5-flash-lite');
     setQrUploadEnabled(res.qr_upload_enabled !== false);
     setMultimodalVisionEnabled(res.multimodal_vision_enabled !== false);
@@ -194,10 +220,35 @@ export const CommandCenterExpoConfig: React.FC = () => {
     }
   }, []);
 
+  const loadRetentionAndStaff = useCallback(async () => {
+    try {
+      const [retRes, uploadsRes, staffRes] = await Promise.all([
+        api.getAdminUploadRetention().catch(() => null),
+        api.getAdminUploads(uploadFilter).catch(() => null),
+        api.getStaffAccounts().catch(() => null),
+      ]);
+      if (retRes) {
+        setRetentionHours(retRes.retention_hours || 120);
+        setRetentionNoticeText(retRes.notice_text || '');
+      }
+      if (uploadsRes?.results) {
+        setUploadedDocs(uploadsRes.results);
+      }
+      const staffList = Array.isArray(staffRes) ? staffRes : (staffRes as any)?.results;
+      if (Array.isArray(staffList)) {
+        setStaffAccounts(staffList);
+      }
+    } catch {}
+  }, [uploadFilter]);
+
   useEffect(() => {
     loadConfig();
     runDiagnostics();
   }, [loadConfig, runDiagnostics]);
+
+  useEffect(() => {
+    loadRetentionAndStaff();
+  }, [loadRetentionAndStaff]);
 
   useEffect(() => {
     loadAnalyticsAndRegistrations();
@@ -217,7 +268,10 @@ export const CommandCenterExpoConfig: React.FC = () => {
       qrEntryEnabled !== (savedConfig.qr_entry_enabled !== false) ||
       registeredInstructions !== (savedConfig.registered_instructions || '') ||
       walkInInstructions !== (savedConfig.walk_in_instructions || '') ||
+      brandName !== (savedConfig.brand_name || 'CALDIM IntelliSolve AI') ||
+      supportEmail !== (savedConfig.support_email || '') ||
       inactivitySeconds !== (savedConfig.kiosk_inactivity_seconds || 60) ||
+      idleCountdownSeconds !== (savedConfig.idle_countdown_seconds || 15) ||
       activeModel !== (savedConfig.active_gemini_model || 'gemini-3.5-flash-lite') ||
       qrUploadEnabled !== (savedConfig.qr_upload_enabled !== false) ||
       multimodalVisionEnabled !== (savedConfig.multimodal_vision_enabled !== false) ||
@@ -236,7 +290,10 @@ export const CommandCenterExpoConfig: React.FC = () => {
     qrEntryEnabled,
     registeredInstructions,
     walkInInstructions,
+    brandName,
+    supportEmail,
     inactivitySeconds,
+    idleCountdownSeconds,
     activeModel,
     qrUploadEnabled,
     multimodalVisionEnabled,
@@ -279,7 +336,10 @@ export const CommandCenterExpoConfig: React.FC = () => {
         qr_entry_enabled: qrEntryEnabled,
         registered_instructions: registeredInstructions,
         walk_in_instructions: walkInInstructions,
+        brand_name: brandName.trim() || undefined,
+        support_email: supportEmail.trim() || undefined,
         kiosk_inactivity_seconds: inactivitySeconds,
+        idle_countdown_seconds: idleCountdownSeconds,
         active_gemini_model: activeModel,
         qr_upload_enabled: qrUploadEnabled,
         multimodal_vision_enabled: multimodalVisionEnabled,
@@ -1338,6 +1398,31 @@ export const CommandCenterExpoConfig: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold text-[#191D1B] mb-1">
+              Display Brand Name
+            </label>
+            <input
+              type="text"
+              value={brandName}
+              onChange={(e) => setBrandName(e.target.value)}
+              className="w-full text-xs px-3 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg focus:outline-none focus:border-[#126D65]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#191D1B] mb-1">
+              Support / Contact Email
+            </label>
+            <input
+              type="email"
+              value={supportEmail}
+              onChange={(e) => setSupportEmail(e.target.value)}
+              placeholder="support@caldimengg.in"
+              className="w-full text-xs px-3 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg focus:outline-none focus:border-[#126D65]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#191D1B] mb-1">
               Inactivity Timeout Before Warning
             </label>
             <select
@@ -1350,6 +1435,20 @@ export const CommandCenterExpoConfig: React.FC = () => {
               <option value={90}>90 Seconds (Deep Consultation Mode)</option>
               <option value={120}>120 Seconds (Extended Mode)</option>
             </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#191D1B] mb-1">
+              Warning Countdown Duration (Seconds)
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={60}
+              value={idleCountdownSeconds}
+              onChange={(e) => setIdleCountdownSeconds(Math.max(5, Number(e.target.value)))}
+              className="w-full text-xs px-3 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg focus:outline-none focus:border-[#126D65]"
+            />
           </div>
 
           <div className="space-y-2 pt-1">
@@ -1430,6 +1529,239 @@ export const CommandCenterExpoConfig: React.FC = () => {
                 <span>Latency Ping:</span>
                 <span className="font-bold text-[#191D1B]">{diag.latency}</span>
               </div>
+            </div>
+          ))}
+        </div>
+      </AdminSectionCard>
+
+      {/* =================================================================== */}
+      {/* TEMPORARY DOCUMENT RETENTION & VISITOR UPLOADS GOVERNANCE            */}
+      {/* =================================================================== */}
+      <AdminSectionCard className="p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-[#DDE2DE]">
+          <div>
+            <h4 className="text-xs font-bold text-[#104E49] uppercase tracking-wider flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-[#126D65]" />
+              <span>Temporary Upload Retention &amp; Document Lifecycle</span>
+            </h4>
+            <p className="text-[11px] text-[#68716D] mt-0.5">
+              Changes apply to future uploads without retroactively extending existing expired items.
+            </p>
+          </div>
+          <select
+            value={uploadFilter}
+            onChange={(e) => setUploadFilter(e.target.value)}
+            className="text-xs px-2.5 py-1.5 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          >
+            <option value="all">All Uploads</option>
+            <option value="active">Active Only</option>
+            <option value="expired">Expired Only</option>
+            <option value="deleted">Deleted Only</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <div>
+            <label className="block text-xs font-semibold text-[#191D1B] mb-1">
+              Retention Duration (Hours, e.g. 120 = 5 days)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={retentionHours}
+              onChange={(e) => setRetentionHours(Math.max(1, Number(e.target.value)))}
+              className="w-full text-xs px-3 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+            />
+          </div>
+          <div className="sm:col-span-2 flex gap-2">
+            <input
+              type="text"
+              value={retentionNoticeText}
+              onChange={(e) => setRetentionNoticeText(e.target.value)}
+              placeholder="Visitor retention notice copy"
+              className="flex-1 text-xs px-3 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+            />
+            <button
+              type="button"
+              disabled={retentionSaving}
+              onClick={async () => {
+                try {
+                  setRetentionSaving(true);
+                  await api.updateAdminUploadRetention({
+                    retention_hours: retentionHours,
+                    notice_text: retentionNoticeText,
+                  });
+                  await loadRetentionAndStaff();
+                  setSaveMessage('Retention policy updated for subsequent uploads.');
+                } catch (err: any) {
+                  setErrorBanner(err?.message || 'Unable to update retention policy (Admin role required).');
+                } finally {
+                  setRetentionSaving(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-lg bg-[#126D65] hover:bg-[#104E49] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {retentionSaving ? 'Saving...' : 'Update Retention'}
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border border-[#DDE2DE] rounded-xl">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#F7F7F4] text-[#68716D] font-bold uppercase tracking-wider text-[10px] border-b border-[#DDE2DE]">
+              <tr>
+                <th className="p-2.5">File</th>
+                <th className="p-2.5">Visitor</th>
+                <th className="p-2.5">Expires At</th>
+                <th className="p-2.5">Status</th>
+                <th className="p-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#DDE2DE]">
+              {uploadedDocs.map((d) => (
+                <tr key={d.id}>
+                  <td className="p-2.5 font-medium text-[#191D1B]">
+                    {d.original_filename} <span className="text-[#68716D]">({d.file_size_formatted})</span>
+                  </td>
+                  <td className="p-2.5 text-[#5E6763]">{d.visitor_name}</td>
+                  <td className="p-2.5 font-mono text-[11px] text-[#5E6763]">
+                    {d.expires_at ? new Date(d.expires_at).toLocaleString() : '—'}
+                  </td>
+                  <td className="p-2.5">
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      d.status === 'active' ? 'bg-[#E8F8F0] text-emerald-800' :
+                      'bg-rose-50 text-rose-700'
+                    }`}>
+                      {d.status}
+                    </span>
+                  </td>
+                  <td className="p-2.5 text-right">
+                    {d.status !== 'deleted' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteDocumentDirect(d.id);
+                          await loadRetentionAndStaff();
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Delete Now
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {uploadedDocs.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-4 text-center text-[11px] text-[#8E9893]">
+                    No uploaded visitor documents in this view.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </AdminSectionCard>
+
+      {/* =================================================================== */}
+      {/* INDIVIDUAL STAFF ACCOUNTS & RBAC GOVERNANCE                          */}
+      {/* =================================================================== */}
+      <AdminSectionCard className="p-5 space-y-4">
+        <div className="flex items-center justify-between pb-2 border-b border-[#DDE2DE]">
+          <h4 className="text-xs font-bold text-[#104E49] uppercase tracking-wider flex items-center gap-1.5">
+            <Lock className="w-4 h-4 text-[#126D65]" />
+            <span>Staff Accounts, RBAC &amp; Session Revocation</span>
+          </h4>
+          {staffStatusMsg && (
+            <span className="text-[11px] text-[#126D65] font-semibold">{staffStatusMsg}</span>
+          )}
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              setStaffStatusMsg(null);
+              await api.createStaffAccount(newStaffForm);
+              setNewStaffForm({ username: '', password: '', full_name: '', email: '', role: 'sales' });
+              setStaffStatusMsg('Staff account created.');
+              await loadRetentionAndStaff();
+            } catch (err: any) {
+              setStaffStatusMsg(err?.message || 'Admin permission required.');
+            }
+          }}
+          className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+        >
+          <input
+            type="text"
+            required
+            placeholder="Username"
+            value={newStaffForm.username}
+            onChange={(e) => setNewStaffForm({ ...newStaffForm, username: e.target.value })}
+            className="text-xs px-2.5 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          />
+          <input
+            type="password"
+            required
+            placeholder="Password (10+ chars)"
+            value={newStaffForm.password}
+            onChange={(e) => setNewStaffForm({ ...newStaffForm, password: e.target.value })}
+            className="text-xs px-2.5 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          />
+          <input
+            type="text"
+            placeholder="Full Name"
+            value={newStaffForm.full_name}
+            onChange={(e) => setNewStaffForm({ ...newStaffForm, full_name: e.target.value })}
+            className="text-xs px-2.5 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          />
+          <input
+            type="email"
+            placeholder="Email"
+            value={newStaffForm.email}
+            onChange={(e) => setNewStaffForm({ ...newStaffForm, email: e.target.value })}
+            className="text-xs px-2.5 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          />
+          <select
+            value={newStaffForm.role}
+            onChange={(e) => setNewStaffForm({ ...newStaffForm, role: e.target.value as any })}
+            className="text-xs px-2.5 py-2 bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg"
+          >
+            <option value="sales">Sales</option>
+            <option value="manager">Manager</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button
+            type="submit"
+            className="px-3 py-2 rounded-lg bg-[#0B3D2E] hover:bg-[#082E22] text-white text-xs font-semibold cursor-pointer"
+          >
+            Add Staff
+          </button>
+        </form>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {staffAccounts.map((acc) => (
+            <div key={acc.assignment_id} className="p-3 rounded-xl border border-[#DDE2DE] bg-[#F9FAF8] flex items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-bold text-[#191D1B]">
+                  {acc.full_name || acc.username} <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#E8F2F0] text-[#126D65] uppercase">{acc.role}</span>
+                </div>
+                <div className="text-[11px] text-[#68716D]">
+                  @{acc.username} • {acc.active_session_count || 0} active session(s)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.revokeStaffAccountSessions(acc.assignment_id, false);
+                  setStaffStatusMsg(`Revoked sessions for ${acc.username}.`);
+                  await loadRetentionAndStaff();
+                }}
+                className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-semibold cursor-pointer"
+              >
+                Revoke Sessions
+              </button>
             </div>
           ))}
         </div>

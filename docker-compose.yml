@@ -53,6 +53,30 @@ services:
     expose:
       - "8000"
 
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: caldim_worker
+    restart: unless-stopped
+    command: python backend/manage.py run_background_worker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-caldim_user}:${POSTGRES_PASSWORD:-caldim_secret}@db:5432/${POSTGRES_DB:-caldim_db}
+      REDIS_URL: redis://redis:6379/0
+      DEBUG: "False"
+      BACKGROUND_WORKER_MODE: external
+      DJANGO_SETTINGS_MODULE: config.settings
+    volumes:
+      - backend_media:/app/media
+      - backend_logs:/app/logs
+
   frontend:
     build:
       context: .

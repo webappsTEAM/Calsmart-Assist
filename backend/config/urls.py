@@ -7,6 +7,11 @@ from django.conf.urls.static import static
 
 # Views from domain apps
 from apps.visitors.views import RegisterVisitorView, VisitorProfileView, UpgradeVisitorContactView
+from apps.visitors.privacy_views import (
+    VisitorPrivacyConsentsView,
+    VisitorErasureRequestView,
+    DashboardPrivacyRequestsView,
+)
 from apps.visitors.otp_views import RequestOtpView, VerifyOtpView
 from apps.sessions_app.views import RestoreSessionView, EndSessionView, AnonymousSessionView
 from apps.conversations.views import (
@@ -25,6 +30,13 @@ from apps.products.views import ProductListView, ProductDetailView
 from apps.proposals.views import GenerateProposalView, DownloadProposalPdfView
 from apps.notifications.views import SendProposalEmailView
 from apps.demos.views import DemoRequestView
+from apps.staff.auth_views import (
+    StaffLoginView,
+    StaffLogoutView,
+    StaffMeView,
+    StaffAccountListCreateView,
+    StaffSessionRevokeView,
+)
 from apps.staff.views import (
     DashboardMetricsView,
     DashboardVisitorsView,
@@ -42,7 +54,10 @@ from apps.staff.views import (
     DashboardReportsPreviewView,
     DashboardExportHistoryView,
     DashboardSystemDiagnosticsView,
-    DashboardExpoConfigView
+    DashboardExpoConfigView,
+    DashboardReportConfigView,
+    DashboardTranscriptJobsView,
+    ResendTranscriptJobView,
 )
 from apps.expo.views import (
     ActiveAccessModeView,
@@ -64,14 +79,39 @@ from apps.expo.views import (
     AdminRegistrationAnalyticsView,
 )
 from apps.knowledge.views import KnowledgeDocumentListView, KnowledgeUploadView, KnowledgeDocumentDetailView
+from apps.uploads.views import AdminRetentionPolicyView, AdminUploadedDocumentsView
+
+def liveness_check(request):
+    return JsonResponse({'status': 'alive'})
+
+
+def readiness_check(request):
+    from django.db import connection
+    from apps.expo.models import ExpoEvent
+    from apps.staff.models import KioskConfig
+
+    db_ok = False
+    db_engine = connection.vendor
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    event = ExpoEvent.objects.filter(is_active=True).order_by('created_at').first() if db_ok else None
+    kiosk = KioskConfig.objects.filter(is_active=True).first() if db_ok else None
+    payload = {
+        'status': 'healthy' if db_ok else 'unhealthy',
+        'database': {'engine': db_engine, 'reachable': db_ok},
+        'application': kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CALDIM IntelliSolve AI',
+        'event': event.name if event else 'CALDIM Event',
+    }
+    return JsonResponse(payload, status=200 if db_ok else 503)
+
 
 def health_check(request):
-    return JsonResponse({
-        'status': 'healthy',
-        'application': 'CALDIM IntelliSolve AI',
-        'version': '1.0.0',
-        'event': 'PSG Alumni Expo 2026'
-    })
+    return readiness_check(request)
 
 FRONTEND_DIST = settings.BASE_DIR.parent / 'frontend' / 'dist'
 
@@ -99,15 +139,27 @@ def serve_spa(request, path=''):
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/v1/health/', health_check),
+    path('api/v1/health/live/', liveness_check),
+    path('api/v1/health/ready/', readiness_check),
+
+    # Individual Staff Auth & Account Governance (G01 / G02)
+    path('api/v1/staff/auth/login/', StaffLoginView.as_view(), name='staff_login'),
+    path('api/v1/staff/auth/logout/', StaffLogoutView.as_view(), name='staff_logout'),
+    path('api/v1/staff/auth/me/', StaffMeView.as_view(), name='staff_me'),
+    path('api/v1/staff/accounts/', StaffAccountListCreateView.as_view(), name='staff_accounts'),
+    path('api/v1/staff/accounts/<uuid:assignment_id>/revoke/', StaffSessionRevokeView.as_view(), name='staff_session_revoke'),
 
     # Auth & OTP
     path('api/v1/auth/otp/request/', RequestOtpView.as_view(), name='otp_request'),
     path('api/v1/auth/otp/verify/', VerifyOtpView.as_view(), name='otp_verify'),
 
-    # Visitor Lifecycle & Continuity
+    # Visitor Lifecycle, Privacy & Continuity
     path('api/v1/visitors/register/', RegisterVisitorView.as_view(), name='visitor_register'),
     path('api/v1/visitors/upgrade-contact/', UpgradeVisitorContactView.as_view(), name='visitor_upgrade_contact'),
     path('api/v1/visitors/me/', VisitorProfileView.as_view(), name='visitor_profile'),
+    path('api/v1/visitors/privacy/consents/', VisitorPrivacyConsentsView.as_view(), name='visitor_privacy_consents'),
+    path('api/v1/visitors/privacy/erasure-request/', VisitorErasureRequestView.as_view(), name='visitor_privacy_erasure'),
+    path('api/v1/dashboard/privacy-requests/', DashboardPrivacyRequestsView.as_view(), name='dashboard_privacy_requests'),
     path('api/v1/sessions/anonymous/', AnonymousSessionView.as_view(), name='session_anonymous'),
     path('api/v1/sessions/restore/', RestoreSessionView.as_view(), name='session_restore'),
     path('api/v1/sessions/<str:session_id>/end/', EndSessionView.as_view(), name='session_end'),
@@ -160,14 +212,19 @@ urlpatterns = [
     path('api/v1/dashboard/export-history/', DashboardExportHistoryView.as_view(), name='dashboard_export_history'),
     path('api/v1/dashboard/system-diagnostics/', DashboardSystemDiagnosticsView.as_view(), name='dashboard_system_diagnostics'),
     path('api/v1/dashboard/expo-config/', DashboardExpoConfigView.as_view(), name='dashboard_expo_config'),
+    path('api/v1/dashboard/report-config/', DashboardReportConfigView.as_view(), name='dashboard_report_config'),
+    path('api/v1/dashboard/transcript-jobs/', DashboardTranscriptJobsView.as_view(), name='dashboard_transcript_jobs'),
+    path('api/v1/dashboard/transcript-jobs/<uuid:job_id>/resend/', ResendTranscriptJobView.as_view(), name='dashboard_transcript_job_resend'),
 
     # Admin Knowledge Base Ingestion
     path('api/v1/admin/knowledge/', KnowledgeDocumentListView.as_view(), name='knowledge_list'),
     path('api/v1/admin/knowledge/upload/', KnowledgeUploadView.as_view(), name='knowledge_upload'),
     path('api/v1/admin/knowledge/<uuid:doc_id>/', KnowledgeDocumentDetailView.as_view(), name='knowledge_detail'),
 
-    # Mobile QR & File Uploads
+    # Mobile QR, File Uploads & Temporary Retention Governance
     path('api/v1/uploads/', include('apps.uploads.urls')),
+    path('api/v1/dashboard/upload-retention/', AdminRetentionPolicyView.as_view(), name='dashboard_upload_retention'),
+    path('api/v1/dashboard/uploads/', AdminUploadedDocumentsView.as_view(), name='dashboard_uploads'),
 
     # Dynamic Expo Access Mode, Schedule & Registration
     path('api/v1/expo/access-mode/', ActiveAccessModeView.as_view(), name='expo_access_mode'),

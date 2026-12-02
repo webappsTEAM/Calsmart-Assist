@@ -152,23 +152,22 @@ def anonymize_visitor_data(
             field.save(update_fields=['field_value', 'evidence_excerpt', 'updated_at'])
             summary['fields_scrubbed'] += 1
 
-        # 5. Purge uploaded attachments physically + extracted text
+        # 5. Purge uploaded attachments physically + derived text + artifacts
         from apps.uploads.models import UploadedDocument
+        from apps.uploads.lifecycle import delete_document_and_artifacts
         for doc in UploadedDocument.objects.filter(visitor=visitor):
-            try:
-                if doc.file:
-                    doc.file.delete(save=False)
-            except Exception:
-                pass
+            delete_document_and_artifacts(doc, actor='privacy_erasure', soft_fail=True)
             doc.original_filename = 'redacted-attachment'
-            doc.extracted_text = ''
             doc.text_summary = '[Attachment deleted per privacy request]'
-            doc.is_active = False
-            doc.save(update_fields=['original_filename', 'extracted_text', 'text_summary', 'is_active', 'updated_at'])
+            doc.save(update_fields=['original_filename', 'text_summary', 'updated_at'])
             summary['attachments_purged'] += 1
 
-        # 6. Redact EmailNotification PII while retaining non-PII delivery counts
-        from apps.notifications.models import EmailNotification
+        # 6. Redact EmailNotification PII & cancel pending transcript jobs
+        from apps.notifications.models import EmailNotification, TranscriptEmailJob
+        TranscriptEmailJob.objects.filter(
+            visitor=visitor,
+            status__in=['queued', 'retry_scheduled', 'processing'],
+        ).update(status='cancelled', last_error='Cancelled by visitor privacy erasure request')
         for em in EmailNotification.objects.filter(visitor=visitor):
             em.recipient_email = f"redacted+{str(em.id)[:8]}@anonymized.local"
             em.body_text = '[Email content redacted per retention policy]'
@@ -183,7 +182,9 @@ def anonymize_visitor_data(
             ended_at=now,
         )
 
-        # 8. Mark conversations scrubbed of free-text PII while keeping topic counts if desired
+        # 8. Scrub queued message text and conversation topic summaries
+        from apps.conversations.models import QueuedMessage
+        QueuedMessage.objects.filter(visitor=visitor).update(content='[Redacted per privacy policy]', attachments=[])
         visitor.conversations.update(topic_summary='[Redacted per privacy policy]')
 
         # 9. Preserve non-PII audit log entry

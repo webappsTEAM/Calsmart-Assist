@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -9,17 +11,32 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 load_dotenv(BASE_DIR.parent / '.env')
 
-# Security
-SECRET_KEY = os.getenv('SECRET_KEY')
-if not SECRET_KEY:
-    if os.getenv('DJANGO_ENV') == 'production' or not (os.getenv('DEBUG', 'True').lower() in ('true', '1')):
-        from django.core.exceptions import ImproperlyConfigured
-        raise ImproperlyConfigured("SECRET_KEY environment variable is mandatory in production.")
-    SECRET_KEY = 'django-insecure-dev-key-caldim-psg-expo-local-only-testing-2026'
+# Environment & Security (G01 / G03)
+DJANGO_ENV = os.getenv('DJANGO_ENV', 'development').strip().lower()
+IS_PRODUCTION = DJANGO_ENV == 'production'
+DEBUG = os.getenv('DEBUG', 'False' if IS_PRODUCTION else 'True').lower() in ('true', '1')
 
-DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1')
-ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver,*' if DEBUG else 'localhost,127.0.0.1,testserver').split(',') if h.strip()]
-STAFF_API_KEY = os.getenv('STAFF_API_KEY', 'caldim-staff-expo-2026')
+if IS_PRODUCTION and DEBUG:
+    raise ImproperlyConfigured("DEBUG must be False when DJANGO_ENV=production.")
+
+SECRET_KEY = os.getenv('SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if IS_PRODUCTION or not DEBUG:
+        raise ImproperlyConfigured("SECRET_KEY environment variable is mandatory in non-debug/production mode.")
+    SECRET_KEY = 'django-insecure-dev-key-caldim-psg-expo-local-only-testing-2026'
+elif IS_PRODUCTION and SECRET_KEY.startswith('django-insecure-'):
+    raise ImproperlyConfigured("Insecure default SECRET_KEY is not allowed in production.")
+
+raw_hosts = os.getenv(
+    'ALLOWED_HOSTS',
+    'localhost,127.0.0.1,testserver,*' if DEBUG else 'localhost,127.0.0.1'
+)
+ALLOWED_HOSTS = [h.strip() for h in raw_hosts.split(',') if h.strip()]
+if IS_PRODUCTION and ('*' in ALLOWED_HOSTS or not ALLOWED_HOSTS):
+    raise ImproperlyConfigured("Wildcard or empty ALLOWED_HOSTS is prohibited in production.")
+
+# No hardcoded fallback staff API key in code (G01)
+STAFF_API_KEY = os.getenv('STAFF_API_KEY', '').strip()
 
 # Application definition
 INSTALLED_APPS = [
@@ -86,16 +103,32 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# Database
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-        'OPTIONS': {
-            'timeout': 60,
+# Database (supports SQLite in local dev or DATABASE_URL PostgreSQL in Docker/prod)
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if DATABASE_URL.startswith(('postgres://', 'postgresql://')):
+    _db_parsed = urlparse(DATABASE_URL)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': _db_parsed.path.lstrip('/') or 'caldim_db',
+            'USER': _db_parsed.username or '',
+            'PASSWORD': _db_parsed.password or '',
+            'HOST': _db_parsed.hostname or 'localhost',
+            'PORT': str(_db_parsed.port or 5432),
         }
     }
-}
+else:
+    if IS_PRODUCTION:
+        raise ImproperlyConfigured("PostgreSQL DATABASE_URL is required in production.")
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+            'OPTIONS': {
+                'timeout': 60,
+            }
+        }
+    }
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
@@ -123,6 +156,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 from corsheaders.defaults import default_headers
 
 CORS_ALLOW_ALL_ORIGINS = os.getenv('CORS_ALLOW_ALL_ORIGINS', 'True' if DEBUG else 'False').lower() in ('true', '1')
+if IS_PRODUCTION and CORS_ALLOW_ALL_ORIGINS:
+    raise ImproperlyConfigured("CORS_ALLOW_ALL_ORIGINS cannot be True in production.")
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -167,6 +202,7 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.AllowAny',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
+        'apps.core.permissions.StaffTokenAuthentication',
         'apps.core.permissions.VisitorSessionAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ],
@@ -200,12 +236,19 @@ GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 
 # OTP Settings
 OTP_PROVIDER = os.getenv('OTP_PROVIDER', 'smtp')
+OTP_SMS_PROVIDER = os.getenv('OTP_SMS_PROVIDER', 'console' if DEBUG else 'disabled').strip().lower()
+OTP_SMS_WEBHOOK_URL = os.getenv('OTP_SMS_WEBHOOK_URL', '').strip()
 OTP_EXPIRY_SECONDS = int(os.getenv('OTP_EXPIRY_SECONDS', 300))
 OTP_MAX_ATTEMPTS = int(os.getenv('OTP_MAX_ATTEMPTS', 3))
 OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv('OTP_RESEND_COOLDOWN_SECONDS', 60))
 
+# Worker & External Research Settings
+BACKGROUND_WORKER_MODE = os.getenv('BACKGROUND_WORKER_MODE', 'inline' if DEBUG else 'external').strip().lower()
+EXTERNAL_RESEARCH_PROVIDER = os.getenv('EXTERNAL_RESEARCH_PROVIDER', 'disabled').strip().lower()
+
 # Showcase Settings
 SHOWCASE_INACTIVITY_PROMPT_SECONDS = int(os.getenv('SHOWCASE_INACTIVITY_PROMPT_SECONDS', 60))
+SHOWCASE_INACTIVITY_COUNTDOWN_SECONDS = int(os.getenv('SHOWCASE_INACTIVITY_COUNTDOWN_SECONDS', 15))
 SHOWCASE_INACTIVITY_RESET_SECONDS = int(os.getenv('SHOWCASE_INACTIVITY_RESET_SECONDS', 120))
 
 # Secure Document Storage

@@ -17,9 +17,6 @@ const SLUG_IMAGE_MAP: Record<string, string> = {
   'asset-management': maintenanceImg,
   'cal-asset-management': maintenanceImg,
   calasset: maintenanceImg,
-  'tvs-ped-portal': maintenanceImg,
-  'tvs-ped': maintenanceImg,
-  tvsped: maintenanceImg,
 };
 
 const PRODUCT_WEBSITE_URL_MAP: Record<string, string> = {
@@ -36,9 +33,6 @@ const PRODUCT_WEBSITE_URL_MAP: Record<string, string> = {
   'cal-asset-management': 'https://caldimproducts.com/products/assetmanagement',
   assetmanagement: 'https://caldimproducts.com/products/assetmanagement',
   calasset: 'https://caldimproducts.com/products/assetmanagement',
-  'tvs-ped-portal': 'https://caldimproducts.com/products/assetmanagement',
-  'tvs-ped': 'https://caldimproducts.com/products/assetmanagement',
-  tvsped: 'https://caldimproducts.com/products/assetmanagement',
 };
 
 function normalizeKey(value: string): string {
@@ -46,12 +40,17 @@ function normalizeKey(value: string): string {
 }
 
 /**
- * Resolves the verified external product page URL (e.g., https://caldimproducts.com/products/callogistic).
+ * Resolves the verified external product page URL using backend-configured fields first,
+ * falling back to known product URLs only when backend data does not specify one.
  */
 export function resolveProductWebsiteUrl(
   product?: Product,
   recommendationName?: string
 ): string | undefined {
+  if (product?.website_url && /^https?:\/\//i.test(product.website_url.trim())) {
+    return product.website_url.trim();
+  }
+
   if (product?.slug) {
     const rawSlug = product.slug.toLowerCase().trim();
     const normSlug = normalizeKey(product.slug);
@@ -75,11 +74,11 @@ export function resolveProductWebsiteUrl(
   if (nameKey.includes('ems')) {
     return 'https://caldimproducts.com/products/calems';
   }
-  if (nameKey.includes('asset') || nameKey.includes('equipmentlifecycle') || nameKey.includes('tvsped') || nameKey.includes('ped') || nameKey.includes('materialhandling') || nameKey.includes('plantengineering')) {
+  if (nameKey.includes('assetmanagement') || nameKey.includes('calasset') || nameKey.includes('equipmentlifecycle')) {
     return 'https://caldimproducts.com/products/assetmanagement';
   }
 
-  return product?.website_url || undefined;
+  return undefined;
 }
 
 /**
@@ -120,9 +119,7 @@ export function matchRecommendationToCatalogProduct(
       (pSlug === 'aibeautyconsultant' && (recNorm.includes('beauty') || recNorm.includes('consultant'))) ||
       (pSlug === 'calcart' && (recNorm.includes('cart') || recNorm.includes('commerce'))) ||
       (pSlug === 'calrims' && (recNorm.includes('rims') || recNorm.includes('recruit') || recNorm.includes('talent'))) ||
-      (pSlug.includes('asset') && (recNorm.includes('asset') || recNorm.includes('equipment') || recNorm.includes('ped') || recNorm.includes('tvsped') || recNorm.includes('materialhandling'))) ||
-      (pSlug.includes('tvsped') && (recNorm.includes('asset') || recNorm.includes('tvsped') || recNorm.includes('ped') || recNorm.includes('materialhandling') || recNorm.includes('plantengineering'))) ||
-      (pSlug.includes('ped') && (recNorm.includes('ped') || recNorm.includes('asset') || recNorm.includes('tvsped') || recNorm.includes('materialhandling')))
+      (pSlug.includes('asset') && (recNorm.includes('assetmanagement') || recNorm.includes('calasset') || recNorm.includes('equipmentlifecycle')))
     );
   });
 

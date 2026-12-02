@@ -281,7 +281,13 @@ def serialize_visitor_registration(reg: VisitorRegistration) -> Dict[str, Any]:
 
 
 def build_access_config_payload(event: ExpoEvent, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    from apps.staff.models import KioskConfig
+    from apps.uploads.lifecycle import get_effective_retention_policy
+    from django.conf import settings as dj_settings
+
     cfg = get_or_init_access_config(event)
+    kiosk = KioskConfig.objects.filter(is_active=True).first() or KioskConfig.objects.create()
+    policy = get_effective_retention_policy()
     days = list(event.days.filter(is_active=True).order_by('day_number'))
     current_day = next((d for d in days if d.is_current), days[0] if days else None)
     fields = [
@@ -298,6 +304,19 @@ def build_access_config_payload(event: ExpoEvent, now_utc: Optional[datetime] = 
             'end_date': event.end_date.isoformat() if event.end_date else None,
             'timezone': event.timezone,
             'current_day_number': current_day.day_number if current_day else None,
+        },
+        'kiosk': {
+            'brand_name': kiosk.brand_name or 'CALDIM IntelliSolve AI',
+            'support_email': kiosk.support_email or getattr(dj_settings, 'EMAIL_HOST_USER', 'support@caldimengg.in'),
+            'idle_timeout_seconds': int(kiosk.idle_timeout_seconds or 60),
+            'idle_countdown_seconds': int(kiosk.idle_countdown_seconds or 15),
+            'qr_upload_enabled': bool(kiosk.qr_upload_enabled),
+            'auto_cleanup_visitor': bool(kiosk.auto_cleanup_visitor),
+        },
+        'retention_policy': {
+            'retention_hours': int(policy.retention_hours or 120),
+            'retention_days': policy.retention_days,
+            'notice_text': policy.notice_text,
         },
         'registration_mode': cfg.registration_mode,
         'require_otp_verification': True if cfg.registration_mode == 'registered' else cfg.require_otp_verification,
@@ -427,7 +446,7 @@ def complete_scheduled_visitor_profile(
             )
 
         consent_storage = bool(raw_data.get('consent_storage', True))
-        consent_email = bool(raw_data.get('consent_email', True))
+        consent_email = bool(raw_data.get('consent_email', False))
         consent_marketing = bool(raw_data.get('consent_marketing', False))
         record_consent_change(visitor, 'data_storage', consent_storage, consent_source='registered_profile', ip_address=ip_address)
         record_consent_change(visitor, 'email_summary', consent_email, consent_source='registered_profile', ip_address=ip_address)

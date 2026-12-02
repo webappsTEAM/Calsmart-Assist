@@ -12,7 +12,7 @@ import {
   RefreshCw,
   ArrowLeft
 } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, formatExactExpiry, formatRetentionCountdown } from '../../services/api';
 import type { UploadedDocument } from '../../types';
 
 export const MobileUploadPage: React.FC = () => {
@@ -25,11 +25,15 @@ export const MobileUploadPage: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [retentionNotice, setRetentionNotice] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    api.getUploadPolicy().then((p) => {
+      if (p?.notice_text) setRetentionNotice(p.notice_text);
+    }).catch(() => {});
     // Extract query params from URL
     const params = new URLSearchParams(window.location.search);
     const sId = params.get('session_id') || '';
@@ -177,9 +181,13 @@ export const MobileUploadPage: React.FC = () => {
               Connected Consultation
             </div>
             <div className="font-bold text-sm text-[#191D1B]">{sessionInfo.visitor_name}</div>
-            <div className="text-xs text-[#68716D]">{sessionInfo.company_name} • PSG Alumni Expo 2026</div>
+            <div className="text-xs text-[#68716D]">{sessionInfo.company_name}</div>
           </div>
         )}
+
+        <div className="p-3 rounded-xl bg-[#F4F8F5] border border-[#DCE8E1] text-[11px] text-[#355248] leading-relaxed">
+          {retentionNotice || 'Your uploaded documents are temporarily stored for five days and will be automatically deleted after the retention period.'}
+        </div>
 
         {/* Upload Feedback Banners */}
         {successMessage && (
@@ -280,7 +288,10 @@ export const MobileUploadPage: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {documents.map((doc) => (
+              {documents.map((doc) => {
+                const expiry = formatRetentionCountdown(doc.expires_at, doc.remaining_seconds, doc.status);
+                const exactExp = formatExactExpiry(doc.expires_at);
+                return (
                 <div 
                   key={doc.id}
                   className="flex items-center justify-between p-3 rounded-xl bg-[#F7F7F4] border border-[#DDE2DE]"
@@ -289,14 +300,27 @@ export const MobileUploadPage: React.FC = () => {
                     <div className="w-9 h-9 rounded-lg bg-white border border-[#DDE2DE] flex items-center justify-center shrink-0">
                       {getFileIcon(doc.file_extension)}
                     </div>
-                    <div className="truncate">
-                      <div className="font-semibold text-xs text-[#191D1B] truncate max-w-[200px]">
-                        {doc.original_filename}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-xs text-[#191D1B] truncate max-w-[160px]">
+                          {doc.original_filename}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#E8F2F0] text-[#0B3D2E] text-[9.5px] font-semibold">
+                          Temporary Storage
+                        </span>
                       </div>
-                      <div className="text-[10px] text-[#68716D] flex items-center gap-1.5 mt-0.5">
+                      <div className="text-[10px] text-[#68716D] flex items-center gap-1.5 mt-0.5 flex-wrap">
                         <span>{doc.file_size_formatted}</span>
                         <span>•</span>
-                        <span className="text-emerald-700 font-medium">Ready for AI Analysis</span>
+                        <span className="text-emerald-700 font-medium">{doc.processing_status === 'ready' ? 'Ready for AI' : doc.processing_status}</span>
+                        <span>•</span>
+                        <span className={expiry.isExpired ? 'text-rose-700 font-semibold' : 'text-[#4E5954]'}>{expiry.label}</span>
+                        {exactExp && (
+                          <>
+                            <span>•</span>
+                            <span>Deletes {exactExp}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -309,7 +333,8 @@ export const MobileUploadPage: React.FC = () => {
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

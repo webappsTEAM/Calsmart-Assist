@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ArrowRight,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { CommandCenterMetrics } from '../../types';
@@ -27,6 +28,7 @@ import { CommandCenterApiUsage } from './CommandCenterApiUsage';
 import { CommandCenterEmails } from './CommandCenterEmails';
 import { CommandCenterReports } from './CommandCenterReports';
 import { CommandCenterExpoConfig } from './CommandCenterExpoConfig';
+import { CommandCenterReportAndDocs } from './CommandCenterReportAndDocs';
 import { ManageLimitModal } from './ManageLimitModal';
 import { VisitorDetailModal } from './VisitorDetailModal';
 import { AdminErrorBanner, AdminLoadingState } from './AdminUI';
@@ -39,6 +41,7 @@ type AdminRouteId =
   | 'api'
   | 'email'
   | 'reports'
+  | 'report-docs'
   | 'config';
 
 interface StaffDashboardProps {
@@ -55,6 +58,7 @@ const NAV_ITEMS: { id: AdminRouteId; label: string; icon: React.ComponentType<{ 
   { id: 'api', label: 'API & Usage', icon: Code2 },
   { id: 'email', label: 'Email & Notifications', icon: Mail },
   { id: 'reports', label: 'Reports & Exports', icon: BarChart2 },
+  { id: 'report-docs', label: 'Report & Doc Settings', icon: ShieldCheck },
   { id: 'config', label: 'Expo Configuration', icon: Settings },
 ];
 
@@ -404,6 +408,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         {activeTab === 'email' && <CommandCenterEmails />}
 
         {activeTab === 'reports' && <CommandCenterReports />}
+
+        {activeTab === 'report-docs' && <CommandCenterReportAndDocs />}
 
         {activeTab === 'config' && <CommandCenterExpoConfig />}
       </div>

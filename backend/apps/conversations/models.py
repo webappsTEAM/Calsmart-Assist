@@ -65,6 +65,7 @@ class QueuedMessage(BaseModel):
         ('processing', 'Processing with AI'),
         ('completed', 'Completed'),
         ('failed', 'Processing Failed'),
+        ('dead_letter', 'Dead-Lettered'),
         ('cancelled', 'Cancelled'),
     )
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='queued_messages')
@@ -78,6 +79,10 @@ class QueuedMessage(BaseModel):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='queued', db_index=True)
     retry_count = models.PositiveSmallIntegerField(default=0)
     max_retries = models.PositiveSmallIntegerField(default=3)
+    worker_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    dead_lettered_at = models.DateTimeField(null=True, blank=True)
     
     # Linked conversation messages
     user_message = models.ForeignKey(ConversationMessage, on_delete=models.SET_NULL, null=True, blank=True, related_name='queued_origin')

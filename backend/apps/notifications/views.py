@@ -1,4 +1,6 @@
 import hashlib
+import os
+import time
 from datetime import datetime, timezone
 from django.core.mail import EmailMultiAlternatives
 from django.conf import settings
@@ -8,12 +10,16 @@ from rest_framework import status
 from django.shortcuts import get_object_or_404
 
 from apps.conversations.models import Conversation
+from apps.conversations.views import check_conversation_ownership
 from apps.proposals.models import GeneratedProposal
 from apps.notifications.models import EmailNotification, EmailDeliveryAttempt
 from apps.core.models import ActivityAuditLog
+from apps.visitors.privacy import record_consent_change
+
 
 class SendProposalEmailView(APIView):
     def post(self, request):
+        t0 = time.perf_counter()
         conversation_id = request.data.get('conversation_id')
         recipient_email = request.data.get('email', '').strip().lower()
 
@@ -21,13 +27,22 @@ class SendProposalEmailView(APIView):
             return Response({'error': 'conversation_id and recipient email are required'}, status=status.HTTP_400_BAD_REQUEST)
 
         conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized access to this conversation.'}, status=status.HTTP_403_FORBIDDEN)
         visitor = conv.visitor
 
-        # Check consent
+        # Check explicit consent or explicit opt-in flag
         consent = visitor.consents.filter(consent_type='email_summary', is_granted=True).first()
         if not consent:
-            # Grant consent implicitly if visitor explicitly requested sending email
-            visitor.consents.update_or_create(consent_type='email_summary', defaults={'is_granted': True})
+            if not request.data.get('explicit_consent', False):
+                return Response({'error': 'Email delivery consent is required before sending this proposal.'}, status=status.HTTP_403_FORBIDDEN)
+            consent = record_consent_change(
+                visitor=visitor,
+                consent_type='email_summary',
+                is_granted=True,
+                consent_source='proposal_email_action',
+                ip_address=request.META.get('REMOTE_ADDR'),
+            )
 
         proposal = conv.proposals.order_by('-created_at').first()
 
@@ -132,16 +147,17 @@ support@caldimengg.in | www.caldimengg.in
                 details={'recipient': recipient_email}
             )
 
-            # Record SMTP API telemetry
+            # Record real SMTP API telemetry
             try:
                 from apps.staff.models import ApiUsageLog, ApiLimitConfig
                 from django.db import models
+                elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
                 ApiUsageLog.objects.create(
                     provider='smtp',
-                    model_or_service='Zoho Mail SMTP Gateway',
+                    model_or_service='Transactional Proposal Email Gateway',
                     endpoint='/api/v1/notifications/send-email/',
                     status_code=200,
-                    latency_ms=450.0
+                    latency_ms=elapsed_ms
                 )
                 ApiLimitConfig.objects.filter(provider__in=['smtp', 'global']).update(used_requests=models.F('used_requests') + 1)
             except Exception:

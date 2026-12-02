@@ -13,6 +13,9 @@ export interface Visitor {
   visitor_category?: 'general_visitor' | 'student_academic' | 'business_prospect' | 'returning_business';
   business_intent?: string;
   email_verification_status?: 'NOT_PROVIDED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'INVALID';
+  email_masked?: string;
+  has_email_summary_consent?: boolean;
+  consents?: Record<string, boolean>;
   is_anonymized?: boolean;
   mobile?: string;
   email?: string;
@@ -173,6 +176,11 @@ export interface UploadedDocument {
   error_message?: string;
   created_at: string;
   processed_at?: string;
+  expires_at?: string | null;
+  remaining_seconds?: number | null;
+  status?: 'active' | 'expired' | 'deleted';
+  deleted_at?: string | null;
+  retention_policy_version?: string;
   download_url: string;
 }
 
@@ -189,6 +197,9 @@ export interface MessageAttachment {
   extracted_text?: string;
   validation_status?: 'validating' | 'valid' | 'rejected';
   processing_status?: 'pending' | 'processing' | 'ready' | 'failed';
+  expires_at?: string | null;
+  remaining_seconds?: number | null;
+  status?: 'active' | 'expired' | 'deleted';
   created_at?: string;
 }
 
@@ -750,6 +761,19 @@ export interface PublicAccessConfigData {
     timezone: string;
     current_day_number: number | null;
   };
+  kiosk?: {
+    brand_name: string;
+    support_email: string;
+    idle_timeout_seconds: number;
+    idle_countdown_seconds: number;
+    qr_upload_enabled: boolean;
+    auto_cleanup_visitor: boolean;
+  };
+  retention_policy?: {
+    retention_hours: number;
+    retention_days: number;
+    notice_text: string;
+  };
   registration_mode: RegistrationMode;
   require_otp_verification: boolean;
   qr_entry_enabled: boolean;
@@ -771,7 +795,10 @@ export interface ExpoConfigData {
   timezone?: string;
   current_day_number: number;
   current_date: string;
+  brand_name?: string;
+  support_email?: string;
   kiosk_inactivity_seconds: number;
+  idle_countdown_seconds?: number;
   session_reset_seconds?: number;
   kiosk_identifier?: string;
   auto_cleanup_visitor?: boolean;

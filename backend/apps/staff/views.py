@@ -1,5 +1,6 @@
 import csv
 import json
+import smtplib
 import time
 from datetime import timedelta
 from django.utils import timezone
@@ -18,21 +19,28 @@ from apps.proposals.models import GeneratedProposal
 from apps.notifications.models import EmailNotification, EmailDeliveryAttempt
 from apps.recommendations.models import ProductRecommendation
 from apps.staff.models import (
-    FollowUpTask, 
-    StaffAssignment, 
-    ApiLimitConfig, 
+    FollowUpTask,
+    StaffAssignment,
+    ApiLimitConfig,
     ApiUsageLog,
     SystemNotification,
     EmailTemplate,
     ExportAuditLog,
-    KioskConfig
+    KioskConfig,
+    QueueWorkerHeartbeat,
 )
 from apps.expo.models import ExpoEvent, ExpoEventDay
 from apps.uploads.models import UploadedDocument
 from apps.staff.analytics_service import analytics_service
 from django.core.mail import EmailMultiAlternatives
 from django.conf import settings
-from apps.core.permissions import IsStaffOrSuperAdmin
+from apps.core.models import ActivityAuditLog
+from apps.core.permissions import (
+    IsStaffAdmin,
+    IsStaffManagerOrAdmin,
+    IsStaffOrSuperAdmin,
+    resolve_staff_context,
+)
 
 class StaffBaseView(APIView):
     permission_classes = [IsStaffOrSuperAdmin]
@@ -219,10 +227,9 @@ class DashboardVisitorDetailView(StaffBaseView):
             Q(endpoint__in=conv_ids) | Q(endpoint__in=sess_tokens)
         )
         if not visitor_api_logs.exists():
-            asst_msgs = ConversationMessage.objects.filter(conversation__visitor=v, role='assistant')
-            total_reqs = asst_msgs.count()
-            total_toks = total_reqs * 185
-            avg_lat = 240.0
+            total_reqs = 0
+            total_toks = 0
+            avg_lat = 0.0
             total_errs = 0
         else:
             total_reqs = visitor_api_logs.count()
@@ -303,10 +310,16 @@ class DashboardVisitorDetailView(StaffBaseView):
 
 
 class DashboardConversationsView(StaffBaseView):
-    """Lists all consultations across all visitors with search, filtering, and summary analytics."""
+    """Lists consultations with search, filtering, and role-scoped access for sales representatives."""
 
     def get(self, request):
+        _, role, assign, _ = resolve_staff_context(request)
         qs = Conversation.objects.select_related('visitor', 'session').prefetch_related('messages', 'uploaded_documents').order_by('-updated_at')
+        if role == 'sales':
+            if not assign:
+                qs = qs.none()
+            else:
+                qs = qs.filter(visitor__follow_up_tasks__assigned_to=assign).distinct()
 
         search = request.query_params.get('search', '').strip()
         if search:
@@ -390,7 +403,11 @@ class DashboardConversationDetailView(StaffBaseView):
     """Deep inspection of a single consultation: full transcript, context analysis, attachments, AI metrics."""
 
     def get(self, request, conversation_id):
+        _, role, assign, _ = resolve_staff_context(request)
         c = get_object_or_404(Conversation.objects.select_related('visitor', 'session'), id=conversation_id)
+        if role == 'sales':
+            if not assign or not c.visitor.follow_up_tasks.filter(assigned_to=assign).exists():
+                return Response({'error': 'You are only permitted to access assigned visitor consultations.'}, status=status.HTTP_403_FORBIDDEN)
         msgs = c.messages.order_by('created_at')
 
         transcript = [
@@ -435,7 +452,7 @@ class DashboardConversationDetailView(StaffBaseView):
 
         ai_logs = ApiUsageLog.objects.filter(endpoint__icontains=str(c.id))
         total_tokens = sum(l.tokens_consumed for l in ai_logs)
-        avg_latency = round(sum(l.latency_ms for l in ai_logs) / max(1, ai_logs.count()), 1) if ai_logs.exists() else 240.0
+        avg_latency = round(sum(l.latency_ms for l in ai_logs) / max(1, ai_logs.count()), 1) if ai_logs.exists() else 0.0
         failed_requests = ai_logs.filter(is_error=True).count()
 
         # Structured AI Quality Monitoring & Audit
@@ -478,9 +495,9 @@ class DashboardConversationDetailView(StaffBaseView):
             'analysis': analysis,
             'files': files,
             'ai_performance': {
-                'model': 'gemini-3.5-flash-lite',
-                'request_count': max(1, msgs.filter(role='assistant').count()),
-                'total_tokens': total_tokens or (msgs.count() * 185),
+                'model': getattr(settings, 'GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+                'request_count': ai_logs.count(),
+                'total_tokens': total_tokens,
                 'avg_latency_ms': avg_latency,
                 'failed_requests': failed_requests
             },
@@ -510,10 +527,16 @@ class DashboardConversationDetailView(StaffBaseView):
 
 
 class DashboardLeadsView(StaffBaseView):
-    """Pipeline and lead management view with stage tracking and commercial opportunity metrics."""
+    """Pipeline and lead management view with role and assignment scope enforcement."""
 
     def get(self, request):
+        _, role, assign, _ = resolve_staff_context(request)
         visitors = Visitor.objects.prefetch_related('sessions', 'follow_up_tasks', 'conversations').order_by('-created_at')
+        if role == 'sales':
+            if not assign:
+                visitors = visitors.none()
+            else:
+                visitors = visitors.filter(follow_up_tasks__assigned_to=assign).distinct()
 
         stage_filter = request.query_params.get('stage', '').strip()
         search = request.query_params.get('search', '').strip()
@@ -550,6 +573,7 @@ class DashboardLeadsView(StaffBaseView):
                 'status': lead_status,
                 'priority': priority,
                 'lead_source': task.lead_source if task else 'Consultation',
+                'assigned_to_id': str(task.assigned_to_id) if (task and task.assigned_to_id) else None,
                 'assigned_staff_name': task.assigned_staff_name if task else '',
                 'next_follow_up_date': task.next_follow_up_date.strftime('%Y-%m-%d') if (task and task.next_follow_up_date) else None,
                 'loss_reason': task.loss_reason if task else '',
@@ -560,8 +584,10 @@ class DashboardLeadsView(StaffBaseView):
                 'created_at': v.created_at.strftime('%Y-%m-%d %H:%M')
             })
 
-        # Pipeline stage counts
+        # Pipeline stage counts (scoped for sales role)
         all_tasks = FollowUpTask.objects.all()
+        if role == 'sales':
+            all_tasks = all_tasks.filter(assigned_to=assign) if assign else all_tasks.none()
         stage_counts = {
             'new': all_tasks.filter(status='new').count(),
             'qualified': all_tasks.filter(status='qualified').count(),
@@ -583,6 +609,9 @@ class DashboardLeadsView(StaffBaseView):
 
     def post(self, request):
         """Creates a new lead from a consultation or direct staff entry."""
+        _, role, assign, actor = resolve_staff_context(request)
+        if role == 'sales' and not assign:
+            return Response({'error': 'Sales staff profile is required to manage leads.'}, status=status.HTTP_403_FORBIDDEN)
         visitor_id = request.data.get('visitor_id')
         if visitor_id:
             visitor = get_object_or_404(Visitor, id=visitor_id)
@@ -595,12 +624,35 @@ class DashboardLeadsView(StaffBaseView):
             )
 
         task, created = FollowUpTask.objects.get_or_create(visitor=visitor)
+        if role == 'sales' and not created and task.assigned_to_id and task.assigned_to_id != assign.id:
+            return Response({'error': 'You cannot modify a lead assigned to another representative.'}, status=status.HTTP_403_FORBIDDEN)
+
         task.status = request.data.get('status', 'new')
         task.priority = request.data.get('priority', 'medium')
-        task.assigned_staff_name = request.data.get('assigned_staff_name', '')
+        if role == 'sales':
+            task.assigned_to = assign
+            task.assigned_staff_name = assign.user.get_full_name() or assign.user.username
+        else:
+            assigned_to_id = request.data.get('assigned_to_id')
+            if assigned_to_id:
+                target_assign = StaffAssignment.objects.filter(id=assigned_to_id).first()
+                if target_assign:
+                    task.assigned_to = target_assign
+                    task.assigned_staff_name = target_assign.user.get_full_name() or target_assign.user.username
+            elif 'assigned_staff_name' in request.data:
+                task.assigned_staff_name = request.data.get('assigned_staff_name', '')
         task.notes = request.data.get('notes', '')
         task.lead_source = request.data.get('lead_source', 'Direct Entry')
         task.save()
+
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='lead_saved',
+            resource_type='FollowUpTask',
+            resource_id=str(task.id),
+            details={'visitor_id': str(visitor.id), 'status': task.status},
+        )
 
         return Response({
             'success': True,
@@ -611,21 +663,34 @@ class DashboardLeadsView(StaffBaseView):
 
 class UpdateLeadStatusView(StaffBaseView):
     def patch(self, request, lead_id):
+        _, role, assign, actor = resolve_staff_context(request)
         visitor = get_object_or_404(Visitor, id=lead_id)
+        task, _ = FollowUpTask.objects.get_or_create(visitor=visitor)
+
+        if role == 'sales':
+            if not assign or task.assigned_to_id != assign.id:
+                return Response({'error': 'You are only permitted to update leads assigned to you.'}, status=status.HTTP_403_FORBIDDEN)
+
         new_status = request.data.get('status')
         new_priority = request.data.get('priority')
         assigned_staff_name = request.data.get('assigned_staff_name')
+        assigned_to_id = request.data.get('assigned_to_id')
         loss_reason = request.data.get('loss_reason')
         next_follow_up_date = request.data.get('next_follow_up_date')
         notes = request.data.get('notes')
 
-        task, _ = FollowUpTask.objects.get_or_create(visitor=visitor)
         if new_status:
             task.status = new_status
         if new_priority:
             task.priority = new_priority
-        if assigned_staff_name is not None:
-            task.assigned_staff_name = assigned_staff_name
+        if role != 'sales':
+            if assigned_to_id:
+                target_assign = StaffAssignment.objects.filter(id=assigned_to_id).first()
+                if target_assign:
+                    task.assigned_to = target_assign
+                    task.assigned_staff_name = target_assign.user.get_full_name() or target_assign.user.username
+            elif assigned_staff_name is not None:
+                task.assigned_staff_name = assigned_staff_name
         if loss_reason is not None:
             task.loss_reason = loss_reason
         if next_follow_up_date:
@@ -634,19 +699,34 @@ class UpdateLeadStatusView(StaffBaseView):
             task.notes = notes
         task.save()
 
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='lead_updated',
+            resource_type='FollowUpTask',
+            resource_id=str(task.id),
+            details={'visitor_id': str(visitor.id), 'status': task.status},
+        )
+
         return Response({
             'success': True,
             'message': 'Lead updated successfully',
             'lead_id': str(visitor.id),
             'status': task.status,
             'priority': task.priority,
+            'assigned_to_id': str(task.assigned_to_id) if task.assigned_to_id else None,
             'assigned_staff_name': task.assigned_staff_name,
             'notes': task.notes
         })
 
 
-class DashboardApiLimitsView(StaffBaseView):
+class DashboardApiLimitsView(APIView):
     """Returns and updates application-side API quotas, rate limits, and live FIFO queue metrics."""
+
+    def get_permissions(self):
+        if self.request.method in ('POST', 'PATCH', 'PUT'):
+            return [IsStaffAdmin()]
+        return [IsStaffManagerOrAdmin()]
 
     def get(self, request):
         results = analytics_service.get_provider_details()
@@ -958,8 +1038,9 @@ class DashboardNotificationsView(StaffBaseView):
         return Response({'success': True, 'message': 'All notifications marked as read.'})
 
 
-class DashboardReportsPreviewView(StaffBaseView):
+class DashboardReportsPreviewView(APIView):
     """Provides tabular preview and aggregated metrics for all 9 Command Center reports before download."""
+    permission_classes = [IsStaffManagerOrAdmin]
 
     def get(self, request):
         report_type = request.query_params.get('type', 'visitors').strip().lower()
@@ -1225,11 +1306,13 @@ class CsvExportRenderer(renderers.BaseRenderer):
         return data
 
 
-class DashboardReportsExportView(StaffBaseView):
-    """Generates standard CSV or JSON reports across all 9 report types and writes audit log."""
+class DashboardReportsExportView(APIView):
+    """Generates standard CSV or JSON reports across all 9 report types with manager/admin role guard and audit log."""
+    permission_classes = [IsStaffManagerOrAdmin]
     renderer_classes = [renderers.JSONRenderer, CsvExportRenderer]
 
     def get(self, request):
+        _, _, _, actor = resolve_staff_context(request)
         report_type = request.query_params.get('type', 'leads').strip().lower()
         export_format = request.query_params.get('export_format') or request.query_params.get('format', 'csv')
         export_format = export_format.strip().lower()
@@ -1290,6 +1373,8 @@ class DashboardReportsExportView(StaffBaseView):
         elif report_type in ['conversations', 'conversation_activity']:
             headers = ['Conversation ID', 'Visitor Name', 'Company', 'Industry', 'Consultation Topic', 'Status', 'Messages Count', 'AI Latency', 'Attachments', 'Started Date']
             for c in Conversation.objects.select_related('visitor').order_by('-created_at'):
+                c_logs = ApiUsageLog.objects.filter(endpoint__icontains=str(c.id))
+                avg_c_lat = f"{round(sum(x.latency_ms for x in c_logs) / c_logs.count(), 1)}ms" if c_logs.exists() else 'N/A'
                 rows.append([
                     str(c.id),
                     c.visitor.full_name,
@@ -1298,7 +1383,7 @@ class DashboardReportsExportView(StaffBaseView):
                     c.topic_summary or 'Operations Consultation',
                     c.status.upper(),
                     c.messages.count(),
-                    '240ms',
+                    avg_c_lat,
                     c.uploaded_documents.count(),
                     c.created_at.strftime('%Y-%m-%d %H:%M')
                 ])
@@ -1392,14 +1477,21 @@ class DashboardReportsExportView(StaffBaseView):
 
         count = len(rows)
 
-        # Audit log creation
+        # Audit log creation with real staff actor attribution
         try:
             ExportAuditLog.objects.create(
                 report_type=report_type,
                 export_format=export_format,
-                generated_by='Administrator',
+                generated_by=actor,
                 record_count=count,
                 file_name=f'CALDIM_{report_type.replace("_", " ").title().replace(" ", "_")}_Report.{export_format}'
+            )
+            ActivityAuditLog.objects.create(
+                actor_type='staff',
+                actor_id=actor,
+                action='report_exported',
+                resource_type='ExportAuditLog',
+                details={'report_type': report_type, 'format': export_format, 'count': count},
             )
         except Exception:
             pass
@@ -1443,41 +1535,56 @@ class DashboardExportHistoryView(StaffBaseView):
         ])
 
 
-class DashboardSystemDiagnosticsView(StaffBaseView):
-    """Runs live health diagnostic tests across Database, Media Storage, Gemini AI, and SMTP."""
+class DashboardSystemDiagnosticsView(APIView):
+    """Runs truthful live diagnostics across Database, Storage, Gemini AI, SMTP, and Queue/Worker."""
+    permission_classes = [IsStaffManagerOrAdmin]
 
     def get(self, request):
         diagnostics = []
+        probe_external = request.query_params.get('probe', '').lower() == 'live'
 
-        # 1. Database Ping
-        t0 = time.time()
+        # 1. Database Ping & Actual Engine Detection (PostgreSQL vs SQLite)
+        t0 = time.perf_counter()
+        db_vendor = connection.vendor
+        db_label = 'PostgreSQL Database Engine' if db_vendor == 'postgresql' else 'SQLite Database Engine'
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
-            db_ms = round((time.time() - t0) * 1000, 2)
+                db_detail = f"Engine: {db_vendor}."
+                if db_vendor == 'sqlite':
+                    cursor.execute("PRAGMA journal_mode")
+                    jm = cursor.fetchone()
+                    db_detail = f"SQLite journal mode: {jm[0] if jm else 'unknown'}."
+                elif db_vendor == 'postgresql':
+                    cursor.execute("SELECT current_database()")
+                    cdb = cursor.fetchone()
+                    db_detail = f"PostgreSQL active database: {cdb[0] if cdb else 'connected'}."
+            db_ms = round((time.perf_counter() - t0) * 1000, 2)
             diagnostics.append({
-                'component': 'SQLite Database Engine',
+                'component': db_label,
                 'status': 'Operational',
                 'latency': f'{db_ms}ms',
                 'is_healthy': True,
-                'details': f'Write-Ahead Logging (WAL) mode active. Ping: {db_ms}ms.'
+                'details': f'{db_detail} Ping: {db_ms}ms.'
             })
         except Exception as e:
+            db_ms = round((time.perf_counter() - t0) * 1000, 2)
             diagnostics.append({
-                'component': 'SQLite Database Engine',
+                'component': db_label,
                 'status': 'Error',
-                'latency': 'N/A',
+                'latency': f'{db_ms}ms',
                 'is_healthy': False,
-                'details': str(e)
+                'details': str(e)[:200]
             })
 
-        # 2. File Storage Subsystem
-        t0 = time.time()
+        # 2. Private File Storage Subsystem
+        t0 = time.perf_counter()
         try:
+            settings.MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
             test_file = settings.MEDIA_ROOT / '.health_check'
             test_file.write_text('caldim_health_ok')
             test_file.unlink(missing_ok=True)
-            fs_ms = round((time.time() - t0) * 1000, 2)
+            fs_ms = round((time.perf_counter() - t0) * 1000, 2)
             diagnostics.append({
                 'component': 'Private Media Storage',
                 'status': 'Operational',
@@ -1486,58 +1593,142 @@ class DashboardSystemDiagnosticsView(StaffBaseView):
                 'details': f'Private visitor upload directory verified. Ping: {fs_ms}ms.'
             })
         except Exception as e:
+            fs_ms = round((time.perf_counter() - t0) * 1000, 2)
             diagnostics.append({
                 'component': 'Private Media Storage',
                 'status': 'Degraded',
-                'latency': 'N/A',
+                'latency': f'{fs_ms}ms',
                 'is_healthy': False,
-                'details': str(e)
+                'details': str(e)[:200]
             })
 
-        # 3. Google Gemini Multimodal Inference Gateway
-        gemini_key = getattr(settings, 'GEMINI_API_KEY', '')
+        # 3. Google Gemini Multimodal Inference Gateway (real latest telemetry or live probe)
+        t0 = time.perf_counter()
+        gemini_key = getattr(settings, 'GEMINI_API_KEY', '') or ''
         gemini_model = getattr(settings, 'GEMINI_MODEL', 'gemini-3.5-flash-lite')
-        has_key = bool(gemini_key and len(gemini_key) > 10)
+        has_key = len(gemini_key.strip()) > 10
+        gemini_reachable = has_key
+        gemini_status = 'Configured' if has_key else 'Key Missing'
+        gemini_details = f'Model: {gemini_model}. API key present: {"Yes" if has_key else "No"}.'
+
+        if has_key and probe_external:
+            try:
+                from google import genai
+                client = genai.Client(api_key=gemini_key)
+                client.models.get(model=gemini_model)
+                gemini_status = 'Operational'
+                gemini_details += ' Live API reachability verified.'
+            except Exception as g_err:
+                gemini_reachable = False
+                gemini_status = 'Unreachable'
+                gemini_details += f' Probe error: {str(g_err)[:120]}'
+        else:
+            last_g = ApiUsageLog.objects.filter(provider='gemini').order_by('-created_at').first()
+            if last_g:
+                if last_g.is_error:
+                    gemini_status = 'Degraded'
+                    gemini_reachable = False
+                    gemini_details += f' Last call failed ({last_g.status_code}).'
+                else:
+                    gemini_status = 'Operational'
+                    gemini_details += f' Last live latency: {last_g.latency_ms}ms.'
+        gem_ms = round((time.perf_counter() - t0) * 1000, 2)
         diagnostics.append({
             'component': 'Google Gemini AI Service',
-            'status': 'Operational' if has_key else 'Key Missing',
-            'latency': '240ms',
-            'is_healthy': has_key,
-            'details': f'Configured model: {gemini_model}. API key configured: {"Yes" if has_key else "No"}.'
+            'status': gemini_status,
+            'latency': f'{gem_ms}ms',
+            'is_healthy': gemini_reachable,
+            'details': gemini_details
         })
 
-        # 4. Zoho Mail SMTP Gateway
-        smtp_host = getattr(settings, 'EMAIL_HOST', 'smtp.zoho.com')
-        smtp_user = getattr(settings, 'EMAIL_HOST_USER', 'support@caldimengg.in')
+        # 4. Transactional SMTP Gateway (real config + optional socket probe — never hardcoded Connected/380ms)
+        t0 = time.perf_counter()
+        smtp_host = getattr(settings, 'EMAIL_HOST', '')
+        smtp_port = int(getattr(settings, 'EMAIL_PORT', 587))
+        smtp_pass = getattr(settings, 'EMAIL_HOST_PASSWORD', '') or ''
+        email_backend = getattr(settings, 'EMAIL_BACKEND', '')
+        is_smtp_backend = 'smtp' in email_backend.lower()
+        smtp_healthy = False
+        if not is_smtp_backend:
+            smtp_status = 'Dev Console'
+            smtp_healthy = bool(getattr(settings, 'DEBUG', False))
+            smtp_details = f'Using non-SMTP backend: {email_backend}.'
+        elif not smtp_host or not smtp_pass:
+            smtp_status = 'Credentials Missing'
+            smtp_healthy = False
+            smtp_details = f'Host: {smtp_host or "unset"}:{smtp_port}. SMTP password is not configured.'
+        elif probe_external:
+            try:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=2.5) as server:
+                    server.ehlo()
+                    if getattr(settings, 'EMAIL_USE_TLS', True):
+                        server.starttls()
+                smtp_status = 'Connected'
+                smtp_healthy = True
+                smtp_details = f'TCP/TLS handshake verified with {smtp_host}:{smtp_port}.'
+            except Exception as s_err:
+                smtp_status = 'Unreachable'
+                smtp_healthy = False
+                smtp_details = f'Connection to {smtp_host}:{smtp_port} failed: {str(s_err)[:120]}'
+        else:
+            last_s = ApiUsageLog.objects.filter(provider='smtp').order_by('-created_at').first()
+            if last_s and last_s.is_error:
+                smtp_status = 'Degraded'
+                smtp_healthy = False
+                smtp_details = f'Host: {smtp_host}:{smtp_port}. Last dispatch error ({last_s.status_code}).'
+            else:
+                smtp_status = 'Configured'
+                smtp_healthy = True
+                smtp_details = f'Host: {smtp_host}:{smtp_port}. Sender: {getattr(settings, "DEFAULT_FROM_EMAIL", "")}.'
+        smtp_ms = round((time.perf_counter() - t0) * 1000, 2)
         diagnostics.append({
-            'component': 'Zoho Mail Transactional SMTP',
-            'status': 'Connected',
-            'latency': '380ms',
-            'is_healthy': True,
-            'details': f'Host: {smtp_host}:587 TLS. Sender: {smtp_user}.'
+            'component': 'Transactional SMTP Gateway',
+            'status': smtp_status,
+            'latency': f'{smtp_ms}ms',
+            'is_healthy': smtp_healthy,
+            'details': smtp_details
         })
 
-        # 5. FIFO Sequential Message Queue
+        # 5. FIFO Queue & Background Worker Heartbeat (real query latency)
+        t0 = time.perf_counter()
         queue_count = QueuedMessage.objects.filter(status='queued').count()
         proc_count = QueuedMessage.objects.filter(status='processing').count()
-        failed_count = QueuedMessage.objects.filter(status='failed').count()
+        failed_count = QueuedMessage.objects.filter(status__in=['failed', 'dead_letter']).count()
+        hb = QueueWorkerHeartbeat.objects.order_by('-last_seen_at').first()
+        worker_mode = getattr(settings, 'BACKGROUND_WORKER_MODE', 'inline')
+        q_ms = round((time.perf_counter() - t0) * 1000, 2)
+        worker_fresh = bool(hb and (timezone.now() - hb.last_seen_at) <= timedelta(minutes=3))
+        q_healthy = (failed_count == 0) and (worker_mode == 'inline' or worker_fresh)
         diagnostics.append({
             'component': 'FIFO Sequential Message Queue',
-            'status': 'Operational' if failed_count == 0 else 'Attention Required',
-            'latency': '12ms',
-            'is_healthy': failed_count == 0,
-            'details': f'Active processing: {proc_count}, Queued: {queue_count}, Failures: {failed_count}.'
+            'status': 'Operational' if q_healthy else 'Attention Required',
+            'latency': f'{q_ms}ms',
+            'is_healthy': q_healthy,
+            'details': f'Mode: {worker_mode}. Processing: {proc_count}, Queued: {queue_count}, Failed/DLQ: {failed_count}. Worker heartbeat: {"active" if worker_fresh else "stale/inline"}.'
         })
+
+        healthy_count = sum(1 for d in diagnostics if d['is_healthy'])
+        if healthy_count == len(diagnostics):
+            overall = 'Healthy'
+        elif healthy_count == 0 or not diagnostics[0]['is_healthy']:
+            overall = 'Critical'
+        else:
+            overall = 'Degraded'
 
         return Response({
             'timestamp': timezone.now().strftime('%Y-%m-%d %H:%M:%S UTC'),
-            'overall_status': 'Healthy',
+            'overall_status': overall,
             'diagnostics': diagnostics
         })
 
 
-class DashboardExpoConfigView(StaffBaseView):
-    """Expo, Visitor Access Mode, Schedule, and Kiosk environment operating parameters."""
+class DashboardExpoConfigView(APIView):
+    """Expo, Visitor Access Mode, Branding, and Kiosk operating parameters."""
+
+    def get_permissions(self):
+        if self.request.method in ('POST', 'PATCH', 'PUT'):
+            return [IsStaffAdmin()]
+        return [IsStaffOrSuperAdmin()]
 
     def get(self, request):
         from apps.expo.services import build_access_config_payload, get_active_event
@@ -1558,7 +1749,10 @@ class DashboardExpoConfigView(StaffBaseView):
             'current_day_number': current_day.day_number if current_day else 1,
             'current_date': current_day.date.strftime('%Y-%m-%d') if (current_day and current_day.date) else '',
             'kiosk_identifier': kiosk.kiosk_identifier,
+            'brand_name': kiosk.brand_name,
+            'support_email': kiosk.support_email,
             'kiosk_inactivity_seconds': kiosk.idle_timeout_seconds,
+            'idle_countdown_seconds': kiosk.idle_countdown_seconds,
             'session_reset_seconds': kiosk.session_reset_seconds,
             'auto_cleanup_visitor': kiosk.auto_cleanup_visitor,
             'qr_upload_enabled': kiosk.qr_upload_enabled,
@@ -1642,8 +1836,14 @@ class DashboardExpoConfigView(StaffBaseView):
         cfg.save()
 
         kiosk = KioskConfig.objects.first() or KioskConfig.objects.create()
+        if 'brand_name' in request.data and str(request.data['brand_name']).strip():
+            kiosk.brand_name = str(request.data['brand_name']).strip()
+        if 'support_email' in request.data and str(request.data['support_email']).strip():
+            kiosk.support_email = str(request.data['support_email']).strip()
         if 'kiosk_inactivity_seconds' in request.data:
             kiosk.idle_timeout_seconds = int(request.data['kiosk_inactivity_seconds'])
+        if 'idle_countdown_seconds' in request.data:
+            kiosk.idle_countdown_seconds = int(request.data['idle_countdown_seconds'])
         if 'session_reset_seconds' in request.data:
             kiosk.session_reset_seconds = int(request.data['session_reset_seconds'])
         if 'auto_cleanup_visitor' in request.data:
@@ -1658,8 +1858,196 @@ class DashboardExpoConfigView(StaffBaseView):
             kiosk.multimodal_vision_enabled = bool(request.data['multimodal_vision_enabled'])
         kiosk.save()
 
+        _, _, _, actor = resolve_staff_context(request)
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='dashboard_expo_config_updated',
+            resource_type='ExpoEvent',
+            resource_id=str(event.id),
+            details={'event_name': event.name, 'brand_name': kiosk.brand_name},
+        )
+
         return Response({
             'success': True,
             'message': 'Configuration updated successfully.',
             'config': build_access_config_payload(event),
         })
+
+
+class DashboardReportConfigView(APIView):
+    """GET / PATCH /api/v1/dashboard/report-config/ — Dedicated Consultation Report admin configuration (§10)."""
+
+    def get_permissions(self):
+        if self.request.method in ('PATCH', 'POST', 'PUT'):
+            return [IsStaffAdmin()]
+        return [IsStaffManagerOrAdmin()]
+
+    def _serialize(self, cfg):
+        return {
+            'auto_reports_enabled': bool(cfg.auto_reports_enabled),
+            'report_title': cfg.report_title,
+            'company_branding': cfg.company_branding,
+            'logo_url': cfg.logo_url,
+            'company_website': cfg.company_website,
+            'support_contact': cfg.support_contact,
+            'pdf_footer_text': cfg.pdf_footer_text,
+            'section_visibility': cfg.section_visibility or {},
+            'ai_report_config': cfg.ai_report_config or {},
+            'report_retention_days': int(cfg.report_retention_days or 30),
+            'updated_by': cfg.updated_by,
+            'updated_at': cfg.updated_at.isoformat() if cfg.updated_at else None,
+        }
+
+    def get(self, request):
+        from apps.notifications.report_ai_service import get_effective_report_config
+        cfg = get_effective_report_config()
+        return Response(self._serialize(cfg))
+
+    def patch(self, request):
+        from apps.notifications.report_ai_service import get_effective_report_config
+        cfg = get_effective_report_config()
+        _, _, _, actor = resolve_staff_context(request)
+
+        if 'auto_reports_enabled' in request.data:
+            cfg.auto_reports_enabled = bool(request.data['auto_reports_enabled'])
+        if 'report_title' in request.data:
+            title_val = str(request.data['report_title'] or '').strip()
+            if not title_val:
+                return Response({'error': 'Report title cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
+            cfg.report_title = title_val[:150]
+        if 'company_branding' in request.data:
+            brand_val = str(request.data['company_branding'] or '').strip()
+            if not brand_val:
+                return Response({'error': 'Company branding cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
+            cfg.company_branding = brand_val[:150]
+        if 'logo_url' in request.data:
+            logo_val = str(request.data['logo_url'] or '').strip()
+            if logo_val and not (logo_val.startswith('https://') or logo_val.startswith('http://') or logo_val.startswith('/')):
+                return Response({'error': 'Logo URL must be an http(s) URL or local relative path.'}, status=status.HTTP_400_BAD_REQUEST)
+            cfg.logo_url = logo_val[:500]
+        if 'company_website' in request.data:
+            site_val = str(request.data['company_website'] or '').strip()
+            if not site_val.startswith(('https://', 'http://')):
+                return Response({'error': 'Company website must start with https:// or http://.'}, status=status.HTTP_400_BAD_REQUEST)
+            cfg.company_website = site_val
+        if 'support_contact' in request.data:
+            cfg.support_contact = str(request.data['support_contact'] or '').strip()[:255]
+        if 'pdf_footer_text' in request.data:
+            cfg.pdf_footer_text = str(request.data['pdf_footer_text'] or '').strip()
+        if 'section_visibility' in request.data and isinstance(request.data['section_visibility'], dict):
+            allowed_keys = {'summary', 'problem_statements', 'suggested_solutions', 'available_products', 'next_steps', 'document_privacy'}
+            vis = dict(cfg.section_visibility or {})
+            for k, v in request.data['section_visibility'].items():
+                if k in allowed_keys:
+                    vis[k] = bool(v)
+            cfg.section_visibility = vis
+        if 'ai_report_config' in request.data and isinstance(request.data['ai_report_config'], dict):
+            ai_cfg = dict(cfg.ai_report_config or {})
+            raw_ai = request.data['ai_report_config']
+            if 'enabled' in raw_ai:
+                ai_cfg['enabled'] = bool(raw_ai['enabled'])
+            if 'include_diagnostic_findings' in raw_ai:
+                ai_cfg['include_diagnostic_findings'] = bool(raw_ai['include_diagnostic_findings'])
+            if 'max_batch_messages' in raw_ai:
+                ai_cfg['max_batch_messages'] = max(6, min(30, int(raw_ai['max_batch_messages'])))
+            if 'temperature' in raw_ai:
+                ai_cfg['temperature'] = max(0.0, min(1.0, float(raw_ai['temperature'])))
+            cfg.ai_report_config = ai_cfg
+        if 'report_retention_days' in request.data:
+            try:
+                days_val = int(request.data['report_retention_days'])
+            except (TypeError, ValueError):
+                return Response({'error': 'report_retention_days must be an integer.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not (1 <= days_val <= 365):
+                return Response({'error': 'report_retention_days must be between 1 and 365 days.'}, status=status.HTTP_400_BAD_REQUEST)
+            cfg.report_retention_days = days_val
+
+        cfg.updated_by = actor
+        cfg.save()
+
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='consultation_report_config_updated',
+            resource_type='ConsultationReportConfig',
+            resource_id=str(cfg.id),
+            details={'report_title': cfg.report_title, 'auto_reports_enabled': cfg.auto_reports_enabled, 'report_retention_days': cfg.report_retention_days},
+        )
+        return Response({'success': True, 'config': self._serialize(cfg)})
+
+
+class DashboardTranscriptJobsView(APIView):
+    """GET /api/v1/dashboard/transcript-jobs/ — Lists automated post-consultation report & email jobs."""
+    permission_classes = [IsStaffManagerOrAdmin]
+
+    def get(self, request):
+        from apps.notifications.models import TranscriptEmailJob
+        jobs = TranscriptEmailJob.objects.select_related('visitor', 'session', 'notification').order_by('-created_at')[:150]
+        return Response({
+            'count': TranscriptEmailJob.objects.count(),
+            'results': [
+                {
+                    'id': str(j.id),
+                    'session_id': str(j.session_id),
+                    'visitor_id': str(j.visitor_id),
+                    'visitor_name': j.visitor.full_name,
+                    'consultation_reference': j.consultation_reference or f"CAL-{str(j.session_id).replace('-', '').upper()[:8]}",
+                    'recipient_email': j.recipient_email,
+                    'report_generation_status': j.report_generation_status,
+                    'report_error': j.report_error,
+                    'status': j.status,
+                    'email_delivery_status': j.notification.email_delivery_status if j.notification else j.status,
+                    'attempt_count': j.attempt_count,
+                    'max_attempts': j.max_attempts,
+                    'next_attempt_at': j.next_attempt_at.isoformat() if j.next_attempt_at else None,
+                    'provider_message_id': j.provider_message_id,
+                    'last_error': j.last_error,
+                    'has_pending_ai_turns': j.has_pending_ai_turns,
+                    'sent_at': j.sent_at.isoformat() if j.sent_at else None,
+                    'created_at': j.created_at.isoformat(),
+                }
+                for j in jobs
+            ],
+        })
+
+
+class ResendTranscriptJobView(APIView):
+    """POST /api/v1/dashboard/transcript-jobs/<uuid:job_id>/resend/ — Audited authorized staff retry of consultation report."""
+    permission_classes = [IsStaffManagerOrAdmin]
+
+    def post(self, request, job_id):
+        from apps.notifications.models import TranscriptEmailJob
+        from apps.notifications.transcript_service import process_transcript_email_job
+
+        job = get_object_or_404(TranscriptEmailJob.objects.select_related('visitor'), id=job_id)
+        _, _, _, actor = resolve_staff_context(request)
+
+        if job.visitor.is_anonymized:
+            return Response({'error': 'Cannot resend report for anonymized visitor.'}, status=status.HTTP_400_BAD_REQUEST)
+        if job.visitor.consents.filter(consent_type='email_summary', is_granted=False).exists():
+            return Response({'error': 'Visitor withdrew email report consent.'}, status=status.HTTP_403_FORBIDDEN)
+
+        job.status = 'queued'
+        job.next_attempt_at = timezone.now()
+        if job.attempt_count >= job.max_attempts:
+            job.max_attempts = job.attempt_count + 1
+        job.save(update_fields=['status', 'next_attempt_at', 'max_attempts', 'updated_at'])
+
+        ActivityAuditLog.objects.create(
+            actor_type='staff',
+            actor_id=actor,
+            action='transcript_report_staff_resend',
+            resource_type='TranscriptEmailJob',
+            resource_id=str(job.id),
+            details={'session_id': str(job.session_id), 'reference': job.consultation_reference, 'recipient': job.recipient_email},
+        )
+        ok = process_transcript_email_job(str(job.id), worker_id=f"staff:{actor}")
+        job.refresh_from_db()
+        return Response({
+            'success': ok,
+            'status': job.status,
+            'report_generation_status': job.report_generation_status,
+            'last_error': job.last_error,
+            'provider_message_id': job.provider_message_id,
+        }, status=status.HTTP_200_OK if ok else status.HTTP_502_BAD_GATEWAY)

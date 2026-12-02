@@ -1,5 +1,6 @@
 from django.urls import path
 from apps.uploads.views import (
+    UploadPolicyView,
     CreateUploadSessionView,
     UploadSessionStatusView,
     MobileConnectView,
@@ -12,6 +13,7 @@ from apps.uploads.views import (
 )
 
 urlpatterns = [
+    path('policy/', UploadPolicyView.as_view(), name='upload-policy'),
     path('sessions/create/', CreateUploadSessionView.as_view(), name='upload-session-create'),
     path('sessions/<uuid:session_id>/status/', UploadSessionStatusView.as_view(), name='upload-session-status'),
     path('sessions/<uuid:session_id>/connect/', MobileConnectView.as_view(), name='upload-session-connect'),

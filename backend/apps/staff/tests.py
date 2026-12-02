@@ -13,8 +13,21 @@ from apps.staff.analytics_service import CommandCenterAnalyticsService
 
 class CommandCenterAnalyticsTests(TestCase):
     def setUp(self):
+        from django.contrib.auth.models import User
+        from apps.staff.models import StaffAssignment, StaffSession
+        import hashlib, secrets
+
         self.client = APIClient()
-        self.client.credentials(HTTP_X_STAFF_TOKEN='caldim-staff-expo-2026')
+        self.staff_user = User.objects.create_user(username='analytics_admin', password='AnalyticsPassword123!')
+        assignment = StaffAssignment.objects.create(user=self.staff_user, role='admin', is_active=True)
+        raw_token = secrets.token_urlsafe(32)
+        StaffSession.objects.create(
+            staff_assignment=assignment,
+            token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+            expires_at=timezone.now() + timedelta(hours=8),
+            is_active=True,
+        )
+        self.client.credentials(HTTP_X_STAFF_TOKEN=raw_token)
         # Setup Expo Event & Days
         today = timezone.now().date()
         self.event = ExpoEvent.objects.create(

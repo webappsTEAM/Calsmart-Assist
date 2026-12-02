@@ -1,10 +1,36 @@
 import os
+from datetime import timedelta
 from django.db import models
 from django.utils import timezone
 from apps.core.models import BaseModel
 from apps.visitors.models import Visitor
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation
+
+
+class RetentionPolicyConfig(BaseModel):
+    policy_version = models.PositiveIntegerField(default=1)
+    retention_hours = models.PositiveIntegerField(default=120)
+    allow_manual_deletion = models.BooleanField(default=True)
+    auto_cleanup_enabled = models.BooleanField(default=True)
+    cleanup_max_retries = models.PositiveSmallIntegerField(default=5)
+    cleanup_retry_delay_minutes = models.PositiveSmallIntegerField(default=15)
+    max_file_size_mb = models.PositiveSmallIntegerField(default=25)
+    allowed_extensions = models.JSONField(default=list, blank=True)
+    notice_text = models.TextField(
+        default='Your uploaded documents are temporarily stored for five days and will be automatically deleted after the retention period.'
+    )
+    updated_by = models.CharField(max_length=150, default='system')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def retention_days(self) -> int:
+        return max(1, round(self.retention_hours / 24))
+
+    def __str__(self):
+        return f"RetentionPolicy v{self.policy_version} ({self.retention_hours}h)"
 
 class MobileUploadSession(BaseModel):
     STATUS_CHOICES = (
@@ -90,8 +116,41 @@ class UploadedDocument(BaseModel):
     error_message = models.TextField(blank=True, default='')
     processed_at = models.DateTimeField(null=True, blank=True)
 
+    # E02 Temporary document lifecycle fields
+    DOCUMENT_STATUS_CHOICES = (
+        ('active', 'Active'),
+        ('expired', 'Expired'),
+        ('deleting', 'Deleting'),
+        ('deleted', 'Deleted'),
+        ('deletion_failed', 'Deletion Failed'),
+    )
+    storage_key = models.CharField(max_length=500, blank=True, default='')
+    storage_type = models.CharField(max_length=30, default='local_private')
+    uploaded_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    status = models.CharField(max_length=30, choices=DOCUMENT_STATUS_CHOICES, default='active', db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deletion_attempts = models.PositiveSmallIntegerField(default=0)
+    last_deletion_error = models.TextField(blank=True, default='')
+    retention_policy_version = models.PositiveIntegerField(default=1)
+    derived_artifacts = models.JSONField(default=list, blank=True)
+
     class Meta:
         ordering = ['created_at']
+
+    @property
+    def is_expired(self) -> bool:
+        if self.status in ('expired', 'deleting', 'deleted') or not self.is_active:
+            return True
+        if self.expires_at and timezone.now() >= self.expires_at:
+            return True
+        return False
+
+    @property
+    def remaining_seconds(self) -> int:
+        if not self.expires_at or self.is_expired:
+            return 0
+        return max(0, int((self.expires_at - timezone.now()).total_seconds()))
 
     @property
     def is_image(self) -> bool:

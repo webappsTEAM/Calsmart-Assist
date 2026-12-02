@@ -16,17 +16,12 @@ from apps.diagrams.models import GeneratedDiagram
 from apps.ai.service import ai_orchestrator
 from apps.conversations.queue_service import queue_service
 
-def is_staff_user(user) -> bool:
-    if not user:
-        return False
-    return bool(getattr(user, 'is_staff', False) or getattr(user, 'is_superuser', False))
+from apps.core.permissions import is_staff_request
+
 
 def check_conversation_ownership(request, conv: Conversation) -> bool:
     """Verifies that the request belongs to the conversation owner or authorized staff."""
-    if is_staff_user(request.user):
-        return True
-    staff_key = getattr(settings, 'STAFF_API_KEY', None)
-    if staff_key and (request.headers.get('X-Staff-Token') == staff_key or request.headers.get('x-staff-token') == staff_key):
+    if is_staff_request(request):
         return True
 
     token = (
@@ -61,8 +56,7 @@ class VisitorConversationListView(APIView):
             if not session:
                 session = VisitorSession.objects.filter(id=session_token, is_active=True).first()
 
-        is_staff = is_staff_user(request.user) or \
-                   (getattr(settings, 'STAFF_API_KEY', None) and request.headers.get('X-Staff-Token') == settings.STAFF_API_KEY)
+        is_staff = is_staff_request(request)
 
         # Enforce strict visitor data isolation: visitors can only see their own conversations
         if session:

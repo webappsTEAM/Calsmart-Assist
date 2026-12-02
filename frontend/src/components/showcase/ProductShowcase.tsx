@@ -42,6 +42,8 @@ interface ProductShowcaseProps {
   onResetKiosk?: () => void;
   activeVisitorName?: string;
   expoDayNumber?: number;
+  expoName?: string;
+  brandName?: string;
 }
 
 interface SolutionCategoryConfig {
@@ -111,6 +113,8 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
   onResetKiosk,
   activeVisitorName,
   expoDayNumber = 1,
+  expoName = 'CALDIM Exhibition',
+  brandName = 'CALDIM IntelliSolve AI',
 }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All Solutions');
@@ -186,9 +190,12 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
 
       if (selectedCategory === 'Manufacturing') {
         return (
-          ['cal-logistics', 'calems', 'calbuy', 'caltims', 'asset-management', 'cal-asset-management', 'tvs-ped-portal', 'tvs-ped'].includes(slug) ||
+          cat.includes('manufacturing') ||
+          cat.includes('engineering') ||
+          cat.includes('plant') ||
+          cat.includes('asset') ||
           industries.some((i) =>
-            ['manufacturing', 'textiles', 'machining', 'foundries', 'automotive', 'metals', 'plant engineering', 'engineering', 'asset'].some((k) => i.includes(k))
+            ['manufacturing', 'textiles', 'machining', 'foundries', 'automotive', ' metals', 'plant engineering', 'engineering', 'asset'].some((k) => i.includes(k.trim()))
           )
         );
       }
@@ -285,15 +292,15 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
             </span>
             <span className="h-5 w-px bg-white/30 shrink-0" aria-hidden="true" />
             <span className="text-sm sm:text-[15px] font-medium text-white/95 tracking-tight whitespace-nowrap">
-              IntelliSolve AI
+              {brandName.replace(/^CALDIM\s+/i, '') || 'IntelliSolve AI'}
             </span>
           </button>
 
-          {/* Right: PSG Alumni Expo 2026 Indicator & Compact Navigation Menu */}
+          {/* Right: Dynamic Expo Event Indicator & Compact Navigation Menu */}
           <div className="flex items-center gap-2.5 shrink-0" ref={menuRef}>
             <div className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#CBD5D0] bg-white/95 text-[#141816] text-xs sm:text-sm font-medium min-h-[44px] shadow-2xs">
               <Calendar className="w-4 h-4 text-[#0F5C4E] shrink-0" />
-              <span>PSG Alumni Expo 2026</span>
+              <span>{expoName}</span>
             </div>
 
             {activeVisitorName && (
@@ -327,10 +334,10 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
                   className="absolute right-0 mt-2 w-72 bg-white border border-[#DDE2DE] rounded-2xl shadow-xl p-2 z-50"
                 >
                   <div className="px-3 py-2.5 border-b border-[#ECEFEA]">
-                    <div className="text-xs font-bold text-[#141816]">CALDIM IntelliSolve AI</div>
+                    <div className="text-xs font-bold text-[#141816]">{brandName}</div>
                     <div className="text-[11px] text-[#525B58] mt-0.5 flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-[#0F5C4E]" />
-                      <span>PSG Alumni Expo 2026 · Day {expoDayNumber}</span>
+                      <span>{expoName} · Day {expoDayNumber}</span>
                     </div>
                   </div>
 
@@ -779,8 +786,8 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
       {/* Clean Sticky Enterprise Footer */}
       <footer className="sticky bottom-0 z-30 mt-auto shrink-0 border-t border-[#DDE2DE] bg-[#F7F7F4]/95 backdrop-blur-xs shadow-[0_-1px_8px_rgba(20,24,22,0.04)] px-5 sm:px-8 lg:px-10 py-3.5 text-xs text-[#5E6864]">
         <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>© 2026 CALDIM Engineering &amp; Technology. All rights reserved.</span>
-          <span className="text-[11px]">PSG Alumni Expo 2026 — IntelliSolve AI Business Advisory System</span>
+          <span>{brandName}</span>
+          <span className="text-[11px]">{expoName} — Autonomous Business Advisory System</span>
         </div>
       </footer>
 
