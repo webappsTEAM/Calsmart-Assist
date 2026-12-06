@@ -42,6 +42,22 @@ class ProviderBoundaryTests(SimpleTestCase):
 
 
 class ProviderTelemetryTests(TestCase):
+    def test_required_intent_audit_failure_rolls_back_classification(self):
+        from apps.consultations.models import ConsultationState, IntentClassificationRecord
+        from apps.conversations.models import Conversation, ConversationMessage
+        from apps.sessions_app.models import VisitorSession
+        from apps.visitors.models import Visitor
+        visitor = Visitor.objects.create(full_name='Test visitor', company_name='Example')
+        session = VisitorSession.objects.create(visitor=visitor)
+        conversation = Conversation.objects.create(visitor=visitor, session=session)
+        message = 'We need help with factory operations'
+        ConversationMessage.objects.create(conversation=conversation, role='user', content=message)
+        with patch.object(ai_orchestrator, 'client', None), \
+             patch('apps.core.models.ActivityAuditLog.objects.create', side_effect=RuntimeError('audit failed')):
+            with self.assertRaisesRegex(RuntimeError, 'audit failed'):
+                ai_orchestrator.process_turn(conversation, message)
+        self.assertFalse(IntentClassificationRecord.objects.filter(conversation=conversation).exists())
+        self.assertFalse(ConsultationState.objects.filter(conversation=conversation).exists())
     def test_telemetry_proposals_preserve_usage_counts(self):
         from apps.staff.models import ApiLimitConfig, ApiUsageLog
         config = ApiLimitConfig.objects.create(provider='gemini', used_requests=0)

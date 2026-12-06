@@ -2,6 +2,8 @@
 
 ## Status
 
+Independent review correction: response product and quality validation now occurs before authoritative turn writes, queued snapshots use logical FIFO user/assistant relationships, and regeneration uses an inner rollback savepoint. Required intent/audit failures propagate. The synthetic long-transaction design and its stale-state/lease limitations are unchanged; these corrections do not constitute a staged pipeline.
+
 Staged-orchestration continuation: queued prompt history and intent-message attribution now use the prepared snapshot, avoiding later queued messages in the current turn. The provider, most generation inputs and authoritative writes remain in the legacy long transaction. ARCH-01, ARCH-02 and ARCH-03 remain unaccepted; no after-change performance result exists.
 
 Snapshot-discovery continuation: queued turns now pass the preflight snapshot to discovery planning. The resulting immutable discovery proposal is carried in a `StagedTurnResult` and applied in the existing legacy transaction. The carrier does not include the complete turn; the rest of generation still reads live ORM state and runs inside the long queue transaction. It does not implement a revalidating commit or fencing.

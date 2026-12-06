@@ -2,6 +2,10 @@
 
 ## Decision
 
+STG-02A grounding continuation: product-consultation responses use controlled rendering and the report product feature list no longer backfills ungrounded capability names. General-intent generated narratives and report summaries are not yet fully grounded; the complete STG-02A acceptance suite and regression closure remain outstanding. STG-02 and ARCH-01 are not accepted. Product evidence in the local catalog requires administrator review. Production remains NO-GO. See `CALSMART_MASTER_IMPLEMENTATION_TRACKER.md` and `CALSMART_PRODUCT_CAPABILITY_EVIDENCE_REVIEW.md`.
+
+Independent review correction: validation order, logical queued history, a regeneration savepoint and removal of unsupported chart defaults are implemented and tested. Full SQLite and isolated PostgreSQL suites each discovered 208 tests, with 10 and 5 skips respectively. Complete staged execution, coordinated snapshot revalidation, renewable leases and fencing remain unimplemented; production remains NO-GO.
+
 Latest staged-orchestration continuation: queued prompt history and intent attribution use the current snapshot; full staged generation, atomic revalidation, renewable leases and fencing remain incomplete. SQLite and isolated PostgreSQL full suites passed with 189 discovered (10 and 5 skipped respectively). Production remains NO-GO.
 
 Snapshot-discovery continuation: queued discovery planning now uses a snapshot and produces a typed proposal, but the full generator and commit are not staged or fenced. Production remains NO-GO.

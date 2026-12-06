@@ -3,6 +3,7 @@ import re
 import json
 import time
 import logging
+import uuid
 from typing import Tuple, List, Dict, Any
 from django.conf import settings
 from django.db import models, transaction
@@ -12,8 +13,6 @@ from apps.products.models import Product, ProductCapability
 from apps.knowledge.models import KnowledgeChunk
 from apps.consultations.models import ConsultationState, DiagnosticFinding, PainPoint, IntentClassificationRecord
 from apps.consultations.services import BusinessDiscoveryExtractor, compute_next_missing_discovery_question
-from apps.recommendations.models import ProductRecommendation, SolutionComparison
-from apps.diagrams.models import GeneratedDiagram
 from apps.ai.intent_service import intent_classifier, IntentType, QuestionComplexity, OrchestrationIntent, DomainType
 from apps.ai.visitor_intent_service import visitor_intent_classifier, VisitorIntentCategory
 from apps.ai.solution_presentation import build_solution_presentation
@@ -30,7 +29,7 @@ class ProductClaimValidator:
     - Premature product promotion on general questions, technical explanations, or simple/functional queries
     """
     @staticmethod
-    def validate_and_sanitize(parsed_data: Dict[str, Any], retrieved_knowledge: str, intent_info: Dict[str, Any]) -> Dict[str, Any]:
+    def validate_and_sanitize(parsed_data: Dict[str, Any], retrieved_knowledge: str, intent_info: Dict[str, Any], approved_products: Tuple[str, ...]) -> Dict[str, Any]:
         intent = intent_info.get('intent', IntentType.GENERAL_KNOWLEDGE) if intent_info else IntentType.GENERAL_KNOWLEDGE
         domain = intent_info.get('domain', '') if intent_info else ''
         complexity = intent_info.get('question_complexity', QuestionComplexity.FUNCTIONAL) if intent_info else QuestionComplexity.FUNCTIONAL
@@ -60,15 +59,22 @@ class ProductClaimValidator:
         is_pharmacy_domain = domain == 'pharmacy' or any(k in reply_lower for k in ['pharmacy', 'medical shop', 'chemist', 'schedule h', 'fefo'])
         product_fit = parsed_data.get('product_fit', {})
         matched_products = product_fit.get('matched_products', [])
-        approved_products = list(Product.objects.filter(status='approved').values_list('name', flat=True))
-        approved_lower = [p.lower() for p in approved_products]
+        approved_lower = {p.strip().casefold() for p in approved_products}
 
         for p_match in matched_products:
             p_name = p_match.get('product_name', '')
-            is_verified = any(app in p_name.lower() or p_name.lower() in app for app in approved_lower)
+            is_verified = bool(p_name.strip()) and p_name.strip().casefold() in approved_lower
             if not is_verified:
                 p_match['requires_staff_review'] = True
                 p_match['gaps'] = p_match.get('gaps', []) + ["Product name or capability requires confirmation with CALDIM solutions lead."]
+                if p_match.get('fit_classification', 'direct_fit') == 'direct_fit':
+                    p_match['fit_classification'] = 'partial_fit'
+
+            # A recommendation that itself lists gaps must not present those
+            # requirements as a confirmed direct fit.
+            if p_match.get('fit_classification', 'direct_fit') == 'direct_fit' and p_match.get('gaps'):
+                p_match['fit_classification'] = 'partial_fit'
+                p_match['requires_staff_review'] = True
 
             # If pharmacy domain, enforce that no generic CALDIM product is claimed as direct_fit without verified native pharmacy capabilities
             if is_pharmacy_domain and p_match.get('fit_classification') == 'direct_fit':
@@ -1398,101 +1404,103 @@ You MUST return ONLY valid JSON matching this schema:
     def _persist_generated_turn(self, *, parsed_data, state, conversation, visitor,
                                 user_message_text, intent_info, orch_intent,
                                 established_domains, raw_facts, retrieved_knowledge,
-                                previous_context, visitor_intent_info, turn_snapshot=None):
+                                previous_context, visitor_intent_info, approved_catalog, turn_snapshot=None):
         """Apply the existing post-generation business updates.
 
         Callers currently provide the transaction and ownership protection. This
         method is an intermediate boundary, not yet a complete staged commit.
         """
-        # Update ConsultationState
-        context_state = parsed_data.get('context_state', {})
-        state.current_phase = parsed_data.get('stage', 'discovery')
-        if context_state.get('industry'):
-            state.discovered_industry = context_state['industry']
-        if context_state.get('current_focus'):
-            state.current_focus = context_state['current_focus']
-        if context_state.get('known_so_far'):
-            state.known_so_far = context_state['known_so_far']
-        if context_state.get('still_to_clarify'):
-            state.still_to_clarify = context_state['still_to_clarify']
-
-        # Update persistent ConsultationContext fields
-        domain_val = context_state.get('business_domain') or intent_info.get('domain')
-        if domain_val:
-            state.business_domain = domain_val
-        prob_val = context_state.get('primary_problem') or intent_info.get('actual_problem')
-        if prob_val:
-            state.primary_problem = prob_val
-        req_val = context_state.get('user_requirements') or intent_info.get('functional_requirements')
-        if req_val:
-            state.user_requirements = req_val
-        const_val = context_state.get('identified_constraints') or intent_info.get('technical_requirements')
-        if const_val:
-            state.identified_constraints = const_val
-        sol_val = context_state.get('proposed_solution') or intent_info.get('requested_solution')
-        if sol_val:
-            state.proposed_solution = sol_val
-        if parsed_data.get('functional_modules'):
-            state.functional_modules = parsed_data['functional_modules']
-        if parsed_data.get('active_roadmap_phase'):
-            state.active_roadmap_phase = parsed_data['active_roadmap_phase']
-        if parsed_data.get('unresolved_questions'):
-            state.unresolved_questions = parsed_data['unresolved_questions']
-        if parsed_data.get('conversation_summary'):
-            state.conversation_summary = parsed_data['conversation_summary']
-
-        # Persist multi-domain ledger in state.facts without overwriting prior established domains
-        if domain_val and domain_val != DomainType.GENERAL:
-            established_domains[domain_val] = {
-                'type': 'domain_context',
-                'domain': domain_val,
-                'domain_label': intent_info.get('domain_label', domain_val.replace('_', ' ').title()),
-                'primary_problem': prob_val or state.primary_problem or '',
-                'proposed_solution': sol_val or state.proposed_solution or '',
-                'functional_modules': list(state.functional_modules or [])[:8],
-            }
-            non_domain_facts = [f for f in raw_facts if not (isinstance(f, dict) and f.get('type') == 'domain_context')]
-            state.facts = non_domain_facts + list(established_domains.values())[-8:]
-            if orch_intent == OrchestrationIntent.NEW_DOMAIN:
-                state.active_roadmap_phase = None
-
-        product_fit = parsed_data.get('product_fit', {})
-        # In discovery phase, product fit must remain pending until requirements are diagnosed
-        if parsed_data.get('stage') == 'discovery' and product_fit.get('status') in ['evaluating', None]:
-            product_fit['status'] = 'pending'
-            if not product_fit.get('title'):
-                product_fit['title'] = 'Pending discovery'
-            if not product_fit.get('message'):
-                product_fit['message'] = 'No product recommendation until requirements are clear.'
-
-        if product_fit.get('status'):
-            state.product_fit_status = product_fit['status']
-        if product_fit.get('title'):
-            state.product_fit_title = product_fit['title']
-        if product_fit.get('message'):
-            state.product_fit_message = product_fit['message']
-
-        # Update dynamic implementation roadmap if generated
-        roadmap_data = parsed_data.get('roadmap', {})
-        if roadmap_data and roadmap_data.get('phases'):
-            state.implementation_roadmap = roadmap_data['phases']
-
-        # Enforce ON-DEMAND VISUALIZATION rule:
-        # A visualization MUST NOT be attached unless explicitly requested or triggered!
+        from apps.ai.consultation_planning import (
+            ConsultationPlanningInput, snapshot_consultation_state,
+            plan_consultation_changes, apply_consultation_proposal,
+        )
         is_explicit_vis, _ = self.is_explicit_visual_request(user_message_text)
+        from apps.ai.visual_comparison_planning import (VisualComparisonInput, plan_visualization_changes,
+            plan_financial_comparison, apply_visualization_proposal, apply_financial_proposal,
+            prepare_financial_evidence)
+        product_ids = {p.name.strip().casefold(): p.id for p in approved_catalog}
+        matched = (parsed_data.get('product_fit') or {}).get('matched_products') or []
+        validated_product_ids = tuple(product_ids[p['product_name'].strip().casefold()] for p in matched
+            if isinstance(p, dict) and isinstance(p.get('product_name'), str)
+            and p['product_name'].strip().casefold() in product_ids)
+        financial_evidence = ()
+        # Never expose a provider-authored field as customer-origin evidence.
+        parsed_data.pop('customer_financial_statements', None)
+        needs_financial_evidence = (isinstance(parsed_data.get('cost_comparison'), dict)
+                                    and parsed_data['cost_comparison'].get('should_include'))
+        has_statement = any(line.strip().startswith(('traditional ', 'alternative ', 'estimated ', 'realized '))
+                            for line in user_message_text.splitlines())
+        if needs_financial_evidence or has_statement:
+            current_message_id = str(turn_snapshot.current_message.id) if turn_snapshot is not None else ''
+            if not current_message_id:
+                current_message = conversation.messages.filter(role='user', content=user_message_text).order_by('-created_at').first()
+                current_message_id = str(current_message.id) if current_message else ''
+            if needs_financial_evidence:
+                financial_evidence = prepare_financial_evidence(user_message_text, approved_catalog, current_message_id)
+            if conversation.session_id and current_message_id and has_statement:
+                from dataclasses import asdict
+                from apps.ai.financial_adapters import prepare_customer_statement_evidence, prepare_customer_statement_facts
+                statement_facts = prepare_customer_statement_facts(
+                    conversation.session.session_token, conversation.id, current_message_id)
+                if statement_facts:
+                    parsed_data['customer_financial_statements'] = [asdict(item) for item in statement_facts]
+                if needs_financial_evidence:
+                    financial_evidence += prepare_customer_statement_evidence(
+                        conversation.session.session_token, conversation.id, current_message_id)
+            if needs_financial_evidence and conversation.session_id:
+                try:
+                    customer_payload = json.loads(user_message_text)
+                except (TypeError, ValueError):
+                    customer_payload = None
+                customer_financial = (customer_payload.get('financial_evidence')
+                                      if isinstance(customer_payload, dict) else None)
+                record_id = (customer_financial.get('application_record_id')
+                             if isinstance(customer_financial, dict) else None)
+                if record_id:
+                    from apps.ai.financial_adapters import prepare_authorized_application_evidence
+                    financial_evidence += prepare_authorized_application_evidence(
+                        conversation.session.session_token, conversation.id, record_id)
+        visual_input = VisualComparisonInput(
+            conversation_id=str(conversation.id), diagram_json=json.dumps(parsed_data.get('diagram'), ensure_ascii=False),
+            visual_json=json.dumps(parsed_data.get('visual_representation'), ensure_ascii=False),
+            cost_json=json.dumps(parsed_data.get('cost_comparison'), ensure_ascii=False),
+            explicit_visual_request=is_explicit_vis, visitor_name=visitor.full_name, company_name=visitor.company_name,
+            financial_evidence=financial_evidence, validated_product_ids=validated_product_ids,
+            validated_product_fit_json=json.dumps(parsed_data.get('product_fit') or {}, ensure_ascii=False),
+            catalog_product_names=tuple(product.name for product in approved_catalog))
+        visual_proposal = plan_visualization_changes(visual_input)
+        financial_proposal = plan_financial_comparison(visual_input)
+        _, optional_visual_failed = apply_visualization_proposal(visual_proposal, conversation)
+        apply_financial_proposal(financial_proposal, conversation)
+        if visual_proposal.diagram_rejected:
+            parsed_data['diagram'] = {}
+            parsed_data['visualization_status'] = 'unavailable'
+        if optional_visual_failed or not any(item.audit_details_json for item in visual_proposal.mutations):
+            parsed_data['visual_representation'] = None
+        elif visual_proposal.product_details_removed:
+            visual_mutation = next(item for item in visual_proposal.mutations if item.audit_details_json)
+            parsed_data['visual_representation'] = json.loads(visual_mutation.specification_json)
+            parsed_data['visualization_status'] = 'product_details_unverified'
+        if optional_visual_failed:
+            parsed_data['visualization_status'] = 'unavailable'
+        if parsed_data.get('cost_comparison') is not None:
+            parsed_data['cost_comparison'] = json.loads(financial_proposal.normalized_cost_json)
+        proposal = plan_consultation_changes(ConsultationPlanningInput(
+            state=snapshot_consultation_state(state),
+            validated_response_json=json.dumps(parsed_data, ensure_ascii=False),
+            intent_info_json=json.dumps(intent_info, ensure_ascii=False),
+            orchestration_intent=orch_intent,
+            established_domains_json=json.dumps(established_domains, ensure_ascii=False),
+            raw_facts_json=json.dumps(raw_facts, ensure_ascii=False),
+            explicit_visual_request=is_explicit_vis,
+        ))
+        product_fit = json.loads(proposal.normalized_product_fit_json)
+        if isinstance(parsed_data.get('product_fit'), dict):
+            parsed_data['product_fit'].clear()
+            parsed_data['product_fit'].update(product_fit)
         if not is_explicit_vis:
             parsed_data['visual_representation'] = None
-
-        if parsed_data.get('visual_representation'):
-            v_spec = parsed_data['visual_representation']
-            v_type = v_spec.get('type', 'workflow')
-            state.selected_visualization = v_type
-            gen_list = list(state.generated_visualizations or [])
-            if v_type not in gen_list:
-                gen_list.append(v_type)
-            state.generated_visualizations = gen_list
-
-        state.save()
+        apply_consultation_proposal(proposal, state)
 
         # Update dynamic conversation title if established
         new_title = parsed_data.get('conversation_title')
@@ -1503,80 +1511,20 @@ You MUST return ONLY valid JSON matching this schema:
                 conversation.topic_summary = clean_t
             conversation.save(update_fields=['title', 'topic_summary', 'updated_at'])
 
-        # Handle Recommendations if matched
-        matched_prods = product_fit.get('matched_products', [])
-        for p_data in matched_prods:
-            prod_obj = Product.objects.filter(name__icontains=p_data.get('product_name', '')).first()
-            ProductRecommendation.objects.create(
-                conversation=conversation,
-                product=prod_obj,
-                product_name=p_data.get('product_name', 'CALDIM Enterprise Solution'),
-                fit_classification=p_data.get('fit_classification', 'direct_fit'),
-                rationale=p_data.get('rationale', ''),
-                evidence_points=p_data.get('evidence_points', []),
-                gaps=p_data.get('gaps', []),
-                requires_staff_review=p_data.get('requires_staff_review', False)
-            )
-
-        # Handle Diagram
-        diag_data = parsed_data.get('diagram')
-        if diag_data and diag_data.get('should_generate'):
-            GeneratedDiagram.objects.create(
-                conversation=conversation,
-                diagram_type=diag_data.get('diagram_type', 'flowchart'),
-                title=diag_data.get('title', 'Optimized Architecture'),
-                specification={
-                    'nodes': diag_data.get('nodes', []),
-                    'edges': diag_data.get('edges', []),
-                    'summary': diag_data.get('summary', '')
-                }
-            )
-
-        # Handle Cost Comparison
-        cost_data = parsed_data.get('cost_comparison')
-        if cost_data and cost_data.get('should_include'):
-            SolutionComparison.objects.create(
-                conversation=conversation,
-                traditional_cost=cost_data.get('traditional_cost', 0),
-                caldim_solution_cost=cost_data.get('caldim_solution_cost', 0),
-                annual_savings=cost_data.get('annual_savings', 0),
-                estimated_roi_months=cost_data.get('estimated_roi_months', 6),
-                tco_breakdown=cost_data.get('tco_breakdown', {}),
-                assumptions=cost_data.get('assumptions', [])
-            )
-
-        # Handle Visual Representation (Part 2)
-        v_rep = parsed_data.get('visual_representation')
-        if v_rep and (v_rep.get('should_generate') is not False) and v_rep.get('title'):
-            try:
-                GeneratedDiagram.objects.create(
-                    conversation=conversation,
-                    diagram_type=v_rep.get('type', 'workflow')[:30],
-                    title=v_rep.get('title', 'Visual Architecture')[:255],
-                    specification=v_rep
-                )
-                from apps.core.models import ActivityAuditLog
-                ActivityAuditLog.objects.create(
-                    actor_type='ai',
-                    actor_id='gemini',
-                    action='visual_representation_generated',
-                    resource_type='GeneratedDiagram',
-                    resource_id=str(conversation.id),
-                    details={
-                        'type': v_rep.get('type', 'workflow'),
-                        'title': v_rep.get('title', ''),
-                        'visitor_name': visitor.full_name,
-                        'company_name': visitor.company_name
-                    }
-                )
-            except Exception as v_err:
-                logger.error(f"Failed to persist visual representation or audit log: {v_err}")
-
-        # Enforce Product Claim & Quality Validation Layers
-        parsed_data = ProductClaimValidator.validate_and_sanitize(parsed_data, retrieved_knowledge, intent_info)
-        parsed_data = ResponseQualityValidator.validate_and_refine(
-            parsed_data, user_message_text, intent_info, previous_context
+        from apps.ai.recommendation_planning import (
+            RecommendationPlanningInput, plan_recommendation_changes, apply_recommendation_proposal,
         )
+        recommendation_proposal = plan_recommendation_changes(RecommendationPlanningInput(
+            conversation_id=str(conversation.id),
+            operation_id=str(uuid.uuid4()),
+            validated_product_fit_json=json.dumps(product_fit, ensure_ascii=False),
+            approved_catalog=approved_catalog,
+        ))
+        product_fit = json.loads(recommendation_proposal.normalized_product_fit_json)
+        if isinstance(parsed_data.get('product_fit'), dict):
+            parsed_data['product_fit'].clear()
+            parsed_data['product_fit'].update(product_fit)
+        apply_recommendation_proposal(recommendation_proposal, conversation)
 
         # Progressive provenanced extraction & follow-up readiness evaluation
         if turn_snapshot is not None:
@@ -1610,6 +1558,7 @@ You MUST return ONLY valid JSON matching this schema:
             from django.core.exceptions import PermissionDenied
             raise PermissionDenied('Turn snapshot does not match the conversation')
         visitor = conversation.visitor
+        original_visitor_category = visitor.visitor_category
         generation_visitor = visitor
         generation_conversation = conversation
         generation_documents = None
@@ -1759,23 +1708,17 @@ You MUST return ONLY valid JSON matching this schema:
         )
 
         # Preserve the category used to build the prompt, without saving it yet.
-        suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
+        from apps.ai.intent_planning import choose_visitor_category
         visitor.business_intent = visitor_intent_info['visitor_intent']
-        if visitor.visitor_category != 'returning_business':
-            if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
-                visitor.visitor_category = 'student_academic'
-            elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
-                visitor.visitor_category = 'business_prospect'
+        visitor.visitor_category = choose_visitor_category(visitor.visitor_category, visitor_intent_info)
         if generation_visitor is not visitor:
             generation_visitor.business_intent = visitor_intent_info['visitor_intent']
-            if generation_visitor.visitor_category != 'returning_business':
-                if suggested_cat == 'student_academic' and generation_visitor.visitor_category != 'business_prospect':
-                    generation_visitor.visitor_category = 'student_academic'
-                elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
-                    generation_visitor.visitor_category = 'business_prospect'
+            generation_visitor.visitor_category = choose_visitor_category(generation_visitor.visitor_category, visitor_intent_info)
 
         # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
         retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
+        from apps.ai.recommendation_planning import load_approved_catalog
+        approved_catalog = load_approved_catalog()
         attached_docs_context, image_docs = self.get_attached_documents_context(
             conversation,
             user_message=user_message_text,
@@ -1795,6 +1738,16 @@ You MUST return ONLY valid JSON matching this schema:
             established_domains_summary=established_domains_summary,
             originating_context_block=originating_context_block,
         )
+        evidence = [
+            {'product_name': p.name, 'capability_id': c.id, 'description': c.description,
+             'document_id': c.document_id, 'source_reference': c.document_title,
+             'limitations': c.limitations}
+            for p in approved_catalog for c in p.capabilities
+        ]
+        system_prompt += ('\nFor each product capability claim, include capability_claims with the exact '
+                          'capability_id, description, document_id, and source_reference from this '
+                          'approved evidence. Do not claim other product features.\n' +
+                          json.dumps(evidence, ensure_ascii=False))
 
         # Construct multimodal contents payload
         gemini_contents = []
@@ -1859,79 +1812,54 @@ You MUST return ONLY valid JSON matching this schema:
                 }
             }
 
+        # Catalog retrieval is explicit; validators themselves do not query the ORM.
+        approved_products = tuple(product.name for product in approved_catalog)
+        parsed_data['intent'] = intent
+        parsed_data['orchestration_intent'] = orch_intent
+        parsed_data['domain'] = active_domain
+        parsed_data['knowledge_sources'] = knowledge_sources
+        parsed_data = ProductClaimValidator.validate_and_sanitize(
+            parsed_data, retrieved_knowledge, intent_info, approved_products,
+        )
+        from apps.ai.capability_validation import validate_capability_claims
+        parsed_data = validate_capability_claims(parsed_data, approved_catalog)
+        parsed_data = ResponseQualityValidator.validate_and_refine(
+            parsed_data, user_message_text, intent_info, previous_context,
+        )
+        if (intent in (IntentType.PRODUCT_RECOMMENDATION, IntentType.CALDIM_PRODUCT_INQUIRY,
+                       IntentType.PRODUCT_COMPARISON) or intent_info.get('allow_product_promotion')
+                or parsed_data.get('product_fit', {}).get('matched_products')):
+            from apps.ai.capability_validation import render_product_consultation
+            parsed_data = render_product_consultation(parsed_data, approved_catalog, user_message_text)
+
         with transaction.atomic():
+            if turn_snapshot is not None:
+                # Match EndSessionView's session-first ordering before visitor,
+                # discovery or consent mutations. The outer queue transaction
+                # retains this lock through assistant-message completion.
+                from apps.sessions_app.models import VisitorSession
+                from apps.sessions_app.exceptions import SessionClosed
+                active_session = VisitorSession.objects.select_for_update().filter(
+                    id=turn_snapshot.session.id, visitor_id=conversation.visitor_id,
+                    is_active=True, ended_at__isnull=True, is_kiosk_cleared=False,
+                ).first()
+                if active_session is None:
+                    raise SessionClosed()
             if pending_user_message is not None:
                 pending_user_message.save()
-            # Persist IntentClassificationRecord and update Visitor intent/category safely
-            try:
-                latest_user_msg = (turn_snapshot.current_message if turn_snapshot is not None else
-                                   conversation.messages.filter(role='user').order_by('-created_at').first())
-                IntentClassificationRecord.objects.create(
-                    conversation=conversation,
-                    visitor=visitor,
-                    message_id=str(latest_user_msg.id) if latest_user_msg else '',
-                    topic_intent=intent,
-                    visitor_intent=visitor_intent_info['visitor_intent'],
-                    secondary_intent=visitor_intent_info.get('secondary_intent', ''),
-                    visitor_role_hypothesis=visitor_intent_info.get('visitor_role_hypothesis', 'UNKNOWN'),
-                    confidence_score=visitor_intent_info.get('confidence_score', 0.0),
-                    confidence_band=visitor_intent_info.get('confidence_band', 'LOW'),
-                    supporting_evidence=visitor_intent_info.get('supporting_evidence', []),
-                    business_relevance_score=visitor_intent_info.get('business_relevance_score', 0.0),
-                    recommended_next_action=visitor_intent_info.get('recommended_next_action', 'answer_and_clarify'),
-                    needs_clarification=visitor_intent_info.get('needs_clarification', False),
-                    clarification_question=visitor_intent_info.get('clarification_question', ''),
-                )
-                suggested_cat = visitor_intent_info.get('visitor_category_suggestion', 'general_visitor')
-                visitor.business_intent = visitor_intent_info['visitor_intent']
-                if visitor.visitor_category != 'returning_business':
-                    if suggested_cat == 'student_academic' and visitor.visitor_category != 'business_prospect':
-                        visitor.visitor_category = 'student_academic'
-                    elif suggested_cat == 'business_prospect' and visitor_intent_info.get('confidence_score', 0) >= 0.65:
-                        visitor.visitor_category = 'business_prospect'
-                visitor.save(update_fields=['business_intent', 'visitor_category', 'updated_at'])
-                if conversation:
-                    conversation.intent_summary = visitor_intent_info['visitor_intent']
-                    conversation.save(update_fields=['intent_summary', 'updated_at'])
-            except Exception as vi_err:
-                logger.error(f"Failed to persist IntentClassificationRecord: {vi_err}")
-
-            # Log intent classification into ActivityAuditLog
-            try:
-                from apps.core.models import ActivityAuditLog
-                ActivityAuditLog.objects.create(
-                    actor_type='ai',
-                    actor_id='intent_classifier',
-                    action='intent_classified',
-                    resource_type='Conversation',
-                    resource_id=str(conversation.id),
-                    details={
-                        'intent': intent,
-                        'target_product': target_product,
-                        'confidence': intent_info.get('confidence', 0.95),
-                        'message_snippet': user_message_text[:80],
-                        'sources_count': len(knowledge_sources),
-                        'sources': knowledge_sources
-                    }
-                )
-            except Exception as audit_err:
-                logger.error(f"Failed to record intent audit log: {audit_err}")
-
-            # Attach classified intent, orchestration intent, domain & verified knowledge sources to output payload
-            parsed_data['intent'] = intent
-            parsed_data['orchestration_intent'] = orch_intent
-            parsed_data['domain'] = active_domain
-            parsed_data['knowledge_sources'] = knowledge_sources
-
-            # Enforce zero CALDIM promotion boundary when product promotion is not authorized
-            if intent == IntentType.GENERAL_KNOWLEDGE or not intent_info.get('allow_product_promotion', False):
-                if intent == IntentType.GENERAL_KNOWLEDGE:
-                    parsed_data['product_fit'] = {
-                        'status': 'not_applicable',
-                        'title': 'Not Applicable',
-                        'message': 'General technology knowledge query — no product promotion.',
-                        'matched_products': []
-                    }
+            # Prepare and apply intent changes inside the existing transaction.
+            latest_user_msg = (turn_snapshot.current_message if turn_snapshot is not None else
+                               conversation.messages.filter(role='user').order_by('-created_at').first())
+            from apps.ai.intent_planning import IntentPlanningInput, plan_intent_changes, apply_intent_proposal
+            intent_proposal = plan_intent_changes(IntentPlanningInput(
+                conversation_id=str(conversation.id), visitor_id=str(visitor.id),
+                originating_message_id=str(latest_user_msg.id) if latest_user_msg else '',
+                original_visitor_category=original_visitor_category, topic_intent=intent,
+                visitor_intent_info_json=json.dumps(visitor_intent_info, ensure_ascii=False),
+                audit_details_json=json.dumps({'intent': intent, 'target_product': target_product,
+                    'confidence': intent_info.get('confidence', 0.95), 'message_snippet': user_message_text[:80],
+                    'sources_count': len(knowledge_sources), 'sources': knowledge_sources}, ensure_ascii=False)))
+            apply_intent_proposal(intent_proposal, conversation, visitor)
 
             return self._persist_generated_turn(
                 parsed_data=parsed_data, state=state, conversation=conversation,
@@ -1939,6 +1867,7 @@ You MUST return ONLY valid JSON matching this schema:
                 orch_intent=orch_intent, established_domains=established_domains,
                 raw_facts=raw_facts, retrieved_knowledge=retrieved_knowledge,
                 previous_context=previous_context, visitor_intent_info=visitor_intent_info,
+                approved_catalog=approved_catalog,
                 turn_snapshot=turn_snapshot,
             )
 

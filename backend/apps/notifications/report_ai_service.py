@@ -410,11 +410,8 @@ def validate_and_ground_report(
     # Validate Product Recommendations strictly against approved DB Product & KnowledgeBase
     validated_products: List[Dict[str, Any]] = []
     seen_prod_ids = set()
-    kb_by_prod_id: Dict[str, str] = {}
-    for ch in KnowledgeChunk.objects.filter(document__status='published').select_related('document'):
-        if ch.document.product_id:
-            key = str(ch.document.product_id)
-            kb_by_prod_id[key] = kb_by_prod_id.get(key, '') + ' ' + (ch.chunk_text or '')
+    from apps.ai.recommendation_planning import load_approved_catalog
+    grounded_catalog = {p.id: p for p in load_approved_catalog()}
 
     raw_prods = raw_report.get('recommended_products') if isinstance(raw_report.get('recommended_products'), list) else []
     for rp in raw_prods[:5]:
@@ -425,15 +422,10 @@ def validate_and_ground_report(
         if not prod or pid_str in seen_prod_ids or prod.status != 'approved':
             continue
 
-        kb_corpus = kb_by_prod_id.get(pid_str, '')
         candidate_features = _clean_list(rp.get('relevant_features'), 6, 180)
-        verified_features = [f for f in candidate_features if _is_capability_supported(f, prod, kb_corpus)]
-
-        # Backfill from DB verified capabilities if AI supplied overly broad names
-        if not verified_features:
-            verified_features = [
-                c.name for c in prod.capabilities.all() if c.is_verified
-            ][:4]
+        approved = grounded_catalog.get(pid_str)
+        evidence = {c.description for c in approved.capabilities} if approved else set()
+        verified_features = [f for f in candidate_features if f in evidence]
 
         assoc_prob = _clean_text(rp.get('addresses_problem_id'), 20)
         if valid_prob_ids and assoc_prob not in valid_prob_ids:
@@ -446,10 +438,10 @@ def validate_and_ground_report(
         validated_products.append({
             'product_id': str(prod.id),
             'product_name': prod.name,
-            'verified_description': _clean_text(prod.description or prod.tagline, 420),
+            'verified_description': 'Product suitability requires staff review.',
             'relevant_features': verified_features,
             'addresses_problem_id': assoc_prob,
-            'how_it_helps': _clean_text(rp.get('how_it_helps'), 400) or _clean_text(prod.tagline, 240),
+            'how_it_helps': 'Confirm product suitability against documented capabilities and requirements.',
             'website_url': site_url,
         })
         seen_prod_ids.add(pid_str)

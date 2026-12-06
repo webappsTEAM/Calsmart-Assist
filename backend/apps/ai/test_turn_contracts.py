@@ -123,9 +123,35 @@ class SnapshotContractTests(TestCase):
         self.assertIn('First unique warehouse issue', prompts[0])
         self.assertNotIn('Second unique payroll issue', prompts[0])
         self.assertIn('Second unique payroll issue', prompts[1])
+        self.assertIn('A useful response for this requirement.', prompts[1])
         ids = list(IntentClassificationRecord.objects.filter(conversation=self.conversation)
                    .order_by('created_at').values_list('message_id', flat=True))
         self.assertEqual(ids, [str(first.user_message_id), str(second.user_message_id)])
+
+    def test_fifo_snapshot_excludes_current_answer_on_retry_and_regeneration(self):
+        first = queue_service.enqueue_message(self.conversation, 'First queued question', trigger_worker=False)
+        second = queue_service.enqueue_message(self.conversation, 'Second queued question', trigger_worker=False)
+        answer = ConversationMessage.objects.create(conversation=self.conversation, role='assistant', content='Answer to first',
+                                                     metadata={'user_message_id': str(first.user_message_id)})
+        first.status = 'completed'; first.assistant_message = answer
+        first.save(update_fields=['status', 'assistant_message'])
+        second_snapshot = self.prepare(message_id=second.user_message_id)
+        second_history = [m.content for m in second_snapshot.history]
+        self.assertLess(second_history.index('Answer to first'), second_history.index('Second queued question'))
+        retry = self.prepare(message_id=first.user_message_id)
+        regen = self.prepare(message_id=first.user_message_id, regeneration_target_id=answer.id)
+        for snapshot in (retry, regen):
+            contents = [m.content for m in snapshot.history]
+            self.assertNotIn('Answer to first', contents)
+            self.assertNotIn('Second queued question', contents)
+
+    def test_fifo_snapshot_includes_legacy_answer_linked_only_by_metadata(self):
+        first = queue_service.enqueue_message(self.conversation, 'First queued question', trigger_worker=False)
+        second = queue_service.enqueue_message(self.conversation, 'Second queued question', trigger_worker=False)
+        ConversationMessage.objects.create(conversation=self.conversation, role='assistant', content='Legacy answer',
+                                           metadata={'user_message_id': str(first.user_message_id)})
+        history = [m.content for m in self.prepare(message_id=second.user_message_id).history]
+        self.assertLess(history.index('Legacy answer'), history.index('Second queued question'))
 
     def test_generation_uses_snapshot_profile_consultation_and_document(self):
         from apps.ai.service import ai_orchestrator

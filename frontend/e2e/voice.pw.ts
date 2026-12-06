@@ -29,7 +29,7 @@ test('real MediaRecorder preserves the typed draft and never auto-sends', async 
   const input = page.getByLabel('Consultation message input');
   await expect(input).toBeVisible();
   await input.fill('Existing draft');
-  const supported = await page.evaluate(() => Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder));
+  const supported = await page.evaluate(() => Boolean(window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof window.MediaRecorder === 'function'));
   await page.getByRole('button', { name: 'Voice input', exact: true }).click();
   if (!supported) {
     await expect(page.getByText(/Microphone recording requires a secure origin and a supported browser/)).toBeVisible();

@@ -66,6 +66,29 @@ class ConversationalIntelligenceTests(TestCase):
         Comprehensive test running all 10 required questions through the orchestration pipeline.
         Asserts intent classification, knowledge segregation, and product fit boundaries.
         """
+        # The offline provider is supplied synthetic source-backed product
+        # claims; validation and the actual orchestrator remain unmocked.
+        from unittest.mock import patch
+        from apps.products.models import ProductCapability
+        from apps.knowledge.models import KnowledgeDocument
+        description = 'Synthetic warehouse, transportation, fleet and integrated workflows.'
+        document = KnowledgeDocument.objects.create(product=self.cal_logistics, title='Synthetic product evidence',
+            status='approved', raw_text=description)
+        capability = ProductCapability.objects.create(product=self.cal_logistics, name='Synthetic workflow',
+            description=description, source_reference=str(document.id))
+        offline_provider = ai_orchestrator._generate_dynamic_consulting_turn
+        def provider_with_synthetic_evidence(*args, **kwargs):
+            result = offline_provider(*args, **kwargs)
+            info = kwargs.get('intent_info') or {}
+            if info.get('intent') in ('caldim_product_inquiry', 'product_recommendation', 'product_comparison'):
+                result['product_fit'] = {'status': 'evaluating', 'matched_products': [{
+                    'product_name': self.cal_logistics.name, 'fit_classification': 'partial_fit',
+                    'capability_claims': [{'capability_id': str(capability.id), 'description': description,
+                        'document_id': str(document.id), 'source_reference': document.title}]}]}
+            return result
+        provider_patch = patch.object(ai_orchestrator, '_generate_dynamic_consulting_turn', side_effect=provider_with_synthetic_evidence)
+        provider_patch.start()
+        self.addCleanup(provider_patch.stop)
         # Question 1: What is n8n?
         t1 = ai_orchestrator.process_turn(self.conversation, "What is n8n?")
         self.assertEqual(t1.get('intent'), 'general_knowledge')
@@ -94,7 +117,8 @@ class ConversationalIntelligenceTests(TestCase):
         # Question 5: What products does CALDIM offer?
         t5 = ai_orchestrator.process_turn(self.conversation, "What products does CALDIM offer?")
         self.assertEqual(t5.get('intent'), 'caldim_product_inquiry')
-        self.assertEqual(t5.get('product_fit', {}).get('status'), 'fit_found')
+        # One supported capability does not establish a complete direct fit.
+        self.assertEqual(t5.get('product_fit', {}).get('status'), 'evaluating')
         self.assertTrue('cal logistics' in t5.get('reply', '').lower() or 'logistics' in t5.get('reply', '').lower())
         self.assertTrue('calems' in t5.get('reply', '').lower() or 'energy' in t5.get('reply', '').lower() or 'portfolio' in t5.get('reply', '').lower() or 'suite' in t5.get('reply', '').lower())
 
@@ -114,7 +138,7 @@ class ConversationalIntelligenceTests(TestCase):
         # Question 8: Which CALDIM product suits my requirements?
         t8 = ai_orchestrator.process_turn(self.conversation, "Which CALDIM product suits my requirements?")
         self.assertEqual(t8.get('intent'), 'product_recommendation')
-        self.assertEqual(t8.get('product_fit', {}).get('status'), 'fit_found')
+        self.assertEqual(t8.get('product_fit', {}).get('status'), 'evaluating')
         self.assertTrue('cal logistics' in t8.get('reply', '').lower())
 
         # Question 9: Can CAL Logistics operate as a standalone WMS?
@@ -416,13 +440,30 @@ class ContextAwareVisualizationTests(TestCase):
 
     def test_e_product_inquiry_isolation(self):
         """Test E: Product inquiry for CALTIMS uses approved documentation, does not promote CAL Logistics."""
-        turn = ai_orchestrator.process_turn(self.conversation, "Explain CALDIM's CALTIMS product.")
+        from unittest.mock import patch
+        from apps.products.models import Product, ProductCapability
+        from apps.knowledge.models import KnowledgeDocument
+        product = Product.objects.create(name='CALTIMS', slug='synthetic-caltims', description='Synthetic test product')
+        description = 'Synthetic Tool tracking capability.'
+        doc = KnowledgeDocument.objects.create(product=product, title='Synthetic tool documentation',
+            status='approved', raw_text=description)
+        capability = ProductCapability.objects.create(product=product, name='Synthetic Tool',
+            description=description, source_reference=str(doc.id))
+        response = {'reply': 'Synthetic provider response', 'stage': 'recommendation', 'context_state': {},
+            'product_fit': {'status': 'fit_found', 'matched_products': [{'product_name': product.name,
+            'fit_classification': 'direct_fit', 'capability_claims': [{'capability_id': str(capability.id),
+            'description': description, 'document_id': str(doc.id), 'source_reference': doc.title}]}]}}
+        with patch.object(ai_orchestrator, 'client', object()), \
+             patch.object(ai_orchestrator, '_generate_provider_response', return_value=(response, None, [])):
+            turn = ai_orchestrator.process_turn(self.conversation, "Explain CALDIM's CALTIMS product.")
         reply = turn.get('reply', '')
         self.assertIn("CALTIMS", reply)
         self.assertIn("Tool", reply)
+        self.assertIn(description, reply)
+        self.assertIn(doc.title, reply)
         self.assertNotIn("CAL Logistics", reply)
         self.assertEqual(turn.get('intent'), 'caldim_product_inquiry')
-        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'evaluating')
 
     def test_f_general_technical_question_isolation(self):
         """Test F: General question 'What is n8n?' returns objective explanation with zero CALDIM promotion."""
@@ -691,14 +732,29 @@ class ConsultationContinuityAndOnDemandVisualizationTests(TestCase):
             "I have a warehouse. How can I automate my process?"
         )
         # Ask for CALDIM product recommendation
-        turn = ai_orchestrator.process_turn(
-            self.conversation,
-            "What CALDIM products can address this requirement?"
-        )
+        from unittest.mock import patch
+        from apps.products.models import Product, ProductCapability
+        from apps.knowledge.models import KnowledgeDocument
+        product = Product.objects.create(name='CAL Logistics', slug='synthetic-logistics', description='Synthetic test product')
+        description = 'Synthetic warehouse workflow capability.'
+        doc = KnowledgeDocument.objects.create(product=product, title='Synthetic warehouse documentation',
+            status='approved', raw_text=description)
+        capability = ProductCapability.objects.create(product=product, name='Synthetic warehouse workflow',
+            description=description, source_reference=str(doc.id))
+        response = {'reply': 'Synthetic provider response', 'stage': 'recommendation', 'context_state': {},
+            'product_fit': {'status': 'fit_found', 'matched_products': [{'product_name': product.name,
+            'fit_classification': 'partial_fit', 'capability_claims': [{'capability_id': str(capability.id),
+            'description': description, 'document_id': str(doc.id), 'source_reference': doc.title}]}]}}
+        with patch.object(ai_orchestrator, 'client', object()), \
+             patch.object(ai_orchestrator, '_generate_provider_response', return_value=(response, None, [])):
+            turn = ai_orchestrator.process_turn(self.conversation, "What CALDIM products can address this requirement?")
         reply = turn.get('reply', '')
         self.assertIn("CAL Logistics", reply)
-        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
-        self.assertTrue(turn.get('is_verified') or turn.get('product_fit', {}).get('status') == 'fit_found')
+        self.assertIn(description, reply)
+        self.assertIn(doc.title, reply)
+        # Evidence establishes one capability, not complete requirement coverage.
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'evaluating')
+        self.assertEqual(turn['product_fit']['matched_products'][0]['fit_classification'], 'partial_fit')
 
     def test_h_new_conversation_clean_state_isolation(self):
         """
@@ -924,7 +980,7 @@ class AdaptiveOrchestrationAndSuggestionsTests(TestCase):
         )
         reply = turn.get('reply', '')
         self.assertIn('caltims', reply.lower())
-        self.assertEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
+        self.assertEqual(turn.get('product_fit', {}).get('status'), 'evaluating')
 
     def test_h_topic_combination_payroll_and_inventory(self):
         """Test H: Integrating payroll and inventory retrieves multi-domain context and explains integration cleanly."""

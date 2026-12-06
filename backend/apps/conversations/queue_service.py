@@ -11,6 +11,7 @@ from apps.conversations.models import Conversation, ConversationMessage, QueuedM
 from apps.consultations.models import ConsultationState
 from apps.uploads.models import UploadedDocument
 from apps.ai.service import ai_orchestrator
+from apps.sessions_app.exceptions import SessionClosed
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ class IdempotencyConflict(Exception):
 
 class InvalidAttachment(Exception):
     pass
+
 
 def get_conversation_lock(conversation_id: str) -> threading.Lock:
     with _locks_lock:
@@ -307,6 +309,13 @@ class ConversationQueueService:
                     try:
                         with transaction.atomic():
                             logger.info(f"Processing turn #{item.sequence_number} for conversation {conv.id} (attempt {attempt + 1})")
+                            if item.session_id:
+                                from apps.sessions_app.models import VisitorSession
+                                if not VisitorSession.objects.filter(
+                                    id=item.session_id, visitor_id=item.visitor_id, is_active=True,
+                                    ended_at__isnull=True, is_kiosk_cleared=False,
+                                ).exists():
+                                    raise SessionClosed()
                             # Transitional read-only preflight. The legacy orchestrator still
                             # reads ORM state and the outer queue lock remains authoritative.
                             snapshot = None
@@ -325,6 +334,17 @@ class ConversationQueueService:
                             if snapshot is not None:
                                 turn_kwargs['turn_snapshot'] = snapshot
                             ai_turn = ai_orchestrator.process_turn(conv, item.content, **turn_kwargs)
+
+                            # EndSessionView locks this row before closure. Lock it
+                            # before completing the turn so either closure wins and
+                            # the savepoint rolls back, or this turn commits first.
+                            if item.session_id:
+                                active_session = VisitorSession.objects.select_for_update().filter(
+                                    id=item.session_id, visitor_id=item.visitor_id, is_active=True,
+                                    ended_at__isnull=True, is_kiosk_cleared=False,
+                                ).first()
+                                if active_session is None:
+                                    raise SessionClosed()
 
                             # Explicit AI error handling (Requirements 8, 9, 10):
                             # Display clear error state with retry option. Never mark as completed when generation failed.
@@ -412,6 +432,16 @@ class ConversationQueueService:
                             success = True
                             break
 
+                    except SessionClosed:
+                        item.refresh_from_db()
+                        conv.refresh_from_db()
+                        item.status = 'cancelled'
+                        item.completed_at = timezone.now()
+                        item.error_message = 'Session closed before completion.'
+                        item.assistant_message = None
+                        item.save(update_fields=['status', 'completed_at', 'error_message', 'assistant_message', 'updated_at'])
+                        success = True
+                        break
                     except Exception as e:
                         logger.error(f"Error processing Turn #{item.sequence_number}: {e}")
                         # Savepoint rollback does not restore mutable model instances.
@@ -425,6 +455,19 @@ class ConversationQueueService:
 
                 # If failed after all retries
                 if not success:
+                    if item.session_id:
+                        from apps.sessions_app.models import VisitorSession
+                        active_session = VisitorSession.objects.select_for_update().filter(
+                            id=item.session_id, visitor_id=item.visitor_id, is_active=True,
+                            ended_at__isnull=True, is_kiosk_cleared=False,
+                        ).first()
+                        if active_session is None:
+                            item.status = 'cancelled'
+                            item.completed_at = timezone.now()
+                            item.error_message = 'Session closed before completion.'
+                            item.assistant_message = None
+                            item.save(update_fields=['status', 'completed_at', 'error_message', 'assistant_message', 'updated_at'])
+                            continue
                     item.status = 'failed'
                     item.completed_at = timezone.now()
                     item.save(update_fields=['status', 'completed_at', 'updated_at'])
@@ -544,13 +587,22 @@ class ConversationQueueService:
         if ai_turn.get('visual_inspection'):
             metadata['visual_inspection'] = ai_turn['visual_inspection']
 
+        if ai_turn.get('visualization_status'):
+            metadata['visualization_status'] = ai_turn['visualization_status']
+
+        if ai_turn.get('comparison_summary'):
+            metadata['comparison_summary'] = ai_turn['comparison_summary']
+
+        if ai_turn.get('customer_financial_statements'):
+            metadata['customer_financial_statements'] = ai_turn['customer_financial_statements']
+
         if ai_turn.get('visual_representation'):
             v_rep = ai_turn['visual_representation']
             if isinstance(v_rep, dict) and v_rep.get('should_generate') is not False:
                 metadata['visual_representation'] = v_rep
 
         matched = product_fit.get('matched_products', [])
-        if matched and product_fit.get('status') in ['fit_found', 'partial_fit', 'fit_with_customization']:
+        if matched and product_fit.get('status') in ['fit_found', 'partial_fit', 'fit_with_customization', 'evaluating']:
             metadata['recommendations'] = [{
                 'product_name': p.get('product_name'),
                 'fit_classification': p.get('fit_classification', 'direct_fit'),
@@ -571,21 +623,33 @@ class ConversationQueueService:
                 'edges': diag.get('edges', []),
             }
 
-        if ai_turn.get('cost_comparison', {}).get('should_include'):
+        if (isinstance(ai_turn.get('cost_comparison'), dict)
+                and ai_turn['cost_comparison'].get('record_status') == 'unavailable_incomplete_values'):
+            metadata['cost_comparison'] = ai_turn['cost_comparison']
+        if isinstance(ai_turn.get('cost_comparison'), dict) and ai_turn['cost_comparison'].get('should_include'):
             cost = ai_turn['cost_comparison']
             metadata['cost_comparison'] = cost
-            metadata['chart'] = {
-                'title': 'Cost & Investment Analysis',
-                'chart_type': 'bar',
-                'primary_label': 'Traditional Manual Process',
-                'secondary_label': 'CALDIM Automated Solution',
-                'unit': '₹ INR',
-                'data': [
-                    {'label': 'Initial Setup & Hardware', 'value': 200000, 'secondary_value': cost.get('tco_breakdown', {}).get('setup', 40000)},
-                    {'label': 'Annual Operational Cost', 'value': cost.get('traditional_cost', 450000), 'secondary_value': cost.get('caldim_solution_cost', 220000)},
-                    {'label': 'Estimated Net Annual Savings', 'value': 0, 'secondary_value': cost.get('annual_savings', 230000)},
-                ],
-            }
+            # A missing figure is unavailable, not a license to invent costs.
+            import math
+            traditional = cost.get('traditional_cost')
+            alternative = cost.get('caldim_solution_cost')
+            if all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                   and math.isfinite(value) and value >= 0 for value in (traditional, alternative)):
+                financial_inputs = cost.get('financial_inputs')
+                currency = financial_inputs.get('traditional_currency', 'INR') if isinstance(financial_inputs, dict) else 'INR'
+                basis = (cost.get('provenance') or {}).get('verification_status')
+                chart_title = ('Illustrative Annual Cost Comparison' if basis == 'illustrative' else
+                               'Customer-provided Annual Cost Comparison' if basis == 'customer_reported' else
+                               'Annual Cost Comparison')
+                metadata['chart'] = {
+                    'title': chart_title,
+                    'chart_type': 'bar',
+                    'primary_label': 'Traditional Manual Process',
+                    'secondary_label': 'CALDIM Automated Solution',
+                    'unit': '₹ INR' if currency == 'INR' else currency,
+                    'data': [{'label': 'Annual Operational Cost', 'value': traditional,
+                              'secondary_value': alternative}],
+                }
 
         if extra_metadata:
             metadata.update(extra_metadata)
@@ -607,7 +671,12 @@ class ConversationQueueService:
             locked = query.filter(id=conversation.id).first()
             if not locked:
                 return None, 'Conversation is currently busy. Please try again shortly.', 409
-            return self._regenerate_owned_message(locked, target_msg)
+            target = ConversationMessage.objects.filter(
+                pk=target_msg.pk, conversation=locked, role='assistant', is_active=True,
+            ).first()
+            if target is None:
+                return None, 'Assistant message is unavailable.', 404
+            return self._regenerate_owned_message(locked, target)
 
     def _regenerate_owned_message(self, conversation: Conversation, target_msg: ConversationMessage):
         """
@@ -643,35 +712,36 @@ class ConversationQueueService:
             return None, 'Conversation is currently busy. Please try again shortly.', 409
 
         try:
-            safe_db_op(lambda: Conversation.objects.filter(id=conversation.id).update(is_processing_turn=True))
-            ai_turn = ai_orchestrator.process_turn(
-                conversation,
-                user_msg.content,
-                exclude_message_ids=[target_msg.id],
-            )
-            if not ai_turn or ai_turn.get('is_error'):
-                err_msg = (ai_turn or {}).get('error_message') or 'AI service is temporarily unavailable. Please try again.'
-                return None, err_msg, 503
+            with transaction.atomic():
+                safe_db_op(lambda: Conversation.objects.filter(id=conversation.id).update(is_processing_turn=True))
+                ai_turn = ai_orchestrator.process_turn(
+                    conversation,
+                    user_msg.content,
+                    exclude_message_ids=[target_msg.id],
+                )
+                if not ai_turn or ai_turn.get('is_error'):
+                    err_msg = (ai_turn or {}).get('error_message') or 'AI service is temporarily unavailable. Please try again.'
+                    return None, err_msg, 503
 
-            seq_num = prev_meta.get('sequence_number') or (user_msg.metadata or {}).get('sequence_number')
-            new_meta = self._apply_ai_turn_state_and_metadata(
-                conv=conversation,
-                ai_turn=ai_turn,
-                sequence_number=seq_num,
-                extra_metadata={
-                    'user_message_id': str(user_msg.id),
-                    **({'queued_id': prev_meta['queued_id']} if prev_meta.get('queued_id') else {}),
-                    'regenerated_at': timezone.now().isoformat(),
-                    'regenerate_count': int(prev_meta.get('regenerate_count') or 0) + 1,
-                },
-            )
-            # Clear stale rating flags on regenerated reply
-            new_meta.pop('feedback', None)
+                seq_num = prev_meta.get('sequence_number') or (user_msg.metadata or {}).get('sequence_number')
+                new_meta = self._apply_ai_turn_state_and_metadata(
+                    conv=conversation,
+                    ai_turn=ai_turn,
+                    sequence_number=seq_num,
+                    extra_metadata={
+                        'user_message_id': str(user_msg.id),
+                        **({'queued_id': prev_meta['queued_id']} if prev_meta.get('queued_id') else {}),
+                        'regenerated_at': timezone.now().isoformat(),
+                        'regenerate_count': int(prev_meta.get('regenerate_count') or 0) + 1,
+                    },
+                )
+                # Clear stale rating flags on regenerated reply
+                new_meta.pop('feedback', None)
 
-            target_msg.content = ai_turn.get('reply') or target_msg.content
-            target_msg.metadata = new_meta
-            target_msg.save(update_fields=['content', 'metadata', 'updated_at'])
-            return target_msg, None, 200
+                target_msg.content = ai_turn.get('reply') or target_msg.content
+                target_msg.metadata = new_meta
+                target_msg.save(update_fields=['content', 'metadata', 'updated_at'])
+                return target_msg, None, 200
         except Exception as exc:
             logger.error(f"Regenerate failed for message {target_msg.id}: {exc}")
             return None, f'Unable to regenerate response: {exc}', 503

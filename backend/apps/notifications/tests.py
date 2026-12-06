@@ -259,8 +259,24 @@ class ConsultationReportWorkflowTests(TestCase):
         )
         self.assertEqual(len(validated['recommended_products']), 1)
         feats = validated['recommended_products'][0]['relevant_features']
-        self.assertIn('Barcode Inventory Traceability', feats)
+        # A verified capability flag alone is not a traceable approved source.
+        self.assertEqual(feats, [])
         self.assertFalse(any('$50' in f or 'Teleportation' in f or 'Drone' in f for f in feats))
+
+    def test_report_includes_capability_only_with_traceable_approved_evidence(self):
+        from apps.knowledge.models import KnowledgeDocument
+        visitor, _, conv = self._new_session()
+        ConversationMessage.objects.create(conversation=conv, role='user', content='Need warehouse tracking')
+        capability = self.approved_product.capabilities.get()
+        document = KnowledgeDocument.objects.create(product=self.approved_product, title='Synthetic source',
+            status='approved', raw_text=capability.description)
+        capability.source_reference = str(document.id)
+        capability.save(update_fields=['source_reference'])
+        raw = {'recommended_products': [{'product_id': str(self.approved_product.id),
+                                         'relevant_features': [capability.description, 'Imaginary capability']}]}
+        result = validate_and_ground_report(raw, visitor, list(conv.messages.all()), [],
+            {str(self.approved_product.id): self.approved_product}, ConsultationReportConfig.objects.create())
+        self.assertEqual(result['recommended_products'][0]['relevant_features'], [capability.description])
 
     def test_04_long_conversation_preserves_earlier_requirements_hierarchically(self):
         visitor, _, conv = self._new_session(email='long@factory.test')

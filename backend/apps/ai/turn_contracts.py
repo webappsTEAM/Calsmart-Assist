@@ -145,6 +145,38 @@ class ProposedConsultationChanges(ImmutableContract):
     proposed_solution: Optional[str] = None
 
 
+@dataclass(frozen=True, repr=False)
+class ConsultationMutationProposal(ImmutableContract):
+    """Resulting values for the consultation fields touched by one turn.
+
+    JSON strings preserve nested JSON types without exposing mutable objects.
+    `create` records whether the planning input had an existing state.
+    """
+    create: bool
+    current_phase: str
+    discovered_industry: str
+    current_focus: str
+    known_so_far: str
+    still_to_clarify: str
+    business_domain: str
+    primary_problem: str
+    user_requirements_json: str
+    identified_constraints_json: str
+    proposed_solution: str
+    functional_modules_json: str
+    active_roadmap_phase: Optional[int]
+    unresolved_questions_json: str
+    conversation_summary: str
+    facts_json: str
+    product_fit_status: str
+    product_fit_title: str
+    product_fit_message: str
+    implementation_roadmap_json: str
+    selected_visualization: str
+    generated_visualizations_json: str
+    normalized_product_fit_json: str
+
+
 @dataclass(frozen=True)
 class ProposedDiscoveryField(ImmutableContract):
     name: str
@@ -185,6 +217,42 @@ class ProposedRecommendationChanges(ImmutableContract):
     requires_staff_review: bool = False
 
 
+@dataclass(frozen=True, repr=False)
+class ApprovedCapability(ImmutableContract):
+    id: str
+    description: str
+    limitations: str
+    document_id: str
+    document_title: str
+    document_version: int
+
+
+@dataclass(frozen=True, repr=False)
+class ApprovedProduct(ImmutableContract):
+    id: str
+    name: str
+    capabilities: Tuple[ApprovedCapability, ...] = ()
+
+
+@dataclass(frozen=True, repr=False)
+class RecommendationMutation(ImmutableContract):
+    record_id: str
+    product_id: Optional[str]
+    product_name: str
+    fit_classification: str
+    rationale: str
+    evidence_points_json: str
+    gaps_json: str
+    requires_staff_review: bool
+
+
+@dataclass(frozen=True, repr=False)
+class RecommendationMutationProposal(ImmutableContract):
+    conversation_id: str
+    recommendations: Tuple[RecommendationMutation, ...]
+    normalized_product_fit_json: str
+
+
 @dataclass(frozen=True)
 class ProposedVisualizationChanges(ImmutableContract):
     diagram_type: str
@@ -217,10 +285,10 @@ class StagedTurnResult(ImmutableContract):
     snapshot_fingerprint: str
     assistant_reply: str
     intent: Optional[ProposedIntentChanges] = None
-    consultation: Optional[ProposedConsultationChanges] = None
+    consultation: Optional[Union[ProposedConsultationChanges, ConsultationMutationProposal]] = None
     discovery: Optional[Union[ProposedDiscoveryChanges, 'DiscoveryProposal']] = None
     conversation: Optional[ProposedConversationChanges] = None
-    recommendations: Tuple[ProposedRecommendationChanges, ...] = ()
+    recommendations: Tuple[Union[ProposedRecommendationChanges, RecommendationMutation], ...] = ()
     visualizations: Tuple[ProposedVisualizationChanges, ...] = ()
     comparison: Optional[ProposedComparison] = None
     telemetry: Tuple[ProposedTelemetryEvent, ...] = ()
@@ -243,8 +311,8 @@ def _plain(value):
 def prepare_turn_snapshot(*, session_token, conversation_id, message_id, attachment_ids=(), regeneration_target_id=None):
     """Prepare an authorized value-only snapshot. Caller must hold a trusted token.
 
-    History ends at the current user message, so later queue submissions do not
-    change its fingerprint. Fingerprints are not stale-state enforcement.
+    Queued turns use logical FIFO relationships; legacy turns use timestamps.
+    Fingerprints are not stale-state enforcement.
     """
     from apps.sessions_app.models import VisitorSession
     from apps.conversations.models import Conversation, ConversationMessage
@@ -252,6 +320,7 @@ def prepare_turn_snapshot(*, session_token, conversation_id, message_id, attachm
     from apps.uploads.models import UploadedDocument
     from apps.visitors.models import VisitorIdentity, VisitorConsent
     from apps.ai.attachment_selection import eligible_conversation_documents
+    from apps.conversations.turn_history import turn_history
 
     try:
         token = UUID(str(session_token))
@@ -298,7 +367,7 @@ def prepare_turn_snapshot(*, session_token, conversation_id, message_id, attachm
     docs = list(UploadedDocument.objects.filter(id__in=ids, conversation=conv, visitor_id=session.visitor_id).order_by('id'))
     if len(docs) != len(ids) or any(d.is_expired or d.status != 'active' or d.validation_status != 'valid' or d.processing_status != 'ready' for d in docs):
         raise PermissionDenied('Attachment unavailable')
-    history = tuple(_message(m) for m in ConversationMessage.objects.filter(conversation=conv, created_at__lte=msg.created_at, is_active=True).order_by('created_at', 'id'))
+    history = tuple(_message(m) for m in turn_history(conv, msg))
     state = ConsultationState.objects.filter(conversation=conv).first()
     snapshot = TurnContextSnapshot(
         session=SessionSnapshot(str(session.id), str(session.visitor_id), session.is_active, str(session.ended_at) if session.ended_at else None, session.is_kiosk_cleared),
