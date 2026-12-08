@@ -1,0 +1,13 @@
+id,speaker,condition,reference,before,after,before_ms,after_ms
+S01,,normal,Tell me about CALDIM products,,,,
+S02,,normal,How does CALTIMS handle employee timesheet approval,,,,
+S03,,normal,I want to maintain employee attendance and payroll,,,,
+S04,,normal,Can CALBUY manage our purchase order and goods receipt,,,,
+S05,,normal,Show me CalSteel for structural steel fabrication,,,,
+S06,,normal,We need BOQ BOM and RFQ with our ERP,,,,
+S07,,normal,Payroll is not required only attendance with geofencing,,,,
+S08,,normal,Our warehouse has 25 racks and 3000 items,,,,
+S09,,normal,Which food contains calcium,,,,
+S10,,normal,Can I call by your office tomorrow,,,,
+S11,,tamil-english,எங்க company-க்கு timesheet product வேணும்,,,,
+S12,,hindi-english,हमें inventory और purchase order software चाहिए,,,,

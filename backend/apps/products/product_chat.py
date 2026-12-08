@@ -528,6 +528,123 @@ def _shorten_md(text: str, limit: int) -> str:
     return shorten_markdown(text, limit) + '\n\nAsk me to explain it in detail for the complete description.'
 
 
+def _attach_product_tabs(visual: Optional[dict], u) -> Optional[dict]:
+    """Populate real sub-tab data (Workflow, Architecture, Modules, Features) from documented Understanding."""
+    if not visual or not isinstance(visual, dict):
+        return visual
+    tabs: Dict[str, dict] = {}
+    vtype = visual.get('type') or 'workflow'
+    if vtype == 'workflow':
+        tabs['workflow'] = dict(visual)
+    elif u.workflows:
+        wf = u.workflows[0]
+        wf_vis = workflow_visual(u.name, wf.section, wf.steps) if wf.section else None
+        if wf_vis:
+            tabs['workflow'] = wf_vis
+
+    if vtype == 'architecture':
+        tabs['architecture'] = dict(visual)
+    else:
+        arch_blocks = []
+        for idx, (heading, items) in enumerate(list(u.architecture or [])[:5], 1):
+            clean_h = _mermaid_label(heading, 40)
+            clean_items = [_mermaid_label(x, 38) for x in items[:5] if _mermaid_label(x, 38)]
+            if clean_h and clean_items:
+                inner = '\n'.join(f'    A{idx}N{j}["{lbl}"]' for j, lbl in enumerate(clean_items, 1))
+                arch_blocks.append(f'  subgraph A{idx}["{clean_h}"]\n{inner}\n  end')
+        if not arch_blocks and u.technology:
+            for idx, (heading, _tbl, stmts) in enumerate(list(u.technology)[:5], 1):
+                clean_h = _mermaid_label(heading, 40)
+                clean_items = [_mermaid_label(x, 38) for x in stmts[:4] if _mermaid_label(x, 38)] or [clean_h]
+                if clean_h:
+                    inner = '\n'.join(f'    T{idx}N{j}["{lbl}"]' for j, lbl in enumerate(clean_items, 1))
+                    arch_blocks.append(f'  subgraph T{idx}["{clean_h}"]\n{inner}\n  end')
+        if len(arch_blocks) >= 2:
+            tabs['architecture'] = {
+                'type': 'architecture',
+                'format': 'mermaid',
+                'title': f'{u.name}: Documented Architecture & Layers',
+                'subtitle': 'Components as documented',
+                'description': 'Architecture layers and components from the published product documentation.',
+                'mermaid_code': 'flowchart TB\n' + '\n'.join(arch_blocks),
+                'evidence_badge': 'From CALDIM product documentation',
+                'is_verified': False,
+            }
+
+    pillars = []
+    if u.capabilities:
+        pillars.append({
+            'id': 'functional-modules',
+            'name': f'{u.name} Functional Modules',
+            'description': 'Documented functional modules and capabilities.',
+            'submodules': [
+                {
+                    'id': f'cap-{idx}',
+                    'name': cap.title,
+                    'details': cap.description or ('; '.join(cap.points[:3]) if cap.points else 'Documented module'),
+                    'outputs': cap.points[:3],
+                }
+                for idx, cap in enumerate(u.capabilities[:16], 1)
+            ],
+        })
+    if u.components:
+        pillars.append({
+            'id': 'technical-components',
+            'name': 'Platform & Technical Components',
+            'description': 'Documented technical and platform components.',
+            'submodules': [
+                {
+                    'id': f'comp-{idx}',
+                    'name': comp.title,
+                    'details': comp.description or ('; '.join(comp.points[:3]) if comp.points else 'Documented component'),
+                }
+                for idx, comp in enumerate(u.components[:12], 1)
+            ],
+        })
+    if pillars:
+        tabs['modules'] = {
+            'type': 'modules',
+            'format': 'structured',
+            'title': f'{u.name}: Documented Modules ({sum(len(p["submodules"]) for p in pillars)})',
+            'subtitle': 'Product module breakdown',
+            'description': 'Modules and components extracted from the published product documentation.',
+            'pillars': pillars,
+            'evidence_badge': 'From CALDIM product documentation',
+            'is_verified': False,
+        }
+
+    if u.capabilities:
+        tabs['features'] = {
+            'type': 'features',
+            'format': 'structured',
+            'title': f'{u.name}: Documented Features ({len(u.capabilities)})',
+            'subtitle': 'Key capabilities & outputs',
+            'description': 'Documented features and what each module provides.',
+            'feature_groups': [
+                {
+                    'category': f'{u.name} Capabilities',
+                    'features': [
+                        {
+                            'name': cap.title,
+                            'module': cap.role or u.name,
+                            'purpose': cap.description or (cap.points[0] if cap.points else 'Documented capability'),
+                            'outputs': cap.points[:3],
+                        }
+                        for cap in u.capabilities[:12]
+                    ],
+                }
+            ],
+            'evidence_badge': 'From CALDIM product documentation',
+            'is_verified': False,
+        }
+
+    enriched = dict(visual)
+    enriched['active_tab'] = vtype if vtype in tabs else next(iter(tabs), vtype)
+    if tabs:
+        enriched['tabs_data'] = tabs
+    return enriched
+
+
 def answer_product_question(product, question: str, evidence=None, preferred_ids=(), context=None) -> dict:
     """Customer-facing answer planned from the product's functional understanding.
 
@@ -548,7 +665,7 @@ def answer_product_question(product, question: str, evidence=None, preferred_ids
     return {'reply': reply, 'knowledge_sources': sources, 'supporting_sources': plan.sources,
             'quick_replies': follow[:MAX_SUGGESTIONS], 'answer_topic': topic,
             'evidence_ids': [str(ev.id) for ev in evidence if str(ev.capability_id) in set(preferred_ids)],
-            'visual_representation': plan.visual, 'speech_text': speech_for(plan),
+            'visual_representation': _attach_product_tabs(plan.visual, u), 'speech_text': speech_for(plan),
             'product_context': context_out}
 
 

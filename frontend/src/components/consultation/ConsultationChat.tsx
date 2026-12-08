@@ -19,6 +19,7 @@ import { VisualRepresentationCard } from './VisualRepresentationCard';
 import { RelevantProductsCard } from './RelevantProductsCard';
 import { SolutionRecommendations } from './SolutionRecommendations';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { splitClosingQuestion } from './closingQuestion';
 import { useVoice } from './useVoice';
 import { AutoSpeakOffer, MicButton, VoiceFixes, VoiceOptions, VoiceRecordingBar } from './VoiceComposer';
 import { useAutoSpeak } from './autoSpeak';
@@ -1661,7 +1662,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                             </div>
                           ) : (
                             <>
-                              <MarkdownRenderer content={m.content} variant={scopedProduct ? 'conversational' : 'default'} />
+                              <MarkdownRenderer content={splitClosingQuestion(m).body} variant="conversational" />
                               {scopedProduct && (m.supporting_sources?.length ?? 0) > 0 && (
                                 <details className="mt-1 text-[13px] sm:text-sm text-[#525B57]" data-testid="supporting-sources">
                                   <summary className="cursor-pointer select-none text-[#126D65]">Supporting documentation ({m.supporting_sources!.length})</summary>
@@ -1669,6 +1670,18 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                                     {m.supporting_sources!.map(src => <li key={src}>{src}</li>)}
                                   </ul>
                                 </details>
+                              )}
+                              {m.solution_recommendations && m.solution_recommendations.length > 0 && (
+                                <SolutionRecommendations
+                                  recommendations={m.solution_recommendations}
+                                  catalogProducts={catalogProducts}
+                                  onExploreProductChat={(id) => { void handleOpenProductChat(id); }}
+                                />
+                              )}
+                              {splitClosingQuestion(m).question && (
+                                <p className="mt-3 text-[15px] sm:text-base leading-7 text-[#191D1B]" data-testid="closing-question">
+                                  {splitClosingQuestion(m).question}
+                                </p>
                               )}
                               {voice.enabled && !voice.serverSpeech && isPersistedMsg && !isErrorMsg && !voice.fallbackConsent && (
                                 <p className="text-xs text-[#68716D]" role="note">
@@ -1743,16 +1756,9 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                                 </div>
                               )}
 
-                              {m.solution_recommendations && m.solution_recommendations.length > 0 && (
-                                <SolutionRecommendations
-                                  recommendations={m.solution_recommendations}
-                                  catalogProducts={catalogProducts}
-                                  onExploreProductChat={(id) => { void handleOpenProductChat(id); }}
-                                />
-                              )}
 
                               {/* Structured Product Recommendation Shelf */}
-                              {!m.solution_recommendations?.length && m.recommendations && m.recommendations.length > 0 && (
+                              {!m.solution_plan && !m.solution_recommendations?.length && m.recommendations && m.recommendations.length > 0 && (
                                 <RelevantProductsCard
                                   recommendations={m.recommendations}
                                   catalogProducts={catalogProducts}
@@ -2321,7 +2327,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                 </div>
               )}
               <VoiceRecordingBar voice={voice} />
-              <VoiceFixes voice={voice} />
+              <VoiceFixes voice={voice} draft={inputText} />
               {(uploadError || voice.error) && (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">

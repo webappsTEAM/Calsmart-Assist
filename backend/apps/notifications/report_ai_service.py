@@ -96,7 +96,7 @@ def report_scope(conversation: Optional[Conversation]) -> Tuple[bool, List[Conve
     return meaningful, msgs, convs
 
 
-PRODUCT_SUITABILITY_NOTE = 'Suitability for your specific requirements requires review by CALDIM engineering.'
+PRODUCT_SUITABILITY_NOTE = 'Our team can confirm how well this suits your exact requirements.'
 
 
 def build_products_explored(conversations: List[Conversation]) -> Tuple[List[Dict[str, Any]], bool]:
@@ -528,10 +528,10 @@ def validate_and_ground_report(
         validated_products.append({
             'product_id': str(prod.id),
             'product_name': prod.name,
-            'verified_description': 'Product suitability requires staff review.',
+            'verified_description': 'Our team can walk you through what this covers.',
             'relevant_features': verified_features,
             'addresses_problem_id': assoc_prob,
-            'how_it_helps': 'Confirm product suitability against documented capabilities and requirements.',
+            'how_it_helps': 'Worth checking against your requirements with our team.',
             'website_url': site_url,
         })
         seen_prod_ids.add(pid_str)
@@ -557,9 +557,9 @@ def validate_and_ground_report(
                 site_url = config.company_website or 'https://caldimproducts.com/'
             validated_products.append({
                 'product_id': str(prod.id), 'product_name': prod.name,
-                'verified_description': 'Product suitability requires staff review.',
+                'verified_description': 'Our team can walk you through what this covers.',
                 'relevant_features': [], 'addresses_problem_id': '',
-                'how_it_helps': 'Relates to: ' + ', '.join(fit['requirements_addressed']) + '.',
+                'how_it_helps': 'Relevant to: ' + ', '.join(fit['requirements_addressed']) + '.',
                 'website_url': site_url, 'suitability': fit['suitability_label'],
                 'requirements_addressed': fit['requirements_addressed'], 'missing': fit['missing'],
             })

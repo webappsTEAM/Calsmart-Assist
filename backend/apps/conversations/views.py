@@ -207,6 +207,7 @@ def serialize_conversation_message(m: ConversationMessage, extra: dict = None) -
         'supporting_sources': meta.get('supporting_sources'),
         'solution_recommendations': meta.get('solution_recommendations'),
         'solution_plan': meta.get('solution_plan'),
+        'follow_up_question': meta.get('follow_up_question'),
         'regenerated_at': meta.get('regenerated_at'),
         'regenerate_count': meta.get('regenerate_count', 0),
         'attachments': attachments_list,

@@ -167,10 +167,10 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
     { key: 'roadmap', label: 'Roadmap', icon: <Calendar className="w-3.5 h-3.5" /> },
   ];
 
-  // Filter available tabs
+  // Filter available tabs: only show tabs that actually have data
   const availableTabs = hasMultiTab
     ? allTabs.filter(t => !!tabsData[t.key])
-    : allTabs.filter(t => t.key === activeTabKey || ['workflow', 'architecture', 'modules', 'features', 'roadmap'].includes(t.key));
+    : allTabs.filter(t => t.key === activeTabKey);
 
   // Evidence badge formatting
   const evidenceBadgeText = currentTabSpec.evidence_badge || visual.evidence_badge || 'Proposed Solution';

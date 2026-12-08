@@ -388,6 +388,31 @@ Manual check (visitor, any product card -> **Chat**):
 5. With server speech, Speak reads a short narration; "Listen to full answer" reads the whole answer. Product chat messages make no Gemini request.
 6. Repeat 1-3 at phone width: text stays readable, tables fit or scroll.
 
+### Indian English recognition and product vocabulary (2026-12-08)
+
+What changed:
+- Server transcription (Groq `whisper-large-v3-turbo`, unchanged) now sends a short vocabulary prompt and `temperature=0`. The prompt holds the company name, published product names and business terms, with the current product first. It is capped by a deliberately high token estimate (200, below the 224 limit; no Whisper tokenizer is installed). Selected languages send their ISO code (`en`, never `en-IN`); Auto sends none.
+- Browser recognition uses `en-IN` for "English — India", and also for Auto when the browser language is English (previously the browser's own locale, often `en-US`). Phrase biasing is used where the browser has it and dropped if rejected.
+- Mis-hearings such as "calcium" are rewritten only with context (for example "calcium products"), with Undo. Unclear cases are offered as a suggestion; "Which food contains calcium?" is left alone.
+- Languages: Auto detect, English — India, Tamil, Hindi, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Urdu. The choice lasts for the visitor session.
+- Administrators manage aliases, mis-hearings and terms under Command Center > Expo configuration > Speech vocabulary. Product names come from the published catalog.
+- Migrations `voice.0003` and `voice.0004` add the vocabulary table and its editable starting entries.
+
+Limits:
+- **Accent accuracy is not verified.** No recordings were tested and no provider was called. Use `docs/speech_evaluation/`.
+- In Auto mode the prompt contains English words. Check live that Tamil or Hindi speech is not pulled towards English.
+- Mixed-language speech is not guaranteed. Browser recognition handles one configured language at a time.
+- Browser phrase biasing is only available in some browsers.
+
+Manual checks (microphone, with owner approval for live provider use):
+1. Auto: say "Tell me about CALDIM products". Check the text; if "calcium products" is heard, it should be written as CALDIM with an Undo notice.
+2. Say "Which food contains calcium?": it must stay unchanged.
+3. Say "Payroll is not required, only attendance for 25 employees": wording and number unchanged.
+4. Inside a CALTIMS product chat, say a sentence with "timesheet" and "CALTIMS".
+5. Choose Tamil, then Auto, and speak a Tamil-English sentence: it must not be translated.
+6. Repeat 1-3 with browser recognition (consent, then "Instant browser recognition").
+7. Speak a reply with browser speech on a device without an Indian English voice: a note must say so.
+
 ## Test record
 
 Record each result and attach only sanitized evidence. These tests have **not** been performed by the implementation agent.

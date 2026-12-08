@@ -31,11 +31,13 @@ export function VoiceRecordingBar({ voice }: { voice: Voice }) {
 }
 
 /** What the recognizer corrected (with Undo) or might have misheard (with Use), plus voice notes. */
-export function VoiceFixes({ voice }: { voice: Voice }) {
-  if (!voice.fixes?.length && !voice.voiceNote) return null;
+export function VoiceFixes({ voice, draft }: { voice: Voice; draft: string }) {
+  // A notice only matters while its word is still in the input (it goes away once sent or deleted).
+  const shown = (voice.fixes ?? []).map((fix, i) => ({ fix, i })).filter(({ fix }) => draft.includes(fix.applied ? fix.to : fix.from));
+  if (!shown.length && !voice.voiceNote) return null;
   return (
     <div className="flex flex-col gap-1 text-xs text-[#3F4944]" aria-live="polite">
-      {voice.fixes?.map((fix, i) => (
+      {shown.map(({ fix, i }) => (
         <div key={`${fix.from}-${fix.to}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border border-[#DDE2DE] bg-[#F7F9F7]">
           <span className="flex-1">{fix.applied ? <>Heard “{fix.from}”, written as “{fix.to}”.</> : <>Did you mean “{fix.to}” instead of “{fix.from}”?</>}</span>
           <button type="button" onClick={() => voice.resolveFix(i, true)} className="font-semibold text-[#126D65] underline cursor-pointer">{fix.applied ? 'Undo' : `Use ${fix.to}`}</button>

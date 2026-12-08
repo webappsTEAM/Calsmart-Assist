@@ -254,11 +254,11 @@ def build_consultation_report_html(
                     f"<p>{pdesc}</p>",
                 ]
                 if rp.get('suitability'):
-                    block.append(f"<p><strong>Suitability:</strong> {html.escape(rp['suitability'])}</p>")
+                    block.append(f"<p><strong>How it fits:</strong> {html.escape(rp['suitability'])}</p>")
                 if phelps:
                     block.append(f"<p><strong>How It Addresses Your Requirements:</strong> {phelps}</p>")
                 if rp.get('missing'):
-                    block.append("<p><strong>Still to confirm:</strong></p>" + li_list(rp['missing'][:4]))
+                    block.append("<p><strong>Good to know:</strong></p>" + li_list(rp['missing'][:4]))
                 if pfeats:
                     block.append(f"<div class='sub'><strong>Verified Available Capabilities:</strong>{pfeats}</div>")
                 block.append(f"<p class='link-row'>Official Product Page: <a href='{purl_esc}'>{purl_esc}</a></p></div>")
@@ -296,7 +296,7 @@ def build_consultation_report_html(
             if item.get('limitations'):
                 parts.append(f"<div class='sub'><strong>Limitations:</strong>{li_list(item['limitations'])}</div>")
             if item.get('suitability'):
-                parts.append(f"<p class='mini'><strong>Suitability:</strong> {html.escape(item['suitability'])}</p>")
+                parts.append(f"<p class='mini'><strong>How it fits:</strong> {html.escape(item['suitability'])}</p>")
             blocks.append(''.join(parts) + '</div>')
         general_note = ("<p class='mini'>Your general consultation is summarised in the sections above.</p>"
                         if report.get('includes_general_consultation') else '')
@@ -787,11 +787,11 @@ def _render_a4_pdf_via_reportlab(
                 purl = rp.get('website_url') or website
                 fit_lines = ''
                 if rp.get('suitability'):
-                    fit_lines += f"Suitability: {html.escape(rp['suitability'])}<br/>"
+                    fit_lines += f"How it fits: {html.escape(rp['suitability'])}<br/>"
                 if rp.get('requirements_addressed'):
                     fit_lines += f"Relates to: {html.escape(', '.join(rp['requirements_addressed']))}<br/>"
                 if rp.get('missing'):
-                    fit_lines += f"To confirm: {html.escape('; '.join(rp['missing'][:4]))}<br/>"
+                    fit_lines += f"Good to know: {html.escape('; '.join(rp['missing'][:4]))}<br/>"
                 story.append(Paragraph(
                     f"<b>{html.escape(rp.get('product_name', ''))}</b> — {html.escape(rp.get('verified_description', ''))}<br/>"
                     + fit_lines +
@@ -816,7 +816,7 @@ def _render_a4_pdf_via_reportlab(
                 for value in values:
                     story.append(Paragraph(f"&bull; {html.escape(value)}", small_style))
         if item.get('suitability'):
-            story.append(Paragraph(f"<b>Suitability:</b> {html.escape(item['suitability'])}", small_style))
+            story.append(Paragraph(f"<b>How it fits:</b> {html.escape(item['suitability'])}", small_style))
 
     if next_steps and vis.get('next_steps', False):
         story.append(Paragraph("Recommended Next Steps", h2_style))

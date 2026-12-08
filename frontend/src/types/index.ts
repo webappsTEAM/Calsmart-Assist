@@ -410,10 +410,14 @@ export interface SolutionRecommendation {
   slug: string;
   category: string;
   overview: string;
+  designed_for?: string;
+  why?: string;
+  limitation?: string;
   suitability: SolutionSuitability;
   suitability_label: string;
   requirements: { id: string; label: string; level: string; level_label: string }[];
-  features: { title: string; level: string }[];
+  features: { title: string; level: string; description?: string }[];
+  additional_features?: { title: string; level: string; description?: string }[];
   missing: string[];
   approved_evidence: unknown;
 }
@@ -442,6 +446,9 @@ export interface ConversationMessage {
   /** Documents the answer is based on, shown once at the end of a product-chat reply. */
   supporting_sources?: string[];
   solution_recommendations?: SolutionRecommendation[];
+  solution_plan?: Record<string, unknown> | null;
+  /** Closing question of a consultation answer; shown after the product cards. */
+  follow_up_question?: string | null;
   intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
   knowledge_sources?: string[];
   feedback?: 'helpful' | 'not_helpful' | null;

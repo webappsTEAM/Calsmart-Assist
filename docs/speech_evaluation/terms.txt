@@ -1,0 +1,26 @@
+name:CALDIM
+name:CALTIMS
+name:CALems
+name:CALBUY
+name:CalSteel
+name:CALMISC
+name:CAL Logistics
+name:CAL Asset Management
+term:product
+term:employee
+term:timesheet
+term:attendance
+term:payroll
+term:procurement
+term:inventory
+term:warehouse
+term:purchase order
+term:goods receipt
+term:GRN
+term:BOQ
+term:BOM
+term:RFQ
+term:ERP
+term:structural steel
+term:fabrication
+term:geofencing

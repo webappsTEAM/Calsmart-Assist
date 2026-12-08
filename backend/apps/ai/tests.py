@@ -869,10 +869,10 @@ class AdaptiveOrchestrationAndSuggestionsTests(TestCase):
         self.assertIn('workflow', reply.lower())
         self.assertIn('security', reply.lower())
         # Products may only appear in the evidence-labelled section, never as a pitch in the solution.
-        solution_text, _, product_section = reply.partition('### Relevant CALDIM products')
+        solution_text, _, product_section = reply.partition('CALDIM solution')
         self.assertNotIn('caltims', solution_text.lower())
         if 'caltims' in product_section.lower():
-            self.assertIn('candidate for evaluation', product_section.lower())
+            self.assertIn('team can confirm', product_section.lower())
         self.assertNotEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
         qrs = turn.get('quick_replies', [])
         self.assertTrue(3 <= len(qrs) <= 5)

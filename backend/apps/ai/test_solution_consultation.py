@@ -139,9 +139,9 @@ class ScenarioTests(SolutionFixture):
         self.assertTrue(all(r['level'] == 'approved' for r in cards['PeopleDesk']['requirements']))
         self.assertNotIn('StockFlow', cards)
         self.assertNotIn('BeamCount', cards)
-        for section in ('Understanding your requirement', 'Required modules', 'How the process works',
-                        'Relevant CALDIM products'):
-            self.assertIn(section, reply.content)
+        for part in ('you need help with', 'What would help is', '**For example**', 'CALDIM solution'):
+            self.assertIn(part, reply.content)
+        self.assertNotIn('|', reply.content)                                 # no table unless comparing
         self.assertNotIn('payroll', ' '.join(self.requirements(reply)))      # never assumed
         self.assertNotRegex(reply.content, r'\d+\s?%')                       # no match percentages / ROI
         rec = ProductRecommendation.objects.get(conversation=self.conversation, product=self.people)
@@ -160,7 +160,8 @@ class ScenarioTests(SolutionFixture):
         self.assertEqual(list(cards), ['StockFlow'])
         self.assertEqual(cards['StockFlow']['suitability'], 'candidate')
         self.assertTrue(any('not yet been reviewed' in m for m in cards['StockFlow']['missing']))
-        self.assertIn('Candidate for evaluation', reply.content)
+        self.assertIn('Our team can confirm', reply.content)                  # uncertainty stays visible
+        self.assertNotIn('Candidate for evaluation', reply.content)           # internal label stays internal
         rec = ProductRecommendation.objects.get(conversation=self.conversation, product=self.stock)
         self.assertEqual(rec.fit_classification, 'insufficient_documentation')
         self.assertTrue(rec.requires_staff_review)
@@ -186,19 +187,19 @@ class ScenarioTests(SolutionFixture):
         self.assertEqual(self.cards(reply), {})
         for name in PRODUCT_NAMES:
             self.assertNotIn(name, reply.content)
-        self.assertIn('No CALDIM product with sufficient published information', reply.content)
+        self.assertIn('I do not see one in our published information', reply.content)
 
     def test_s08_multiple_requirements_compose_products(self):
         reply = self.ask('We need employee timesheets and also warehouse stock control')
         cards = self.cards(reply)
         self.assertIn('PeopleDesk', cards)
         self.assertIn('StockFlow', cards)
-        self.assertIn('No single', reply.content)
+        self.assertIn('different parts of your workflow', reply.content)
 
     def test_s09_unsupported_requirement_says_so(self):
         reply = self.ask('We need a solution for our hospital patient appointments')
         self.assertEqual(self.cards(reply), {})
-        self.assertIn('No CALDIM product with sufficient published information', reply.content)
+        self.assertIn('I do not see one in our published information', reply.content)
 
     def test_s10_simple_informational_question_stays_concise(self):
         reply = self.ask('What is a timesheet?')
@@ -264,7 +265,7 @@ class PipelineTests(SolutionFixture):
         with patch.object(ai_orchestrator, 'client', object()), \
              patch.object(ai_orchestrator, '_generate_provider_response', side_effect=respond):
             reply = self.ask('I want to maintain employees and timesheets')
-        self.assertIn('SOLUTION CONSULTATION FOR THIS TURN', captured['prompt'])
+        self.assertIn('HOW TO ANSWER THIS TURN', captured['prompt'])
         self.assertNotIn('Maintains employee records with department', captured['prompt'])   # no catalog dump
         self.assertIn('You want to maintain employee records', reply.content)
         self.assertNotIn('handles payroll and biometric', reply.content)                     # STG-02B kept
@@ -279,7 +280,7 @@ class PipelineTests(SolutionFixture):
             reply = self.ask('I want to maintain employees and timesheets')
         self.assertNotIn('includes payroll', reply.content)
         self.assertNotIn('To assess the operational requirement', reply.content)
-        self.assertIn('Required modules', reply.content)
+        self.assertIn('What would help is', reply.content)
         self.assertIn('PeopleDesk', self.cards(reply))
 
     def test_p02_unapproved_evidence_is_never_confirmed(self):
@@ -350,15 +351,15 @@ class ReportTests(SolutionFixture):
             self.assertIn(label, solution['requirements'])
         self.assertTrue(solution['modules'])
         products = {p['product_name']: p for p in report['recommended_products']}
-        self.assertEqual(products['PeopleDesk']['suitability'], 'Partial fit')
-        self.assertTrue(any('Payroll' in m for m in products['PeopleDesk']['missing']))
-        self.assertEqual(products['StockFlow']['suitability'], 'Candidate for evaluation')
-        self.assertTrue(any('Confirm the candidate products' in s for s in report['recommended_next_steps']))
+        self.assertEqual(products['PeopleDesk']['suitability'], 'Covers part of what you need')
+        self.assertTrue(any('payroll' in m for m in products['PeopleDesk']['missing']))
+        self.assertEqual(products['StockFlow']['suitability'], 'Worth reviewing with our team')
+        self.assertTrue(any('confirm the suggested solutions' in s for s in report['recommended_next_steps']))
         branding = SimpleNamespace(event_name='Synthetic Expo', booth_number='Z99', company_name='CALDIM')
         blocks = build_email_blocks(report, self.visitor, branding, 'https://example.test/')
         self.assertIn('Your requirements', blocks['solutions_html'])
-        self.assertIn('PeopleDesk — Partial fit', blocks['solutions_html'])
-        self.assertIn('not yet confirmed', blocks['solutions_html'])
+        self.assertIn('PeopleDesk — Covers part of what you need', blocks['solutions_html'])
+        self.assertIn('will confirm how well', blocks['solutions_html'])
         self.assertIn('Proposed modules', blocks['summary_text'])
 
     def test_r02_report_follows_the_corrected_requirement_set(self):

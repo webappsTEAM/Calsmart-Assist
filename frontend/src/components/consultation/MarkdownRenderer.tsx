@@ -33,6 +33,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, var
     res = res.replace(/(^|\n)(#{1,4}\s*)(?:PART\s*[A-Z]\s*[-—–:]\s*)/gi, '$1$2');
     res = res.replace(/(^|\n)(\*\*)(?:PART\s*[A-Z]\s*[-—–:]\s*)/gi, '$1$2');
 
+    // Normalize single-line inline Markdown tables (e.g. "...: | Col1 | Col2 | | :--- | :--- | | Val1 | Val2 |")
+    res = res.replace(/\|\s+\|/g, '|\n|');
+    res = res.replace(/([^\n|])\s+(\|[^\n]+\|\n\|\s*:?-{2,}:?)/g, '$1\n\n$2');
+
     return res.trim();
   }, [content]);
 
@@ -50,7 +54,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, var
           // H2
           h2: ({ children }) => (
             <h2 className="text-lg font-bold text-[#104E49] tracking-tight mt-5 mb-2.5 flex items-center gap-2">
-              <ChevronRight className="w-4 h-4 text-[#126D65]" />
+              {!chat && <ChevronRight className="w-4 h-4 text-[#126D65]" />}
               <span>{children}</span>
             </h2>
           ),

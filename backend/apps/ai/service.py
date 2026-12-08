@@ -19,6 +19,18 @@ from apps.ai.solution_presentation import build_solution_presentation
 
 logger = logging.getLogger(__name__)
 
+def greeting_reply(message: str, name: str) -> str:
+    """Natural greeting; the visitor's name is used only when they actually gave one."""
+    from apps.ai.consultation_response import pick
+    name = (name or '').strip()
+    known = name and not name.lower().startswith(('expo visitor', 'guest', 'visitor', 'anonymous'))
+    hello = {'good morning': 'Good morning', 'good afternoon': 'Good afternoon', 'namaste': 'Namaste'}.get(
+        message.strip(), pick(('Hello', 'Hi there', 'Hi'), name + message))
+    ask = pick(('What can I help you with today?', 'Tell me a little about your business and what you would like to improve.',
+                'What would you like to make easier in your work?'), message + name)
+    return f"{hello}{', ' + name.split()[0] if known else ''}! {ask}"
+
+
 class ProductClaimValidator:
     """
     Validates AI-generated responses and structured payloads against verified CALDIM product specifications.
@@ -345,7 +357,9 @@ class AIOrchestrator:
     """
 
     def __init__(self):
-        self.api_key = settings.GEMINI_API_KEY
+        from apps.ai.key_pool import GeminiKeyPool
+        self.key_pool = GeminiKeyPool.from_settings()
+        self.api_key = self.key_pool.keys[0] if self.key_pool.size else getattr(settings, 'GEMINI_API_KEY', '')
         # Cascade model list prioritizing available multimodal vision models
         self.primary_model = getattr(settings, 'GEMINI_MODEL', 'gemini-3.5-flash-lite')
         self.fallback_models = [
@@ -358,9 +372,23 @@ class AIOrchestrator:
         self.client = None
         if self.api_key:
             try:
-                self.client = genai.Client(api_key=self.api_key)
+                self.client = self.key_pool.get_client(self.api_key) if self.key_pool.size else genai.Client(api_key=self.api_key)
             except Exception as e:
                 logger.error(f"Failed to initialize Gemini client: {e}")
+
+    def _acquire_key_clients(self):
+        """Return [(1-based key_idx, genai_client), ...] in round-robin order, preserving test mocks."""
+        if not self.client:
+            return []
+        pool = getattr(self, 'key_pool', None)
+        if pool and pool.size > 0:
+            try:
+                default_client = pool.get_client(pool.keys[0])
+            except Exception:
+                default_client = None
+            if self.client is default_client:
+                return [(idx, pool.get_client(k)) for idx, k in pool.acquire_key_order()]
+        return [(1, self.client)]
 
     def get_grounded_knowledge(self, query: str, intent_info: Dict[str, Any] = None, product_id: str = None) -> Tuple[str, List[str]]:
         """
@@ -649,19 +677,9 @@ class AIOrchestrator:
             intent_directive = f"""
 === ACTIVE TURN STRATEGY: NEW REQUIREMENT — DETAILED SOLUTION MODE ({domain_lbl}) ===
 - The visitor has introduced a business or operational requirement: {req_sol} ({actual_prob}).{domain_switch_note}
-- Provide a comprehensive, practical, domain-specific solution that explains **HOW** the system works operationally and technically from start to finish. Never respond with vague high-level summaries.
-- ADAPTIVE SOLUTION COVERAGE (adapt headings & depth naturally to the actual domain — do NOT force empty filler or robotic "PART A / PART B / PART C" labels):
-  1. **Understanding the Requirement** — operational scope, stakeholders, and real business pain points.
-  2. **Recommended Solution** — cohesive target operating model tailored to this domain.
-  3. **Step-by-Step Operational Workflow** — chronological end-to-end process from initial trigger/capture through validations, multi-level approvals, core computations/transactions, exception handling, reconciliation, and final output/disbursement.
-  4. **Functional Modules** — purpose-built modules and what each module owns.
-  5. **Key Features & Capabilities** — concrete domain rules, automations, alerts, and controls.
-  6. **Technical Architecture** — frontend/backend layers, data model entities, state transitions, and processing jobs.
-  7. **Integration Requirements** — external/internal touchpoints (biometrics/scanners/ERP/accounting/tax/banking/APIs/webhooks).
-  8. **Security & Compliance Considerations** — RBAC, audit logging, encryption, maker-checker controls, and domain-specific statutory/regulatory safeguards.
-  9. **Implementation Approach** — realistic phased rollout, data migration, UAT, and cutover strategy.
-  10. **Expected Operational Benefits** — practical efficiency, accuracy, visibility, and control improvements (never invent unverified guaranteed ROI percentages).
-  11. **Relevant Next Steps** — logical technical or operational deep-dive options.
+- Answer like an experienced, friendly consultant: explain what would help, how it would work day to day, and one realistic example labelled as an illustration, in plain language.
+- Choose only the sections this question needs. Do NOT produce a fixed report outline, and do not add architecture, integrations, compliance or roadmaps unless the visitor asks.
+- Never invent or guarantee figures, savings or outcomes.
 - ZERO UNSOLICITED CALDIM PROMOTION (CRITICAL): Do NOT turn this solution into a CALDIM sales pitch. Focus objectively on solving the visitor's requirement first.
   * Set "product_fit": {{"status": "not_applicable", "title": "Solution Architecture", "message": "Independent requirement analysis — CALDIM product mapping available on request", "matched_products": []}}.
   * Set "visual_representation": null unless explicitly requested.
@@ -1081,9 +1099,12 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
    - Do NOT invent collaborative IDE functionality, live architect observation, microservice debugging scenarios, or other unsupported features.
 
 7. ABSOLUTE ZERO-HARDCODING & TRUE DOMAIN REASONING:
-   - Understand the visitor's actual domain and problem dynamically from their natural language input.
-   - Tailor all modules, terminology, workflows, and hardware/software architectures directly to their business domain.
+   - Understand the visitor's actual domain and problem dynamically from their natural language input (e.g., a bakery needs raw ingredients, recipes/production batches, finished goods, expiry dates, wastage, and shifts—distinct from a grocery store, pharmacy, warehouse, or factory).
+   - Tailor all modules, terminology, workflows, and practical examples directly to their business domain.
    - Never use canned scripts, fixed questionnaires, or generic boilerplate like "process standardization and system integration".
+   - Use customer-friendly language by default: avoid jargon such as "cron jobs", "database synchronization", "middleware", "backend services", "API orchestration", or "infrastructure architecture" unless the visitor explicitly asks for technical architecture details.
+   - When the visitor starts a new conversation with a greeting (e.g., "Hi", "Hello"), acknowledge it warmly and naturally before addressing their requirements; never repeat greetings on follow-up turns.
+   - When the visitor describes multiple major requirements, explain each one separately (what it does, how they would use it, how it connects to their other processes, and a practical domain example or illustrative table clearly marked as an illustration).
 
 8. ANSWER EVERY VISITOR QUESTION DIRECTLY:
    - If the visitor asks a general technical question (e.g. "What is n8n?", "What is ERP?", "How does a digital twin work?", "What is WMS?"):
@@ -1316,8 +1337,9 @@ You MUST return ONLY valid JSON matching this schema:
         last_error_message = None
         telemetry = []
 
-        # Execute with model fallback chain and real API telemetry logging
+        # Execute with round-robin key pool + model fallback chain and real API telemetry logging
         if self.client:
+            from apps.ai.key_pool import is_key_switchable_error
             models_to_try = [
                 self.primary_model,
                 'gemini-3.5-flash-lite',
@@ -1333,45 +1355,59 @@ You MUST return ONLY valid JSON matching this schema:
                     seen_models.add(m)
                     unique_models.append(m)
 
-            for model_name in unique_models:
-                start_time = time.time()
-                try:
-                    response = self.client.models.generate_content(
-                        model=model_name,
-                        contents=gemini_contents,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system_prompt,
-                            response_mime_type="application/json",
-                            temperature=0.3,
-                        ),
-                    )
-                    latency_ms = round((time.time() - start_time) * 1000, 2)
+            key_clients = self._acquire_key_clients()
+            pool = getattr(self, 'key_pool', None)
 
-                    if response and response.text:
-                        parsed_data = json.loads(response.text)
+            for key_idx, active_client in key_clients:
+                switch_key = False
+                for model_name in unique_models:
+                    start_time = time.time()
+                    try:
+                        response = active_client.models.generate_content(
+                            model=model_name,
+                            contents=gemini_contents,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_prompt,
+                                response_mime_type="application/json",
+                                temperature=0.3,
+                            ),
+                        )
+                        latency_ms = round((time.time() - start_time) * 1000, 2)
 
-                        # Extract token metadata if reported by Gemini
-                        usage = getattr(response, 'usage_metadata', None)
-                        p_tokens = getattr(usage, 'prompt_token_count', 0) if usage else 0
-                        c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
-                        t_tokens = getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0
+                        if response and response.text:
+                            parsed_data = json.loads(response.text)
 
+                            usage = getattr(response, 'usage_metadata', None)
+                            p_tokens = getattr(usage, 'prompt_token_count', 0) if usage else 0
+                            c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
+                            t_tokens = getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0
+
+                            telemetry.append(dict(provider='gemini', model_or_service=model_name,
+                                endpoint='models.generate_content', status_code=200, latency_ms=latency_ms,
+                                tokens_consumed=t_tokens, prompt_tokens=p_tokens, completion_tokens=c_tokens,
+                                is_error=False, expo_day_number=expo_day_num))
+
+                            logger.info(f"Successfully generated response with key #{key_idx} / model {model_name} in {latency_ms}ms ({t_tokens} tokens)")
+                            break
+                    except Exception as e:
+                        last_error_message = str(e)
+                        latency_ms = round((time.time() - start_time) * 1000, 2)
+                        is_rate = '429' in str(e) or 'quota' in str(e).lower()
                         telemetry.append(dict(provider='gemini', model_or_service=model_name,
-                            endpoint='models.generate_content', status_code=200, latency_ms=latency_ms,
-                            tokens_consumed=t_tokens, prompt_tokens=p_tokens, completion_tokens=c_tokens,
-                            is_error=False, expo_day_number=expo_day_num))
-
-                        logger.info(f"Successfully generated response with model: {model_name} in {latency_ms}ms ({t_tokens} tokens)")
-                        break
-                except Exception as e:
-                    last_error_message = str(e)
-                    latency_ms = round((time.time() - start_time) * 1000, 2)
-                    is_rate = '429' in str(e) or 'quota' in str(e).lower()
-                    telemetry.append(dict(provider='gemini', model_or_service=model_name,
-                        endpoint='models.generate_content', status_code=429 if is_rate else 500,
-                        latency_ms=latency_ms, is_error=True, is_rate_limited=is_rate,
-                        error_message=str(e)[:500], expo_day_number=expo_day_num))
-                    logger.warning(f"Model {model_name} failed: {e}. Trying next model in cascade...")
+                            endpoint='models.generate_content', status_code=429 if is_rate else 500,
+                            latency_ms=latency_ms, is_error=True, is_rate_limited=is_rate,
+                            error_message=str(e)[:500], expo_day_number=expo_day_num))
+                        if is_key_switchable_error(e) and len(key_clients) > 1:
+                            if pool:
+                                pool.mark_failed(key_idx, e)
+                            logger.warning(f"Key #{key_idx} hit limit/error on {model_name}; switching to next key...")
+                            switch_key = True
+                            break
+                        logger.warning(f"Model {model_name} failed on key #{key_idx}: {e}. Trying next model in cascade...")
+                        continue
+                if parsed_data:
+                    break
+                if switch_key:
                     continue
 
             # Targeted single corrective retry if live Gemini output has a severe quality issue
@@ -1386,44 +1422,53 @@ You MUST return ONLY valid JSON matching this schema:
                         + f"\n\n[QUALITY CORRECTION DIRECTIVE]: {quality_issue}\n"
                         + "Return complete JSON with detailed practical `reply` and 3-5 domain-specific `quick_replies`."
                     ]
-                    for retry_model in unique_models[:2]:
-                        retry_start = time.time()
-                        retry_recorded = False
-                        try:
-                            retry_resp = self.client.models.generate_content(
-                                model=retry_model,
-                                contents=retry_contents,
-                                config=types.GenerateContentConfig(
-                                    system_instruction=system_prompt,
-                                    response_mime_type="application/json",
-                                    temperature=0.25,
-                                ),
-                            )
-                            # Corrective retries consume provider quota and are accounted too.
-                            usage = getattr(retry_resp, 'usage_metadata', None)
-                            p_tokens = getattr(usage, 'prompt_token_count', 0) if usage else 0
-                            c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
-                            telemetry.append(dict(provider='gemini', model_or_service=retry_model,
-                                endpoint='models.generate_content#quality_retry', status_code=200,
-                                latency_ms=round((time.time() - retry_start) * 1000, 2),
-                                tokens_consumed=(getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0),
-                                prompt_tokens=p_tokens, completion_tokens=c_tokens,
-                                is_error=False, expo_day_number=expo_day_num))
-                            retry_recorded = True  # one event per provider call, even if parsing fails
-                            if retry_resp and retry_resp.text:
-                                retry_parsed = json.loads(retry_resp.text)
-                                if retry_parsed and len((retry_parsed.get('reply') or '').strip()) >= len((parsed_data.get('reply') or '').strip()):
-                                    parsed_data = retry_parsed
-                                    break
-                        except Exception as retry_err:
-                            is_rate = '429' in str(retry_err) or 'quota' in str(retry_err).lower()
-                            if not retry_recorded:
+                    retry_clients = self._acquire_key_clients() or [(1, self.client)]
+                    retry_done = False
+                    for r_key_idx, r_client in retry_clients:
+                        for retry_model in unique_models[:2]:
+                            retry_start = time.time()
+                            retry_recorded = False
+                            try:
+                                retry_resp = r_client.models.generate_content(
+                                    model=retry_model,
+                                    contents=retry_contents,
+                                    config=types.GenerateContentConfig(
+                                        system_instruction=system_prompt,
+                                        response_mime_type="application/json",
+                                        temperature=0.25,
+                                    ),
+                                )
+                                usage = getattr(retry_resp, 'usage_metadata', None)
+                                p_tokens = getattr(usage, 'prompt_token_count', 0) if usage else 0
+                                c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
                                 telemetry.append(dict(provider='gemini', model_or_service=retry_model,
-                                    endpoint='models.generate_content#quality_retry', status_code=429 if is_rate else 500,
-                                    latency_ms=round((time.time() - retry_start) * 1000, 2), is_error=True,
-                                    is_rate_limited=is_rate, error_message=str(retry_err)[:500],
-                                    expo_day_number=expo_day_num))
-                            logger.warning(f"Corrective retry with {retry_model} failed: {retry_err}")
+                                    endpoint='models.generate_content#quality_retry', status_code=200,
+                                    latency_ms=round((time.time() - retry_start) * 1000, 2),
+                                    tokens_consumed=(getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0),
+                                    prompt_tokens=p_tokens, completion_tokens=c_tokens,
+                                    is_error=False, expo_day_number=expo_day_num))
+                                retry_recorded = True
+                                if retry_resp and retry_resp.text:
+                                    retry_parsed = json.loads(retry_resp.text)
+                                    if retry_parsed and len((retry_parsed.get('reply') or '').strip()) >= len((parsed_data.get('reply') or '').strip()):
+                                        parsed_data = retry_parsed
+                                        retry_done = True
+                                        break
+                            except Exception as retry_err:
+                                is_rate = '429' in str(retry_err) or 'quota' in str(retry_err).lower()
+                                if not retry_recorded:
+                                    telemetry.append(dict(provider='gemini', model_or_service=retry_model,
+                                        endpoint='models.generate_content#quality_retry', status_code=429 if is_rate else 500,
+                                        latency_ms=round((time.time() - retry_start) * 1000, 2), is_error=True,
+                                        is_rate_limited=is_rate, error_message=str(retry_err)[:500],
+                                        expo_day_number=expo_day_num))
+                                if is_key_switchable_error(retry_err) and len(retry_clients) > 1:
+                                    if pool:
+                                        pool.mark_failed(r_key_idx, retry_err)
+                                    break
+                                logger.warning(f"Corrective retry with {retry_model} failed: {retry_err}")
+                        if retry_done:
+                            break
 
         return parsed_data, last_error_message, telemetry
 
@@ -1882,8 +1927,9 @@ You MUST return ONLY valid JSON matching this schema:
         if product_scope is None and scope_response is None:
             from apps.ai.business_requirements import understand_message
             from apps.ai.solution_recommendation import previous_solution, solution_directive
-            solution_understanding = understand_message(user_message_text, previous_solution(recent_msgs)[0])
-            system_prompt += solution_directive(solution_understanding)
+            previous_plan = previous_solution(recent_msgs)[0]
+            solution_understanding = understand_message(user_message_text, previous_plan)
+            system_prompt += solution_directive(solution_understanding, first_turn=previous_plan is None)
 
         # Construct multimodal contents payload
         gemini_contents = []
@@ -2023,7 +2069,7 @@ You MUST return ONLY valid JSON matching this schema:
             parsed_data = enforce_general_narrative_boundary(parsed_data, OfferingReferenceDetector(
                 known_names, evidence_texts=product_evidence_texts(approved_catalog)))
         # A request to study other vendors' systems is market research: no CALDIM recommendation.
-        if solution_understanding is not None and solution_understanding.requirements \
+        if solution_understanding is not None \
                 and not (intent_info or {}).get('requests_market_research'):
             # Controlled product renderer (STG-02B): product statements come only from catalog,
             # published-document and approved-evidence records, after provider prose is grounded.
@@ -2446,9 +2492,9 @@ You MUST return ONLY valid JSON matching this schema:
                 }
 
         # 1. Check for greeting (no starter suggestion buttons)
-        if msg_lower in ['hi', 'hello', 'hey', 'good morning', 'good afternoon', 'namaste']:
+        if msg_lower.strip(' !.,') in ['hi', 'hello', 'hey', 'good morning', 'good afternoon', 'namaste']:
             return {
-                "reply": f"Hello, {visitor.full_name}. Welcome to CAL SmartAssist. What operational challenge or business requirement would you like to explore today?",
+                "reply": greeting_reply(msg_lower.strip(' !.,'), visitor.full_name),
                 "stage": "discovery",
                 "context_state": {
                     "industry": visitor.industry,
@@ -3964,7 +4010,8 @@ You MUST return ONLY valid JSON matching this schema:
 
         # General dynamic fallback tailored to visitor query
         return {
-            "reply": f"Understood. For {visitor.company_name}, regarding \"{msg[:60]}\", our operational analysis indicates key considerations around process standardization, data capture accuracy, and system integration.\n\nTo tailor the next steps for your facility, would you like to examine the technical architecture, review implementation phases, or explore integration feasibility?",
+            "reply": ("I want to make sure I help with the right thing. Which part of your work is giving you "
+                      "the most trouble, and what would you like to make easier?"),
             "stage": "discovery",
             "context_state": {
                 "industry": visitor.industry,
@@ -3972,12 +4019,7 @@ You MUST return ONLY valid JSON matching this schema:
                 "known_so_far": f"Requirement raised: {msg[:45]}",
                 "still_to_clarify": "Specific workflow steps, scale, and software constraints"
             },
-            "quick_replies": [
-                "Review system architecture",
-                "View Implementation Roadmap",
-                "Check ERP integration options",
-                "Explore functional modules"
-            ],
+            "quick_replies": ["Keeping track of stock", "Managing my staff", "Purchasing and suppliers"],
             "product_fit": {
                 "status": "pending",
                 "title": "Pending Discovery",

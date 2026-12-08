@@ -128,7 +128,7 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
         if p.get('suitability'):
             line += f" — {p['suitability']}"
         if p.get('missing'):
-            line += ' (to confirm: ' + '; '.join(p['missing'][:3]) + ')'
+            line += '. ' + ' '.join(p['missing'][:3])
         return line
     product_items = [_product_line(p) for p in products[:4]]
     solutions_body = ''
@@ -138,10 +138,10 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
     if solution.get('modules'):
         solutions_body += f'<p style="{_P}"><strong>Proposed modules:</strong></p>' + _ul(solution['modules'][:8])
     if product_items:
-        solutions_body += f'<p style="{_P}"><strong>Documented CALDIM products:</strong></p>' + _ul(product_items)
-        if any(p.get('suitability') and p['suitability'] != 'Confirmed fit' for p in products[:4]):
-            solutions_body += (f'<p style="{_P}font-size:13px;color:#4A5550;">Candidate products are not yet confirmed '
-                               'by reviewed product evidence; the CALDIM team will confirm suitability.</p>')
+        solutions_body += f'<p style="{_P}"><strong>CALDIM products worth a look:</strong></p>' + _ul(product_items)
+        if any(p.get('suitability') and p['suitability'] != 'A confirmed match' for p in products[:4]):
+            solutions_body += (f'<p style="{_P}font-size:13px;color:#4A5550;">Our team will confirm how well each suggestion '
+                               'suits your requirements before you decide.</p>')
     blocks['solutions_html'] = _section('Suggested Solutions', solutions_body)
 
     explored_parts = []
@@ -152,7 +152,7 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
             if item.get(key):
                 part.append(f'<p style="margin:0 0 4px 0;"><strong>{label}:</strong></p>' + _ul(item[key]))
         if item.get('suitability'):
-            part.append(f'<p style="{_P}"><strong>Suitability:</strong> {_e(item["suitability"])}</p>')
+            part.append(f'<p style="{_P}"><strong>How it fits:</strong> {_e(item["suitability"])}</p>')
         explored_parts.append(''.join(part))
     if explored and report.get('includes_general_consultation'):
         explored_parts.append(f'<p style="{_P}font-size:13px;color:#4A5550;">Your general consultation is summarised above; '
@@ -187,7 +187,7 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
     if solution.get('modules'):
         text.append('Proposed modules:\n' + '\n'.join(f'- {m}' for m in solution['modules'][:8]))
     if product_items:
-        text.append('Documented CALDIM products:\n' + '\n'.join(f'- {p}' for p in product_items if p))
+        text.append('CALDIM products worth a look:\n' + '\n'.join(f'- {p}' for p in product_items if p))
     for item in explored:
         lines = [f'Product explored: {item.get("product_name")}']
         for label, key in (('Questions asked', 'questions'), ('Documented information', 'documented_information'),

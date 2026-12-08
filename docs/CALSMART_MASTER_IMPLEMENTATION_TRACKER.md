@@ -588,3 +588,7 @@ evidence-labelled section, marked as candidates.
 **Evidence readiness (UAT).** No product has approved capability evidence, so every real recommendation reads
 "Candidate for evaluation". To obtain "Confirmed fit", an administrator must review and approve capability
 evidence (start with CALTIMS and CALems).
+
+## Indian English speech recognition and product vocabulary (2026-12-08)
+
+Software implemented and tested with mocked providers: dynamic published-catalog vocabulary, Groq prompt, browser en-IN and phrase biasing, contextual correction with Undo, administrator vocabulary, language preference. Recognition accuracy for Indian accents is **NOT VERIFIED** (needs consented recordings and authorized live testing; see `docs/speech_evaluation/`). Details in `CALSMART_VOICE_UAT_CHECKLIST.md`.

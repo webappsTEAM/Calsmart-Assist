@@ -85,7 +85,7 @@ CONCEPTS: Tuple[Concept, ...] = (
     ),
     Concept(
         'attendance', 'Attendance tracking', 20,
-        (r'attendance', r'check[- ]?ins?', r'clock[- ]?(?:in|out)', r'punch(?:es|ing)?', r'shifts?', r'roster',
+        (r'attendance', r'check[- ]?ins?', r'clock[- ]?(?:in|out)', r'punch(?:es|ing)?',
          r'வருகை\w*'),
         ('attendance',),
         ('attendance', 'check-in', 'clock-in', 'punch', 'shift', 'roster', 'biometric'),
@@ -140,6 +140,65 @@ CONCEPTS: Tuple[Concept, ...] = (
         ('Which statutory deductions apply to your payroll?',),
     ),
     Concept(
+        'shift_scheduling', 'Shift scheduling', 18,
+        (r'shifts?', r'rosters?', r'duty (?:schedule|chart)', r'work schedules?', r'ஷிப்ட்\w*'),
+        (),
+        ('shift', 'roster', 'scheduling'),
+        'Shift scheduling plans who works when, so that busy hours are covered.',
+        ('Staff are not available when the work peaks',),
+        'a simple roster showing who is working each day and shift',
+        (('Roster', 'Who works which shift'), ('Shift changes', 'Swaps and replacements')),
+        ('Plan the weekly roster', 'Swap or replace a shift'),
+        ('The manager publishes the roster', 'Changes are recorded as they happen'),
+        ('Can simplify staff scheduling',),
+        ('How many shifts do you run in a day?',),
+        ('attendance',),
+    ),
+    Concept(
+        'stock_alerts', 'Low-stock email alerts', 22,
+        (r'low[- ]stock', r'reorder (?:alerts?|reminders?|notifications?)', r'stock (?:alerts?|notifications?)'),
+        (),
+        ('low stock', 'low-stock', 'stock alert', 'reorder alert', 'minimum stock'),
+        'A low-stock alert tells you when an item falls to the minimum quantity you have set, so you can reorder in time.',
+        ('Items run out before anyone notices',),
+        'a minimum quantity for each item, with an email to you when stock reaches it',
+        (('Minimum levels', 'The reorder point for each item'), ('Email alerts', 'Who is told, and when')),
+        ('Set a minimum quantity per item', 'Receive an email when an item runs low'),
+        ('Stock falls to the minimum you set', 'An email tells you which item to reorder'),
+        ('Helps reduce the risk of running out',),
+        ('Who should receive the low-stock email, and should suppliers get it too?',),
+        ('inventory',),
+    ),
+    Concept(
+        'maintenance_alerts', 'Maintenance reminders', 31,
+        (r'maintenance (?:alerts?|reminders?|notifications?)', r'service reminders?'),
+        (),
+        ('maintenance alert', 'maintenance reminder', 'service reminder', 'maintenance notification'),
+        'A maintenance reminder tells the right person before a service is due.',
+        ('Service dates are missed',),
+        'reminders sent before each planned service is due',
+        (('Reminders', 'Who is told before a service is due'),),
+        ('Receive reminders for due services',),
+        ('A service date approaches', 'A reminder is sent to the technician'),
+        ('Helps reduce missed services',),
+        ('How far ahead should the reminder arrive?',),
+        ('maintenance',),
+    ),
+    Concept(
+        'notifications', 'Automatic notifications', 48,
+        (r'automatic (?:alerts?|notifications?|e-?mails?)',),
+        (),
+        ('notification', 'email alert', 'automatic email'),
+        'Automatic notifications send a message when something needs attention.',
+        ('Important events are noticed late',),
+        'messages sent automatically when something needs your attention',
+        (('Notification rules', 'Which events send a message, and to whom'),),
+        ('Choose which events send a message',),
+        ('An event you care about happens', 'The right person receives a message'),
+        ('Helps people act sooner',),
+        ('Which events should send a message, and to whom?',),
+    ),
+    Concept(
         'recruitment', 'Recruitment', 5,
         (r'recruit\w*', r'hiring', r'hire', r'candidates?', r'applicants?', r'job (?:openings?|postings?)',
          r'talent acquisition'),
@@ -174,6 +233,26 @@ CONCEPTS: Tuple[Concept, ...] = (
         ('Accurate, current stock levels', 'Fewer shortages and excess stock'),
         ('How many items and storage locations do you manage?',),
         ('warehouse', 'procurement'),
+    ),
+    Concept(
+        'expiry_tracking', 'Batch and expiry tracking', 21,
+        (r'expir(?:y|ation|ing|ed)', r'shelf[- ]?life', r'perishables?', r'best[- ]?before', r'\bfefo\b',
+         r'batch(?:es)?\s+(?:tracking|expiry|numbers?)'),
+        ('expiry', 'expiration', 'perishable'),
+        ('expiry', 'expiration', 'shelf life', 'fefo', 'batch expiry', 'perishable', 'best before'),
+        'Batch and expiry tracking records each batch with its manufacture or expiry date so older stock is used or sold first and expired items are flagged before waste occurs.',
+        ('Perishable stock expires before it is noticed', 'Manual shelf checks miss upcoming expiry dates'),
+        'batch-level expiry tracking with first-expired-first-out (FEFO) usage and early expiry alerts',
+        (('Batch & expiry log', 'Batch numbers, received dates and expiry dates'),
+         ('Expiry alerts', 'Early warnings before ingredients or goods expire'),
+         ('Wastage tracking', 'Recording spoiled or expired stock separately from sales')),
+        ('Record batch and expiry dates at receiving', 'Use oldest-expiring batches first (FEFO)',
+         'Receive early alerts before items expire', 'Log wastage separately from regular usage'),
+        ('A batch arrives and its expiry date is recorded', 'The team uses the earliest-expiring batch first',
+         'Items nearing expiry trigger an alert so they can be used or discounted in time'),
+        ('Less spoilage and wastage', 'Safer stock rotation'),
+        ('Do you track expiry dates for raw ingredients, finished goods, or both?',),
+        ('inventory', 'stock_alerts'),
     ),
     Concept(
         'warehouse', 'Warehouse operations', 25,
@@ -324,7 +403,7 @@ CONCEPTS: Tuple[Concept, ...] = (
     ),
     Concept(
         'retail_commerce', 'Retail and online selling', 30,
-        (r'e-?commerce', r'online (?:store|shop|selling|orders?)', r'\bpos\b', r'point of sale', r'retail', r'shop(?:s)?\b',
+        (r'e-?commerce', r'online (?:store|shop|selling|orders?)', r'\bpos\b', r'point of sale', r'sell(?:ing)? online',
          r'catalogue|catalog'),
         ('ecommerce', 'retail'),
         ('ecommerce', 'e-commerce', 'online store', 'retail', 'cart', 'checkout', 'storefront', 'point of sale'),
@@ -403,6 +482,57 @@ _INTEGRATION = re.compile(r'\b(?:integrat\w*|connect\w*|sync\w*|link\w*)\s+(?:it
 _GENERIC_SYSTEM_WORDS = {'it', 'this', 'them', 'system', 'systems', 'software', 'erp', 'existing system', 'other systems'}
 
 
+_ALERT = re.compile(r'\b(?:alerts?|notif\w*|trig+ers?|remind\w*)\b|\be-?mails?\s+(?:me\s+|us\s+)?(?:when|if)\b|'
+                    r'\b(?:when|if)\b[^.?!]{0,40}\be-?mails?\b|எச்சரிக்கை', re.I)
+ALERT_IDS = ('stock_alerts', 'maintenance_alerts', 'notifications')
+# The visitor's line of business, used for wording, examples and product relevance.
+_BUSINESS = (
+    ('grocery store', r'grocer\w*|kirana|super ?market|provision store|மளிகை'),
+    ('fruit shop', r'\bfruit\s+(?:shop|store|mart|market|stand)\b|\bproduce\s+(?:shop|store)\b'),
+    ('bakery', r'\bbaker(?:y|ies)\b|\bpatisserie\b'),
+    ('pharmacy', r'\bpharmac(?:y|ies)\b|\bchemist\b|\bmedical\s+shop\b'),
+    ('restaurant', r'restaurant|caf[eé]\b|canteen'),
+    ('salon', r'salons?|beauty parlou?r|\bspa\b'),
+    ('clinic', r'clinic|hospital'),
+    ('shop', r'\bshop\b|retail (?:store|business|outlet)|boutique|\bmy store\b|showroom'),
+    ('fabrication business', r'fabricat\w*'),
+    ('factory', r'factory|manufactur\w*|production unit'),
+    ('warehouse business', r'distribut(?:or|ion) (?:business|company)|3pl'),
+    ('construction business', r'construction|building contractor'),
+    ('school', r'\bschool\b|college'),
+    ('farm', r'\bfarm\b|dairy'),
+)
+SHOP_LIKE = frozenset({'grocery store', 'fruit shop', 'bakery', 'pharmacy', 'restaurant', 'salon', 'shop'})
+_DETAIL = re.compile(r'\bin detail\b|\bdetailed\b|\b(?:full|complete|comprehensive)\b[^.?!]{0,20}\b(?:details?|explanation|guide|'
+                     r'solution|information)\b|\bcomprehensive(?:ly)?\b|\beverything about\b|\bstep[- ]by[- ]step\b|விரிவாக', re.I)
+_EXPLAIN = re.compile(r'^\s*(?:please\s+|can you\s+|could you\s+)?(?:explain|describe|teach me)\b', re.I)
+_OWN_NEED = re.compile(r'\b(?:my|our|i need|i want|we need|we want|i have|we have|software|system|solution)\b', re.I)
+
+
+def facts_in(text: str) -> dict:
+    """Only what the visitor actually said about their business."""
+    low = (text or '').casefold()
+    facts = {}
+    for label, pattern in _BUSINESS:
+        if re.search(pattern, low):
+            facts['business'] = label
+            break
+    people = re.search(r'\b(\d{1,5})\s*(?:\+\s*)?(?:employees?|staff|people|workers|members)\b', low)
+    if people:
+        facts['employees'] = int(people.group(1))
+    if re.search(r'\bsmall\b|\bsingle (?:store|shop|outlet)\b|சிறிய', low):
+        facts['small'] = True
+    return facts
+
+
+def _alert_for(ids, text: str) -> str:
+    if {'inventory', 'warehouse'} & set(ids) or re.search(r'\bstock\b', text or '', re.I):
+        return 'stock_alerts'
+    if {'asset_management', 'maintenance'} & set(ids):
+        return 'maintenance_alerts'
+    return 'notifications'
+
+
 @dataclass
 class Requirement:
     id: str
@@ -422,6 +552,8 @@ class Understanding:
     solution_intent: bool = False
     informational: bool = False
     changed: bool = False
+    facts: dict = field(default_factory=dict)
+    detail: bool = False
 
     @property
     def concepts(self) -> List[Concept]:
@@ -431,7 +563,8 @@ class Understanding:
         return {'requirements': [r.as_dict() for r in self.requirements],
                 'optional': [r.as_dict() for r in self.optional],
                 'integrations': list(self.integrations), 'removed': list(self.removed),
-                'solution_intent': self.solution_intent, 'informational': self.informational}
+                'solution_intent': self.solution_intent, 'informational': self.informational,
+                'facts': dict(self.facts)}
 
 
 def _words(text: str) -> List[str]:
@@ -464,6 +597,8 @@ def _corrected(text: str) -> List[str]:
     out = []
     for m in _CORRECTION.finditer(text or ''):
         out.extend(concepts_in(m.group('what')))
+        if _ALERT.search(m.group('what')):
+            out.extend(ALERT_IDS)
     return out
 
 
@@ -486,7 +621,12 @@ def understand_message(text: str, previous: Optional[dict] = None) -> Understand
     if 'ai_assistant' in mentioned and len(mentioned) > 1:
         mentioned.remove('ai_assistant')
     ids = [cid for cid in prev_ids if cid not in removed] + [cid for cid in mentioned if cid not in prev_ids]
+    if _ALERT.search(text or '') and not set(ALERT_IDS) & set(ids) and not set(ALERT_IDS) & set(removed):
+        ids.append(_alert_for(ids, text))
+        mentioned.append(ids[-1])
     u = Understanding()
+    u.facts = {**(previous.get('facts') or {}), **facts_in(text)}
+    u.detail = bool(_DETAIL.search(text or ''))
     u.requirements = [Requirement(cid, BY_ID[cid].label, True) for cid in ids]
     u.removed = [BY_ID[cid].label for cid in removed if cid in prev_ids or cid in BY_ID]
     u.integrations = list(dict.fromkeys(list(previous.get('integrations') or []) + integrations_in(text)))
@@ -500,6 +640,9 @@ def understand_message(text: str, previous: Optional[dict] = None) -> Understand
         r'\b(?:maintain|manage|need|software|system|solution|implement|automate|track)\b', text or '', re.I)
     if _KNOW_ONLY.search(text or '') and not re.search(
             r'\b(?:maintain|manage|need|software|system|solution|implement|automate|track)\b', text or '', re.I):
+        u.informational = True
+    # "Explain payroll in detail" asks to understand a topic, not to buy a system.
+    if not prev_ids and _EXPLAIN.search(text or '') and not _OWN_NEED.search(text or ''):
         u.informational = True
     u.solution_intent = bool(u.requirements) and not u.informational and (
         bool(_SOLUTION_CUES.search(text or '')) or bool(prev_ids) or len(mentioned) >= 2)

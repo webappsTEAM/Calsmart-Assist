@@ -18,14 +18,30 @@ const catalog = [{ id: 'p1', name: 'Synthetic Suite', description: 'Catalog desc
 describe('SolutionRecommendations', () => {
   afterEach(cleanup);
 
-  it('shows suitability, requirements, features and what is still missing', () => {
-    render(<SolutionRecommendations recommendations={[rec()]} catalogProducts={catalog} onExploreProductChat={() => {}} />);
+  it('shows a readable card: why it is relevant, its features, and its limitation, without internal labels', () => {
+    const item = rec({ why: 'Relevant to your needs for timesheets.', limitation: 'Our team can confirm the details.' });
+    render(<SolutionRecommendations recommendations={[item]} catalogProducts={catalog} onExploreProductChat={() => {}} />);
     const card = within(screen.getByRole('article', { name: 'Synthetic Suite' }));
-    expect(card.getByText('Candidate for evaluation')).toBeTruthy();
-    expect(card.getByText(/Timesheet management/)).toBeTruthy();
+    expect(card.getByText('Relevant to your needs for timesheets.')).toBeTruthy();
+    expect(card.getByText('Our team can confirm the details.')).toBeTruthy();
     expect(card.getByText('Timesheet Entry')).toBeTruthy();
-    expect(card.getByText(/not yet been reviewed/)).toBeTruthy();
+    expect(card.queryByText(/Candidate for evaluation|Documented|not yet been reviewed/)).toBeNull();
     expect(screen.queryByText(/%/)).toBeNull();
+  });
+
+  it('keeps uncertainty visible for messages saved before the compact card', () => {
+    render(<SolutionRecommendations recommendations={[rec()]} catalogProducts={catalog} onExploreProductChat={() => {}} />);
+    expect(screen.getByText(/team can confirm/)).toBeTruthy();
+  });
+
+  it('uses the full width for detailed cards and two columns for minimal cards', () => {
+    const props = { catalogProducts: catalog, onExploreProductChat: () => {} };
+    const minimal = rec({ features: [] });
+    const { rerender } = render(<SolutionRecommendations recommendations={[minimal]} {...props} />);
+    const section = () => screen.getByRole('region', { name: 'Suggested CALDIM products' });
+    expect(section().className).not.toContain('sm:grid-cols-2');
+    rerender(<SolutionRecommendations recommendations={[minimal, rec({ product_id: 'p2', product_name: 'Other', features: [] })]} {...props} />);
+    expect(section().className).toContain('sm:grid-cols-2');
   });
 
   it('opens the product chat for the card product', () => {

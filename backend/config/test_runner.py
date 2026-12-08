@@ -84,6 +84,7 @@ class FailClosedTestRunner(DiscoverRunner):
         from django.conf import settings
         os.environ.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
         settings.GEMINI_API_KEY = ''
+        settings.GEMINI_API_KEYS = []
         settings.GROQ_API_KEY = ''
         settings.EMAIL_HOST_PASSWORD = ''
         install_network_guard()

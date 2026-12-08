@@ -289,13 +289,20 @@ else:
     EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
 # AI Settings
-GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+_raw_gemini_keys = [k.strip() for k in os.getenv('GEMINI_API_KEYS', '').split(',') if k.strip()]
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '').strip()
+if GEMINI_API_KEY and GEMINI_API_KEY not in _raw_gemini_keys:
+    _raw_gemini_keys.append(GEMINI_API_KEY)
+if not GEMINI_API_KEY and _raw_gemini_keys:
+    GEMINI_API_KEY = _raw_gemini_keys[0]
+GEMINI_API_KEYS = _raw_gemini_keys
 # Test runs must never consume live provider quota: the .env key is ignored
 # under `manage.py test`; tests patch the client/provider boundary explicitly.
 import sys as _sys
 RUNNING_TESTS = len(_sys.argv) > 1 and _sys.argv[1] == 'test'
 if RUNNING_TESTS:
     GEMINI_API_KEY = ''
+    GEMINI_API_KEYS = []
     GROQ_API_KEY = ''
 # Fail-closed runner: blocks all non-loopback network access during tests.
 TEST_RUNNER = 'config.test_runner.FailClosedTestRunner'

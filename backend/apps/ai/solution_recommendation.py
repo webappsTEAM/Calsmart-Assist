@@ -24,7 +24,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from apps.ai.business_requirements import BY_ID, Concept, Understanding, concepts_in, workflow_steps
+from apps.ai import consultation_response as say
+from apps.ai.business_requirements import (ALERT_IDS, BY_ID, SHOP_LIKE, Concept, Understanding, concepts_in,
+                                           facts_in, workflow_steps)
 
 LEVEL_WEIGHT = {'approved': 3.0, 'documented': 2.0, 'catalog': 1.0}
 LEVEL_LABEL = {'approved': 'Approved evidence', 'documented': 'Documented', 'catalog': 'Catalog only'}
@@ -33,6 +35,40 @@ SUITABILITY_LABEL = {'confirmed_fit': 'Confirmed fit', 'partial_fit': 'Partial f
 # Persistence uses the existing recommendation vocabulary (apps.recommendations).
 PERSISTED_CLASS = {'confirmed_fit': 'direct_fit', 'partial_fit': 'partial_fit', 'candidate': 'insufficient_documentation'}
 MAX_PRODUCTS = 3
+# Customer wording; the labels above stay internal (administrator view, persisted records).
+CUSTOMER_FIT = {'confirmed_fit': 'A confirmed match', 'partial_fit': 'Covers part of what you need',
+                'candidate': 'Worth reviewing with our team'}
+
+# Specialised lines of business, read from a product's own catalog category and tagline. Such a
+# product is only relevant when the visitor needs that speciality (or runs that kind of business),
+# so a shared word such as "inventory" is never enough.
+_DOMAINS = {
+    'interior': r'interior', 'steel': r'steel|stair|structural', 'asset': r'asset|equipment lifecycle',
+    'warehouse': r'warehouse|logistics|supply chain|transport', 'commerce': r'commerce|retail',
+    'recruitment': r'recruit|talent acquisition', 'project': r'project portfolio',
+}
+_DOMAIN_NEEDS = {
+    'interior': {'interior_projects'}, 'steel': {'steel_estimation'},
+    'asset': {'asset_management', 'maintenance', 'maintenance_alerts'}, 'warehouse': {'warehouse', 'transport'},
+    'commerce': {'retail_commerce'}, 'recruitment': {'recruitment'}, 'project': {'project_management'},
+}
+
+
+def _domains(product) -> set:
+    head = f'{product.category or ""} {product.tagline or ""}'.casefold()
+    return {name for name, pattern in _DOMAINS.items() if re.search(pattern, head)}
+
+
+def _speciality_fits(domain: str, u: Understanding) -> bool:
+    ids = {r.id for r in u.requirements}
+    business = u.facts.get('business')
+    if ids & _DOMAIN_NEEDS[domain]:
+        return True
+    if domain == 'commerce':
+        return business in SHOP_LIKE and bool(ids & {'inventory', 'stock_alerts'})
+    if domain == 'warehouse':
+        return 'inventory' in ids and business not in SHOP_LIKE
+    return False
 
 
 @dataclass
@@ -57,6 +93,12 @@ class ProductFit:
     missing: List[str] = field(default_factory=list)
     suitability: str = 'candidate'
     domain: bool = False
+    aimed_large: bool = False
+    core: set = field(default_factory=set)      # needs the product is actually built around
+    why: str = ''
+    limitation: str = ''
+    designed_for: str = ''
+    catalog_features: List[dict] = field(default_factory=list)
 
     @property
     def score(self) -> float:
@@ -66,16 +108,24 @@ class ProductFit:
         features, seen = [], set()
         for cov in self.coverage.values():
             for f in (_feature_title(x) for x in cov.features):
-                if f.casefold() not in seen:
+                if f and f.casefold() not in seen:
                     seen.add(f.casefold())
                     features.append({'title': f, 'level': cov.level})
+        for cf in self.catalog_features:
+            title = _feature_title(cf.get('title', ''))
+            if title and title.casefold() not in seen:
+                seen.add(title.casefold())
+                features.append({'title': title, 'level': cf.get('level', 'catalog'),
+                                 'description': cf.get('description', '')})
         return {
             'product_id': self.product_id, 'product_name': self.name, 'slug': self.slug, 'category': self.category,
-            'overview': self.overview, 'suitability': self.suitability,
+            'overview': self.overview, 'designed_for': self.designed_for, 'suitability': self.suitability,
+            'why': self.why, 'limitation': self.limitation,
             'suitability_label': SUITABILITY_LABEL[self.suitability],
             'requirements': [{'id': c.requirement, 'label': c.label, 'level': c.level,
                               'level_label': LEVEL_LABEL[c.level]} for c in self.coverage.values()],
-            'features': features[:6], 'missing': self.missing[:5], 'approved_evidence': self.approved_points[:4],
+            'features': features[:5], 'additional_features': features[5:12],
+            'missing': self.missing[:5], 'approved_evidence': self.approved_points[:4],
         }
 
 
@@ -140,7 +190,7 @@ def _profile(product, approved_caps) -> dict:
         overview, limitations = '', []
     catalog_head = ' '.join([product.category or '', product.tagline or '', ' '.join(product.supported_problems or [])])
     catalog_caps = list(ProductCapability.objects.filter(product=product, is_active=True).values_list('name', 'description'))
-    profile = {'approved': approved, 'documented': documented, 'overview': overview,
+    profile = {'key': str(product.id), 'approved': approved, 'documented': documented, 'overview': overview,
                'catalog_head': catalog_head, 'catalog_description': product.description or '',
                'catalog_caps': catalog_caps, 'limitations': [str(x) for x in limitations][:4]}
     if len(_PROFILE_CACHE) > 64:
@@ -157,7 +207,31 @@ def _as_uuid(value):
         return value
 
 
-def _coverage(concept: Concept, profile: dict) -> Optional[Coverage]:
+_EMAIL_SHOWN: dict = {}
+_ALERT_WORDS = re.compile(r'alert|notif|e-?mail|remind', re.I)
+
+
+def _alert_coverage(concept: Concept, profile: dict) -> Optional[Coverage]:
+    """An alert requirement counts only where one sentence names both the event and the alert."""
+    layers = (('approved', [(t, d) for t, d, _ in profile['approved']]), ('documented', profile['documented']),
+              ('catalog', profile['catalog_caps']))
+    for level, rows in layers:
+        hits = [(title, sentence) for title, text in rows
+                for sentence in re.split(r'(?<=[.;])\s', f'{title}. {text}')
+                if _terms_in(concept.match_terms, sentence) and _ALERT_WORDS.search(sentence)]
+        if hits:
+            _EMAIL_SHOWN[(concept.id, profile['key'])] = any(re.search(r'e-?mail', s, re.I) for _, s in hits)
+            return Coverage(concept.id, concept.label, level, LEVEL_WEIGHT[level],
+                            list(dict.fromkeys(t for t, _ in hits))[:3])
+    return None
+
+
+def _coverage(concept: Concept, profile: dict, exclude: str = '') -> Optional[Coverage]:
+    if concept.id in ALERT_IDS:
+        return _alert_coverage(concept, profile)
+    if exclude:
+        profile = {**profile, **{k: [row for row in profile[k] if not re.search(exclude, row[0], re.I)]
+                                 for k in ('approved', 'documented', 'catalog_caps')}}
     terms = concept.match_terms
     # 1. Approved evidence.
     feats = [title for title, text, _ in profile['approved'] if _terms_in(terms, title + ' ' + text)]
@@ -207,43 +281,72 @@ def evaluate(understanding: Understanding, message: str = '', previous_products:
     named = _named_products(message, products)
     plan.named_products = [p.name for p in named]
     fits: List[ProductFit] = []
+    ids = {r.id for r in understanding.requirements}
+    business = understanding.facts.get('business')
+    small = (business in SHOP_LIKE or bool(understanding.facts.get('small'))
+             or 0 < understanding.facts.get('employees', 0) <= 25)
     for product in products:
         profile = _profile(product, approved.get(str(product.id), ()))
+        desc = (product.description or '').strip()
+        tagline = (product.tagline or '').strip()
+        overview_text = (tagline or desc)[:220]
+        designed_for = desc if (desc and desc.casefold() != overview_text.casefold()) else ''
+        if len(designed_for) > 260:
+            cut = designed_for.rfind('. ', 0, 260)
+            designed_for = designed_for[:cut + 1] if cut > 80 else designed_for[:257].rstrip() + '...'
         fit = ProductFit(str(product.id), product.name, product.slug, product.category or '',
-                         (product.tagline or product.description or '')[:220])
+                         overview_text, designed_for=designed_for)
+        cap_list = []
+        for cname, cdesc in profile['catalog_caps']:
+            if cname:
+                cap_list.append({'title': cname, 'description': (cdesc or '')[:140], 'level': 'catalog'})
+        for dtitle, _ in profile['documented']:
+            if dtitle and not any(dtitle.casefold() == x['title'].casefold() for x in cap_list):
+                cap_list.append({'title': dtitle, 'description': '', 'level': 'documented'})
+        fit.catalog_features = cap_list[:12]
+        domains = _domains(product)
+        own = ' '.join([product.name, profile['catalog_head']] + [name for name, _ in profile['catalog_caps']]
+                       + [title for title, _ in profile['documented']])
         for concept in concepts:
-            cov = _coverage(concept, profile)
-            if cov is not None:
-                fit.coverage[concept.id] = cov
+            # Goods stock is not an equipment register unless equipment was asked for.
+            exclude = r'equipment|asset' if concept.id == 'inventory' and not ids & _DOMAIN_NEEDS['asset'] else ''
+            cov = _coverage(concept, profile, exclude)
+            if cov is None:
+                continue
+            fit.coverage[concept.id] = cov
+            if concept.id in ALERT_IDS or cov.level == 'approved' or _terms_in(concept.match_terms, own.casefold()):
+                fit.core.add(concept.id)
         fit.approved_points = [text for _, text, _ in profile['approved']
                                if any(_terms_in(c.match_terms, text) for c in concepts)]
         fit.limitations = [lim for _, _, lim in profile['approved'] if lim][:3]
-        # Domain relevance: the catalog entry itself places the product in the area of a stated need.
-        fit.domain = any(_terms_in(c.match_terms, profile['catalog_head']) for c in concepts if c.id in fit.coverage)
-        if fit.coverage or product in named:
+        fit.domain = bool(fit.core - set(ALERT_IDS))
+        specialised_ok = not domains or any(_speciality_fits(d, understanding) for d in domains)
+        # Relevant only if built around a stated need (an alert feature alone is not enough) and
+        # not a speciality the visitor has no use for. A product named by the visitor is always shown.
+        if product in named or (fit.domain and specialised_ok):
+            # Needs the product merely mentions are not counted as covered.
+            fit.coverage = {k: v for k, v in fit.coverage.items() if k in fit.core or product in named}
+            fit.aimed_large = bool(re.search(r'enterprise|government', f'{product.category} {product.tagline}', re.I))
             fits.append(fit)
-    if fits and concepts:
-        rank = lambda f: f.score + (1.0 if f.domain else 0.0)
-        top = max(rank(f) for f in fits)
-        substantive = lambda f: any(c.level != 'catalog' or c.features for c in f.coverage.values())
-        # The strongest product for each individual requirement, so that a multi-need
-        # request is not answered only by the product covering the most needs.
-        best = {}
-        for f in fits:
-            for cid, cov in f.coverage.items():
-                best[cid] = max(best.get(cid, 0.0), cov.score)
-        leads = lambda f: any(cov.score >= best[cid] and cov.score >= 2.0 for cid, cov in f.coverage.items())
-        # A product must relate to the stated needs, not merely mention one word of them.
-        fits = [f for f in fits if ((rank(f) >= max(2.0, 0.6 * top) or leads(f)) and substantive(f))
-                or f.name in plan.named_products]
-    fits.sort(key=lambda f: (f.name not in plan.named_products, -len(f.coverage), -(f.score + f.domain), f.name))
-    fits = fits[:MAX_PRODUCTS] if not plan.named_products else fits[:max(MAX_PRODUCTS, len(plan.named_products))]
+    fits.sort(key=lambda f: (f.name not in plan.named_products, -len(f.core), small and f.aimed_large,
+                             -f.score, f.name))
+    if not plan.named_products:
+        kept, covered_so_far = [], set()
+        for fit in fits:
+            # A small business gets one suggestion per need, not a row of overlapping systems.
+            if kept and small and not (fit.core - covered_so_far):
+                continue
+            kept.append(fit)
+            covered_so_far |= fit.core
+        fits = kept[:MAX_PRODUCTS]
+    else:
+        fits = fits[:max(MAX_PRODUCTS, len(plan.named_products))]
     req_ids = [r.id for r in understanding.requirements]
     for fit in fits:
         covered = [rid for rid in req_ids if rid in fit.coverage]
         approved_reqs = [rid for rid in covered if fit.coverage[rid].level == 'approved']
-        fit.missing = [f'{BY_ID[rid].label} is not described in the available product information'
-                       for rid in req_ids if rid not in fit.coverage]
+        gaps = [rid for rid in req_ids if rid not in fit.coverage]
+        fit.missing = [f'{BY_ID[rid].label} is not described in the available product information' for rid in gaps]
         for name in understanding.integrations:
             fit.missing.append(f'Integration with {name} is not documented')
         if req_ids and len(approved_reqs) == len(req_ids) and not understanding.integrations:
@@ -253,6 +356,22 @@ def evaluate(understanding: Understanding, message: str = '', previous_products:
         else:
             fit.suitability = 'candidate'
             fit.missing.append('Capabilities have not yet been reviewed and approved by CALDIM')
+        unsent = [rid for rid in covered if rid in ALERT_IDS and not _EMAIL_SHOWN.get((rid, fit.product_id))]
+        wording = [say.PLAIN[rid].replace(' email', '') if rid in unsent else say.PLAIN.get(rid, rid) for rid in covered]
+        fit.why = f'Relevant to your needs for {say.join(wording)}.' if covered else 'You asked about this one.'
+        notes = []
+        if unsent:
+            fit.missing.append('Sending these alerts by email is not described')
+            notes.append('It mentions alerts, but our published information does not say they are sent by email.')
+        if gaps:
+            notes.append(f'Our published information does not show it handling {say.join(say.plain(gaps))}.')
+        for name in understanding.integrations:
+            notes.append(f'Integration with {name} is not documented.')
+        if small and fit.aimed_large:
+            notes.append('It is aimed at larger organisations, so check it is not more than you need.')
+        if fit.suitability != 'confirmed_fit' and not notes:
+            notes.append('Our team can confirm whether it supports your exact requirements.')
+        fit.limitation = ' '.join(notes)
     plan.products = fits
     plan.composition = _composition(plan)
     if previous_products and [f.name for f in fits] != list(previous_products) and understanding.changed:
@@ -298,91 +417,73 @@ def _booth() -> str:
     return _booth_line()
 
 
-def render_solution(plan: SolutionPlan) -> str:
-    """General solution explanation (sections A-G) from the requirement vocabulary; no product claims."""
-    u, cs = plan.understanding, plan.understanding.concepts
-    if not cs:
+def render_solution(plan: SolutionPlan, first: bool = True, seed: str = '') -> str:
+    """General solution explanation from the visitor's requirements; no product claims."""
+    u = plan.understanding
+    if not u.concepts:
         return ''
-    if u.informational:
-        return cs[0].definition + ('\n\n' + 'It usually involves ' + ', '.join(m[0].lower() for m in cs[0].modules[:3]) + '.'
-                                   if cs[0].modules else '')
-    labels = [c.label.lower() for c in cs]
-    blocks = [f'### Understanding your requirement\n\nYou want to put {_join(labels)} on a proper system'
-              + (f', with integration to {_join(u.integrations)}' if u.integrations else '') + '.']
-    if u.optional:
-        blocks[-1] += (' Related areas you may also need, if they apply to you: '
-                       + _join([r.label.lower() for r in u.optional]) + '.')
-    challenges = [ch for c in cs for ch in c.challenges[:2]]
-    blocks.append('### Common challenges this addresses\n\n' + '\n'.join(f'- {ch}' for ch in challenges[:5]))
-    blocks.append('### Recommended Solution Overview\n\nOne integrated system covering:\n\n'
-                  + '\n'.join(f'- **{c.label}:** {c.solution[0].upper()}{c.solution[1:]}' for c in cs))
-    rows = [(name, purpose) for c in cs for name, purpose in c.modules]
-    blocks.append('### Required modules\n\n| Module | Purpose |\n|---|---|\n'
-                  + '\n'.join(f'| {n} | {p} |' for n, p in rows[:10]))
-    functions = [f for c in cs for f in c.functions[:4]]
-    blocks.append('### What users can do\n\n' + '\n'.join(f'- {f}' for f in functions[:10]))
-    steps = workflow_steps(cs)
-    if len(steps) >= 2:
-        blocks.append('### How the process works\n\n' + '\n'.join(f'{i}. {s}' for i, s in enumerate(steps, 1))
-                      + '\n\n_This is a proposed business workflow, not the documented workflow of a specific product._')
-    benefits = [b for c in cs for b in c.benefits[:2]]
-    blocks.append('### Benefits\n\n' + '\n'.join(f'- {b}' for b in benefits[:6]))
-    blocks.append('### Implementation considerations\n\n'
-                  '- Security: role-based access so each user sees and approves only what their role allows\n'
-                  '- Data: clean existing records before moving them into the new system\n'
-                  '- Rollout: validate the core workflow with one team first, then extend')
-    return '\n\n'.join(blocks)
+    return say.explanation(u) if u.informational else say.solution(u, first, seed)
 
 
-def render_products(plan: SolutionPlan) -> str:
+def comparison_table(plan: SolutionPlan) -> str:
+    words = {'approved': 'Confirmed', 'documented': 'Mentioned', 'catalog': 'Mentioned'}
+    lines = ['| What you need | ' + ' | '.join(p.name for p in plan.products) + ' |',
+             '|---' * (len(plan.products) + 1) + '|']
+    for r in plan.understanding.requirements:
+        cells = [words[p.coverage[r.id].level] if r.id in p.coverage else 'Not mentioned' for p in plan.products]
+        lines.append(f'| {r.label} | ' + ' | '.join(cells) + ' |')
+    return '\n'.join(lines)
+
+
+def render_products(plan: SolutionPlan, compare: bool = False) -> str:
+    """One short transition. Each product's reasons and limits appear once, on its card."""
     u = plan.understanding
     if not u.requirements or u.informational:
         return ''
     if not plan.products:
-        return ('### Relevant CALDIM products\n\nNo CALDIM product with sufficient published information matches '
-                f'{_join([r.label.lower() for r in u.requirements])} yet, so the solution above is a general '
-                f'approach. The CALDIM team can advise on a custom or partner solution{_booth()}.')
-    lines = ['### Relevant CALDIM products', '']
-    confirmed = [p for p in plan.products if p.suitability == 'confirmed_fit']
-    if not confirmed and all(p.suitability == 'candidate' for p in plan.products):
-        lines.append('Based on the published CALDIM product information, these products relate to your requirements. '
-                     'Their capabilities have not yet been reviewed against approved evidence, so they are candidates '
-                     'for evaluation, not confirmed fits.')
+        return ('**About CALDIM products:** I do not see one in our published information that I can honestly '
+                f'recommend for {say.join(say.plain(r.id for r in u.requirements))}. The approach above still '
+                f'applies, and our team can discuss a custom or other option{_booth()}.')
+    names = say.join([p.name for p in plan.products])
+    several = len(plan.products) > 1
+    covered = set().union(*[set(p.coverage) for p in plan.products])
+    gaps = say.plain(r.id for r in u.requirements if r.id not in covered)
+    parts = [plan.change_note] if plan.change_note else []
+    if compare and several:
+        parts.append(f'Here is how {names} compare against what you asked for. "Mentioned" means our product '
+                     'information refers to it; our team still needs to confirm the details.')
+        parts.append(comparison_table(plan))
     else:
-        lines.append('Based on approved CALDIM product evidence and published product information:')
-    lines.append('')
-    if len(u.requirements) >= 1 and plan.products:
-        header = '| Requirement | ' + ' | '.join(p.name for p in plan.products) + ' |'
-        lines += [header, '|---' * (len(plan.products) + 1) + '|']
-        for r in u.requirements:
-            cells = [LEVEL_LABEL[p.coverage[r.id].level] if r.id in p.coverage else 'Not described'
-                     for p in plan.products]
-            lines.append(f'| {r.label} | ' + ' | '.join(cells) + ' |')
-        lines.append('')
-    for p in plan.products:
-        feats = p.card()['features']
-        line = f'- **{p.name}** ({p.category}) — **{SUITABILITY_LABEL[p.suitability]}**.'
-        if feats:
-            line += ' Related features: ' + ', '.join(f['title'] for f in feats[:4]) + '.'
-        real_missing = [m for m in p.missing if 'not yet been reviewed' not in m]
-        if real_missing:
-            line += ' Still to confirm: ' + '; '.join(m[0].lower() + m[1:] for m in real_missing[:3]) + '.'
-        lines.append(line)
-    if plan.composition:
-        lines += ['', plan.composition]
-    lines += ['', f'Use **Explore product chat** on a card to see what each product\'s documentation describes. '
-                  f'The CALDIM team can confirm suitability for your exact requirements{_booth()}.']
-    if plan.change_note:
-        lines = [plan.change_note, ''] + lines
-    return '\n'.join(lines)
+        req_phrase = say.join(say.plain(r.id for r in u.requirements[:3]))
+        if several:
+            transition = say.pick(
+                (f'Based on the {req_phrase} requirements you have described, {names} are CALDIM solutions we could evaluate for different parts of your workflow.',
+                 f'For the {req_phrase} needs you outlined, {names} cover separate parts of the workflow and can be evaluated together.',
+                 f'To support your {req_phrase} requirements, {names} are relevant CALDIM solutions to consider.'),
+                names,
+            )
+        else:
+            transition = say.pick(
+                (f'Based on the {req_phrase} requirements you have described, {names} is a CALDIM solution we could evaluate.',
+                 f'For the {req_phrase} needs you outlined, {names} is a relevant CALDIM solution to consider.'),
+                names,
+            )
+        parts.append(transition)
+    notes = []
+    if gaps:
+        notes.append(f'The available product information does not confirm coverage for {say.join(gaps)}, '
+                     'so those requirements would need to be verified or handled separately.')
+    if several and not any(all(r.id in p.coverage for r in u.requirements) for p in plan.products):
+        notes.append('Integration between these solutions would need to be confirmed based on your requirements.')
+    if not all(p.suitability == 'confirmed_fit' for p in plan.products):
+        notes.append('Our team can confirm the details against your exact needs before you decide.')
+    if notes:
+        parts.append(' '.join(notes))
+    return '\n\n'.join(parts)
 
 
 def follow_up_question(plan: SolutionPlan) -> str:
-    cs = plan.understanding.concepts
-    for c in cs:
-        for q in c.questions:
-            return q
-    return 'Could you tell me more about how this works in your organisation today?'
+    return say.question(plan.understanding)
 
 
 def suggestions(plan: SolutionPlan) -> List[str]:
@@ -390,16 +491,14 @@ def suggestions(plan: SolutionPlan) -> List[str]:
     out: List[str] = []
     for c in cs[:2]:
         if c.workflow and len(c.workflow) > 1:
-            out.append(f'How should the {c.label.lower()} approval workflow work?')
+            out.append(f'Show me how {say.PLAIN.get(c.id, c.label.lower())} would work day to day')
             break
-    for r in u.optional[:1]:
-        out.append(f'Should I include {r.label.lower()} as well?')
+    out.append('Can you give me a real-life example?')
     if len(plan.products) >= 2:
         out.append(f'Compare {plan.products[0].name} and {plan.products[1].name} for my requirements')
     elif plan.products:
         out.append(f'What does {plan.products[0].name} cover for {cs[0].label.lower()}?')
-    if cs:
-        out.append(f'What modules do I need for {cs[0].label.lower()}?')
+    out.append('What affects the cost?')
     if len(workflow_steps(cs)) >= 3:
         out.append('Visualize the workflow')
     if u.integrations:
@@ -412,30 +511,27 @@ def suggestions(plan: SolutionPlan) -> List[str]:
     return result[:4]
 
 
-def speech(plan: SolutionPlan) -> str:
+def speech(plan: SolutionPlan, question: str = '') -> str:
+    """A short spoken explanation built from the same result as the text and cards."""
     u, cs = plan.understanding, plan.understanding.concepts
     if not cs:
         return ''
     if u.informational:
         return cs[0].definition
-    parts = [f'You want to manage {_join([c.label.lower() for c in cs])}.',
-             'A suitable solution brings together ' + _join([m[0].lower() for c in cs for m in c.modules[:2]][:5]) + '.']
+    parts = [say.summary(u), 'I would set up ' + say.join(
+        [say.AREAS[c][0].lower() for c in say.ordered_ids(u) if c in say.AREAS]) + ', starting simple.']
     if plan.products:
-        labels = {p.suitability for p in plan.products}
-        parts.append(f'{len(plan.products)} CALDIM product{"s" if len(plan.products) > 1 else ""} relate'
-                     f'{"" if len(plan.products) > 1 else "s"} to this: {_join([p.name for p in plan.products])}.')
-        if labels == {'candidate'}:
-            parts.append('They are candidates for evaluation, because their capabilities still need review against '
-                         'your requirements.' if len(plan.products) > 1 else
-                         'It is a candidate for evaluation, because its capabilities still need review against your '
-                         'requirements.')
-        elif 'confirmed_fit' in labels:
-            parts.append(f'{_join([p.name for p in plan.products if p.suitability == "confirmed_fit"])} is a confirmed '
-                         f'fit based on approved evidence.')
+        for p in plan.products:
+            why_txt = (p.why or f'{p.name} relates to your workflow.').rstrip('.')
+            parts.append(f'{p.name}: {why_txt}.')
+        if several := len(plan.products) > 1:
+            if not any(all(r.id in p.coverage for r in u.requirements) for p in plan.products):
+                parts.append('Integration between these solutions would need to be confirmed for your setup.')
+        if not all(p.suitability == 'confirmed_fit' for p in plan.products):
+            parts.append('Our team can confirm the exact details before you decide.')
     else:
-        parts.append('No CALDIM product with sufficient published information matches this yet, so I have outlined a '
-                     'general approach.')
-    parts.append(follow_up_question(plan))
+        parts.append('I do not see an existing CALDIM product that covers all of these needs yet.')
+    parts.append(question or follow_up_question(plan))
     return ' '.join(parts)
 
 
@@ -498,7 +594,8 @@ def previous_solution(recent_msgs) -> Tuple[Optional[dict], List[str]]:
         if sp is None:
             continue
         plan = {'requirements': [r for r in (_thaw_mapping(x) for x in (sp.get('requirements') or ())) if r],
-                'integrations': list(sp.get('integrations') or ()), 'products': list(sp.get('products') or ())}
+                'integrations': list(sp.get('integrations') or ()), 'products': list(sp.get('products') or ()),
+                'facts': _thaw_mapping(sp.get('facts')) or {}}
         return plan, plan['products']
     return None, []
 
@@ -509,27 +606,37 @@ _PRODUCT_ASK = re.compile(r'\b(?:products?|caldim|recommend\w*|suggest\w*|which 
                           r'compar\w*|options?|vendors? to use|what should i (?:use|buy))\b', re.I)
 
 
-def solution_directive(u: Understanding) -> str:
-    """Prompt addition for a substantive business requirement (general guidance only)."""
-    if not u.solution_intent or not u.requirements:
+def solution_directive(u: Understanding, first_turn: bool = True) -> str:
+    """Prompt addition for a business requirement (general guidance only)."""
+    if not u.requirements:
         return ''
-    explicit = '; '.join(r.label for r in u.requirements)
-    lines = ['', '=== SOLUTION CONSULTATION FOR THIS TURN (overrides earlier length limits) ===',
-             f'Visitor requirements understood from the conversation: {explicit}.']
-    if u.optional:
-        lines.append('Related areas to mention only as optional, never as assumed requirements: '
-                     + ', '.join(r.label.lower() for r in u.optional) + '.')
+    lines = ['', '=== HOW TO ANSWER THIS TURN (replaces every earlier instruction about sections, headings, '
+             'report structure and length) ===',
+             'Talk like a friendly, experienced business consultant in plain language. No corporate jargon, no '
+             'marketing phrases, no report layout.']
+    lines.append('If the visitor greeted you (e.g. Hi, Hello), begin with a warm, natural greeting before explaining '
+                 'their requirements; vary your opening and keep it to one short sentence.' if first_turn else
+                 'This is a follow-up: do not greet again and do not restate everything. Answer what was asked, in context.')
+    facts = ', '.join(f'{k}: {v}' for k, v in u.facts.items())
+    lines.append('The visitor needs: ' + '; '.join(r.label for r in u.requirements) + (f' ({facts})' if facts else '')
+                 + '. Address every one of these. Assume nothing else (no payroll, devices, GPS, fleet or enterprise '
+                   'system unless asked).')
     if u.integrations:
-        lines.append('Integrations the visitor asked about: ' + ', '.join(u.integrations) + '.')
+        lines.append('Integrations asked about: ' + ', '.join(u.integrations) + '.')
+    if first_turn and u.solution_intent:
+        lines.append('Explain each major requirement separately with short paragraphs and clear headings/bullets '
+                     '(what it means, what the system should do, and how the customer uses it). '
+                     'Include a concise, structured example tailored to their industry (such as a small table '
+                     'and/or a short 2-3 line email alert preview) clearly marked as illustrative, rather than a long paragraph.')
+    lines.append('Give full detail, with clear headings and structured tables where helpful.' if u.detail else
+                 'Keep it readable and scannable: short paragraphs, clear headings, and small illustrative tables where '
+                 'they communicate faster than long paragraphs; always place any Markdown table on its own lines with '
+                 'a blank line before and after (never inline inside a bullet point), and avoid horizontal rules.')
     lines += [
-        'Give a complete, practical answer now. Do not reply with only clarifying questions.',
-        'Use short headed sections where they help: Understanding your requirement; Common challenges (typical ones '
-        'only, do not invent the visitor\'s problems); Proposed solution; Required modules (a table of module and '
-        'purpose); What users can do; How the process works (numbered steps); Benefits (no figures, savings, ROI or '
-        'percentages). End with ONE useful follow-up question.',
-        'Do not assume payroll, devices, GPS or integrations the visitor did not mention.',
-        'Do not name or describe CALDIM products: a separate section built from approved product evidence is added '
-        'to your answer.',
+        'Never promise outcomes ("eliminates", "guarantees", "prevents all"); say "can help reduce". Give no prices, '
+        'savings, ROI or percentages. Mark any example quantity as illustrative.',
+        'Do not name or describe CALDIM products: suggestions from approved product information are added separately.',
+        'Finish with ONE useful question as its own last paragraph, only if you still need information.',
     ]
     return '\n'.join(lines) + '\n'
 
@@ -553,19 +660,6 @@ def _engine_template_applies(ids) -> bool:
     return any(anchor in ids and ids <= family for anchor, family in _ENGINE_TEMPLATES)
 
 
-def _focused_follow_up(plan: SolutionPlan, message: str) -> str:
-    stems = {w[:5] for w in re.findall(r'[a-z]{5,}', (message or '').casefold())}
-    items = []
-    for c in plan.understanding.concepts:
-        for text in list(c.workflow) + list(c.functions) + [f'{n}: {p}' for n, p in c.modules]:
-            if stems & {w[:5] for w in re.findall(r'[a-z]{5,}', text.casefold())} and text not in items:
-                items.append(text)
-    labels = _join([c.label.lower() for c in plan.understanding.concepts])
-    if not items:
-        items = [f'{n}: {p}' for c in plan.understanding.concepts for n, p in c.modules[:2]]
-    return f'Building on your requirements for {labels}:\n\n' + '\n'.join(f'- {i}' for i in items[:8])
-
-
 def _replace_engine_assumptions(parsed_data: dict, plan: SolutionPlan) -> None:
     """The offline engine's templates assume features and figures the visitor never stated. When the
     composer answers, keep its domain state and roadmap but not those assumptions."""
@@ -574,7 +668,7 @@ def _replace_engine_assumptions(parsed_data: dict, plan: SolutionPlan) -> None:
     state = dict(parsed_data.get('context_state') or {})
     state.update({'current_focus': labels,
                   'primary_problem': cs[0].challenges[0] if cs and cs[0].challenges else labels,
-                  'proposed_solution': 'An integrated system for ' + labels.lower(),
+                  'proposed_solution': 'A system covering ' + labels.lower(),
                   'known_so_far': 'Requirements: ' + labels.lower(),
                   'still_to_clarify': follow_up_question(plan)})
     parsed_data['context_state'] = state
@@ -583,50 +677,138 @@ def _replace_engine_assumptions(parsed_data: dict, plan: SolutionPlan) -> None:
     parsed_data['cost_comparison'] = None
 
 
+_DAY_TO_DAY = re.compile(r'\bday[- ]to[- ]day\b|\bshow me how\b', re.I)
+_COMBINE = re.compile(r'\b(?:integrat\w*|connect\w*|combin\w*|sync\w*|link\w*)\b', re.I)
+_COST = re.compile(r'\b(?:how much|cost\w*|price\w*|pricing|budget|charges?)\b|விலை|எவ்வளவு', re.I)
+_EXAMPLE = re.compile(r'\b(?:real[- ]life|practical|an?)\s+example\b|\bfor instance\b|உதாரணம்', re.I)
+_COMPARE = re.compile(r'\b(?:compar\w*|versus|vs\.?|difference between|which is better)\b', re.I)
+_SUITABLE = re.compile(r'\bwhich\b.*\b(?:product|software|system|solution|one)\b|\bsuitable\b|\brecommend\b', re.I)
+_BARE_ASK = re.compile(r'^\W*(?:so\s+|and\s+)?which\s+(?:caldim\s+)?(?:product|software|system|solution)\s+(?:is|would be|will be)\s+'
+                       r'(?:suitable|right|best|good)(?:\s+for\s+(?:me|us|my (?:business|company)|our (?:business|company)))?\W*$',
+                       re.I)
+_NEEDS_BUSINESS = ('Happy to point you the right way. What kind of business do you run, and what would you most like '
+                   'to improve?')
+
+
+_BARE_COST = re.compile(r'^\W*(?:so\s+|and\s+)?(?:how much\b.{0,30}|what (?:is|will be|would be) the (?:cost|price)\b.{0,30}|'
+                        r'what affects the cost)\W*$', re.I)
+_BARE_COMPARE = re.compile(r'^\W*compare\s+(?:these|those|the|them)(?:\s+(?:two|both))?(?:\s+(?:products?|options?))?\W*$', re.I)
+_BARE_FACT = re.compile(r'^\W*(?:we|i)\s+(?:have|employ|are)\s+(?:about\s+|around\s+)?\d+\s+'
+                        r'(?:employees?|staff|people|workers?)\W*$', re.I)
+
+
+def _opening_reply(message: str) -> str:
+    text = message or ''
+    if _BARE_ASK.search(text):
+        return _NEEDS_BUSINESS
+    if _BARE_COST.search(text):
+        return ('I do not have an approved price list, so I will not quote a figure. What would you like the system '
+                'to do, and for what kind of business? Then I can tell you what affects the cost.')
+    if _BARE_COMPARE.search(text):
+        return 'Happy to compare. Which two products do you mean, or what do you need them to do?'
+    if _BARE_FACT.search(text):
+        return 'Thanks, that helps. What would you like to make easier for your team?'
+    return ''
+
+
+def _named(message: str):
+    from apps.products.models import Product
+    return _named_products(message, list(Product.objects.filter(status='approved', is_active=True)))
+
+
 def apply_to_response(parsed_data: dict, u: Understanding, message: str, recent_msgs, provider_prose: bool,
                       visual_request: str = '', keep_offline_body: bool = False) -> dict:
-    """Add the evidence-based recommendation (controlled renderer) to a grounded general response."""
-    if not u.requirements:
-        return parsed_data
+    """Compose one answer: general guidance, then (when useful) one product suggestion, then one question."""
+    from apps.ai.narrative_grounding import CONTROLLED_GENERAL_GUIDANCE, CONTROLLED_PRODUCT_NOTE
     prev_plan, prev_products = previous_solution(recent_msgs)
     offline = not provider_prose
+    # Nothing is known yet and the message only makes sense with context: ask, do not guess.
+    opening = _opening_reply(message) if offline and prev_plan is None else ''
+    if opening and not _named(message) \
+            and not (parsed_data.get('product_fit') or {}).get('matched_products') \
+            and not any(getattr(m, 'sender', '') == 'user' and m.content != message for m in recent_msgs):
+        parsed_data.pop('product_fit', None)
+        parsed_data.update({'reply': opening, 'speech_text': opening,
+                            'cost_comparison': None, 'visual_representation': None, 'quick_replies': []})
+        return parsed_data
+    if not u.requirements:
+        return parsed_data
     if u.informational:
-        from apps.products.models import Product
-        plan = SolutionPlan(u)
-        if offline and not _named_products(message, list(Product.objects.filter(status='approved', is_active=True))):
-            parsed_data['reply'] = render_solution(plan)
-            parsed_data['speech_text'] = speech(plan)
+        if offline and not _named(message):
+            parsed_data['reply'] = say.explanation(u)
+            parsed_data['speech_text'] = speech(SolutionPlan(u))
+            parsed_data['cost_comparison'] = None
         return parsed_data
-    if not u.solution_intent:
+    cost = bool(_COST.search(message or '')) and not re.search(r'\d', message or '')
+    wants_example = bool(_EXAMPLE.search(message or ''))
+    new_facts = bool(prev_plan) and bool(facts_in(message)) and not u.changed
+    if not u.solution_intent and not (prev_plan and (cost or wants_example or new_facts)):
         return parsed_data
+
+    first = prev_plan is None
+    compare = bool(_COMPARE.search(message or '')) and not cost
+    asked = compare or bool(_SUITABLE.search(message or '')) or bool(_PRODUCT_ASK.search(message or ''))
     plan = evaluate(u, message, prev_products)
-    show_products = prev_plan is None or u.changed or bool(plan.named_products) or bool(_PRODUCT_ASK.search(message or ''))
+    if compare and prev_products and not plan.named_products:
+        plan = evaluate(u, ' '.join(prev_products), prev_products)      # "compare these two"
+    if compare and len(plan.named_products) >= 2:       # compare exactly the products in question
+        plan.products = [p for p in plan.products if p.name in plan.named_products]
+    ids = [r.id for r in u.requirements]
+    stated = [c for c in concepts_in(message) if c in ids]
+    added = [i for i in ids if prev_plan and i not in {x['id'] for x in prev_plan['requirements']}]
+    changed_products = bool(prev_plan) and [p.name for p in plan.products] != list(prev_products)
+    corrected = bool(u.removed) and not first      # a correction can change how well each product fits
+    show_products = not (cost or wants_example) and (
+        first or asked or corrected or bool(plan.named_products) or changed_products)
+
     engine_body = (parsed_data.get('reply') or '').strip()
-    follow_up = prev_plan is not None and not show_products
-    stated = [c for c in concepts_in(message) if c in {r.id for r in u.requirements}]
-    keep_engine = offline and bool(engine_body) and (
-        keep_offline_body or bool(_EXPLAIN_REQUEST.match(message or ''))
-        or (u.changed and _engine_template_applies(stated))
-        or (follow_up and not _PROCESS_FOLLOW_UP.search(message or '')))
+    keep_engine = offline and bool(engine_body) and not (cost or wants_example or new_facts or asked or added) and (
+        (u.changed and _engine_template_applies(stated))
+        or (keep_offline_body and bool(_COMBINE.search(message or '')))
+        or (not first and _engine_template_applies(ids) and not _DAY_TO_DAY.search(message or '')
+            and (keep_offline_body or bool(_EXPLAIN_REQUEST.match(message or ''))
+                 or not _PROCESS_FOLLOW_UP.search(message or ''))))
+    question = ''
     if keep_engine:
         body = engine_body
     elif offline:
-        body = _focused_follow_up(plan, message) if follow_up else render_solution(plan)
+        if cost:
+            body = say.cost_answer(u)
+        elif wants_example:
+            body = say.example(u) or say.areas(u)
+        elif first or u.detail:
+            body = say.solution(u, first, message)
+            question = say.question(u)
+        elif new_facts:
+            body = say.acknowledge(u)
+        elif asked:
+            body = say.summary(u)
+        else:
+            body = say.focused(u, added or stated)
         _replace_engine_assumptions(parsed_data, plan)
     else:
-        from apps.ai.narrative_grounding import CONTROLLED_GENERAL_GUIDANCE, CONTROLLED_PRODUCT_NOTE
         body = (parsed_data.get('reply') or '').replace(CONTROLLED_PRODUCT_NOTE, '').strip()
         if not body or body == CONTROLLED_GENERAL_GUIDANCE:
-            # STG-02B removed the provider prose: use the deterministic, product-free solution instead
-            # of generic guidance. Product statements still come only from the controlled renderer.
-            body = (render_solution(plan) if prev_plan is None or show_products
-                    else _focused_follow_up(plan, message))
+            # STG-02B removed the provider prose: use the product-free composition instead of generic
+            # guidance. Product statements still come only from the controlled renderer.
+            body = (say.cost_answer(u) if cost else say.example(u) if wants_example
+                    else say.solution(u, first, message) if first or show_products else say.focused(u, added or stated))
+        body, question = say.split_question(say.soften(body))
+        if first and not question:
+            question = say.question(u)
+
     sections = [body] if body else []
     if show_products:
-        sections.append(render_products(plan))
-    if offline and not keep_engine:
-        sections.append('### Next step\n\n' + follow_up_question(plan))
+        sections.append(render_products(plan, compare))
+    elif added and plan.products:
+        uncovered = say.plain(i for i in added if not any(i in p.coverage for p in plan.products))
+        if uncovered:
+            sections.append(f'The available product information does not confirm whether {say.join([p.name for p in plan.products])} '
+                            f'covers {say.join(uncovered)}, so we would need to verify that.')
+    if question:
+        sections.append(question)
     parsed_data['reply'] = '\n\n'.join(s for s in sections if s)
+    parsed_data['follow_up_question'] = question
     parsed_data['solution_plan'] = plan.as_dict()
     quick = suggestions(plan) + [q for q in (parsed_data.get('quick_replies') or []) if isinstance(q, str)]
     seen, merged = set(), []
@@ -636,10 +818,16 @@ def apply_to_response(parsed_data: dict, u: Understanding, message: str, recent_
             merged.append(q)
     if not (keep_engine and parsed_data.get('quick_replies')):
         parsed_data['quick_replies'] = merged[:4]
+    if cost:
+        parsed_data['cost_comparison'] = None
     if show_products:
-        parsed_data['solution_recommendations'] = [p.card() for p in plan.products]
+        cards = [p.card() for p in plan.products]
+        if compare and len(cards) > 1:
+            for card in cards:      # the table already says it; the card keeps only the actions
+                card.update({'why': '', 'limitation': '', 'overview': ''})
+        parsed_data['solution_recommendations'] = cards
         parsed_data['product_fit'] = product_fit_record(plan)
-        parsed_data['speech_text'] = speech(plan)
+        parsed_data['speech_text'] = speech(plan, question)
         grounding = parsed_data.get('narrative_grounding')
         if isinstance(grounding, dict):
             grounding['product_claims'] = 'controlled_renderer'
@@ -651,7 +839,7 @@ def apply_to_response(parsed_data: dict, u: Understanding, message: str, recent_
         # requirements, labelled as proposed rather than a documented product workflow.
         visual = proposed_workflow_visual(plan)
         current = parsed_data.get('visual_representation')
-        engine_visual_fits = _engine_template_applies([r.id for r in u.requirements])
+        engine_visual_fits = _engine_template_applies(ids)
         if visual and (not (isinstance(current, dict) and current.get('mermaid_code'))
                        or (offline and not engine_visual_fits)):
             parsed_data['visual_representation'] = visual
@@ -671,8 +859,9 @@ def report_section(msgs) -> Optional[dict]:
             latest[str(getattr(m, 'conversation_id', ''))] = sp      # later messages replace earlier ones
     if not latest:
         return None
-    ids, integrations, optional = [], [], []
+    ids, integrations, optional, facts = [], [], [], {}
     for sp in latest.values():
+        facts.update(_thaw_mapping(sp.get('facts')) or {})
         for r in sp.get('requirements') or ():
             r = _thaw_mapping(r) or {}
             if r.get('id') in BY_ID and r['id'] not in ids:
@@ -687,7 +876,7 @@ def report_section(msgs) -> Optional[dict]:
     from apps.ai.business_requirements import Requirement
     u = Understanding(requirements=[Requirement(cid, BY_ID[cid].label, True) for cid in ids],
                       optional=[Requirement(cid, BY_ID[cid].label, False) for cid in optional if cid not in ids][:3],
-                      integrations=integrations, solution_intent=True)
+                      integrations=integrations, solution_intent=True, facts=facts)
     plan = evaluate(u)
     concepts = u.concepts
     products = []
@@ -695,25 +884,24 @@ def report_section(msgs) -> Optional[dict]:
         card = p.card()
         products.append({
             'product_id': card['product_id'], 'product_name': card['product_name'],
-            'suitability': card['suitability'], 'suitability_label': card['suitability_label'],
+            'suitability': card['suitability'], 'suitability_label': CUSTOMER_FIT[card['suitability']],
             'confirmed': card['suitability'] == 'confirmed_fit',
-            'requirements_addressed': [f"{r['label']} ({r['level_label']})" for r in card['requirements']],
-            'missing': card['missing'],
+            'requirements_addressed': [r['label'] for r in card['requirements']],
+            'missing': [card['limitation']] if card['limitation'] else [],
         })
     next_steps = []
     if any(not p['confirmed'] for p in products):
-        next_steps.append('Confirm the candidate products against your exact requirements with the CALDIM team; '
-                          'their capabilities are not yet confirmed by reviewed evidence.')
+        next_steps.append('Ask the CALDIM team to confirm the suggested solutions against your exact requirements.')
     if integrations:
         next_steps.append('Assess integration with ' + _join(integrations) + ' with CALDIM engineering.')
     if not products:
-        next_steps.append('Discuss a custom or partner solution with the CALDIM team.')
+        next_steps.append('Discuss a custom or other option with the CALDIM team.')
     return {
         'requirements': [BY_ID[cid].label for cid in ids],
         'optional_areas': [r.label for r in u.optional],
         'integrations': integrations,
         'problems': [ch for c in concepts for ch in c.challenges][:6],
-        'proposed_solution': 'An integrated system with ' + _join([c.solution for c in concepts]) + '.',
+        'proposed_solution': 'A system with ' + _join([c.solution for c in concepts]) + '.',
         'modules': [f'{name} — {purpose}' for c in concepts for name, purpose in c.modules][:12],
         'proposed_workflow': workflow_steps(concepts)[:8],
         'products': products,
