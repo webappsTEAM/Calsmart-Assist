@@ -1,8 +1,8 @@
-# CALDIM IntelliSolve AI — Production Deployment & Operator Runbook
+# CAL SmartAssist — Production Deployment & Operator Runbook
 
 ## 1. System Architecture & Topology
 
-CALDIM IntelliSolve AI (`Calsmart-Assist`) is an enterprise-grade AI consultation, RAG orchestration, and visitor continuity platform.
+CAL SmartAssist (`Calsmart-Assist`) is an enterprise-grade AI consultation, RAG orchestration, and visitor continuity platform.
 
 ```
                          [ Internet / Visitors / Staff ]

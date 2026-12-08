@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from apps.expo.branding import event_branding
 
 from apps.consultations.models import ConsultationState
 from apps.conversations.models import Conversation, ConversationMessage
@@ -123,6 +124,10 @@ class ActiveAccessModeView(APIView):
             'event_id': str(event.id),
             'event_name': event.name,
             'event_slug': event.slug,
+            'booth_number': event.booth_number,
+            'company_name': event.company_name,
+            'website_url': event.website_url,
+            'closing_message': event_branding(event).closing_message(),
             'timezone': event.timezone,
             'current_day_number': current_day.day_number if current_day else None,
             'registration_mode': cfg.registration_mode,
@@ -507,7 +512,7 @@ class QrEntryCompleteWalkInView(APIView):
                 product_fit_message='Understanding visitor intent before any recommendation.',
             )
             greeting = (
-                f"Hi there! Welcome to CALDIM IntelliSolve AI at {event.name}. "
+                f"Hi there! Welcome to CAL SmartAssist at {event.name}. "
                 "Feel free to ask anything—whether you're exploring our solutions, looking for ideas, or have a question about how our platforms work."
             )
             ConversationMessage.objects.create(
@@ -575,6 +580,12 @@ class AdminAccessConfigView(APIView):
 
         if 'description' in request.data:
             event.description = str(request.data['description'] or '').strip()
+
+        if 'booth_number' in request.data:
+            booth_val = str(request.data['booth_number'] or '').strip()
+            if len(booth_val) > 32:
+                return Response({'error': 'Booth number is too long.'}, status=status.HTTP_400_BAD_REQUEST)
+            event.booth_number = booth_val
 
         if 'timezone' in request.data:
             try:

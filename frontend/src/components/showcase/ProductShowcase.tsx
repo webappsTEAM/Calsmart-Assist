@@ -44,6 +44,8 @@ interface ProductShowcaseProps {
   expoDayNumber?: number;
   expoName?: string;
   brandName?: string;
+  /** Opens the product-specific AI chat for an approved product (backend product id). */
+  onOpenProductChat?: (product: Product) => void;
 }
 
 interface SolutionCategoryConfig {
@@ -114,7 +116,8 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
   activeVisitorName,
   expoDayNumber = 1,
   expoName = 'CALDIM Exhibition',
-  brandName = 'CALDIM IntelliSolve AI',
+  brandName = 'CAL SmartAssist',
+  onOpenProductChat,
 }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All Solutions');
@@ -223,7 +226,6 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
       }
       if (selectedCategory === 'Industrial AI') {
         return (
-          slug === 'ai-beauty-consultant' ||
           cat.includes('ai') ||
           cat.includes('vision') ||
           capNames.some((c) => c.includes('ai') || c.includes('diagnostics') || c.includes('mesh') || c.includes('digital twin'))
@@ -249,7 +251,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
       icon: Layers,
       primary: products.length > 0 ? `${products.length}` : 'Enterprise',
       label: 'Solution Platforms',
-      title: totalCapabilities > 0 ? `${totalCapabilities} verified product modules` : 'Verified CALDIM platforms',
+      title: totalCapabilities > 0 ? `${totalCapabilities} catalogued product modules` : 'CALDIM product platforms',
     },
     {
       icon: Cpu,
@@ -275,12 +277,12 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
         className="sticky top-0 z-40 w-full border-b border-[#DCE3DF]/80 expo-header-gradient shrink-0"
       >
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 h-[60px] flex items-center justify-between gap-4">
-          {/* Left: Official CALDIM Logo + Wordmark | IntelliSolve AI */}
+          {/* Left: Official CALDIM Logo + Wordmark | CAL SmartAssist */}
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
             className="flex items-center gap-3 select-none min-h-[44px] cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-lg pr-2"
-            aria-label="CALDIM IntelliSolve AI Home"
+            aria-label="CAL SmartAssist Home"
           >
             <img
               src={caldimLogoWhite}
@@ -292,7 +294,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
             </span>
             <span className="h-5 w-px bg-white/30 shrink-0" aria-hidden="true" />
             <span className="text-sm sm:text-[15px] font-medium text-white/95 tracking-tight whitespace-nowrap">
-              {brandName.replace(/^CALDIM\s+/i, '') || 'IntelliSolve AI'}
+              {brandName.replace(/^CALDIM\s+/i, '') || 'CAL SmartAssist'}
             </span>
           </button>
 
@@ -922,11 +924,28 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
                         )}
                       </div>
 
-                      <div className="pt-3.5 mt-3.5 border-t border-[#E6EBE8] flex items-center justify-between">
+                      <div className="pt-3.5 mt-3.5 border-t border-[#E6EBE8] flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-[#0F5C4E] inline-flex items-center gap-1.5 min-h-[36px] group-hover:translate-x-0.5 transition-transform">
                           <span>View Architecture &amp; Modules</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </span>
+                        {onOpenProductChat && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsSolutionsModalOpen(false);
+                              onOpenProductChat(prod);
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            aria-label={`Chat about ${prod.name}`}
+                            title={`Chat about ${prod.name}`}
+                            className="shrink-0 inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-[#0F5C4E]/35 bg-white text-xs font-semibold text-[#0B5546] hover:bg-[#EDF5F1] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E]"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>Chat</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -975,7 +994,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
             {selectedProduct.capabilities && selectedProduct.capabilities.length > 0 && (
               <div className="space-y-2.5">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-[#141816]">
-                  Verified System Modules
+                  Catalogued System Modules
                 </h4>
                 <div className="space-y-2">
                   {selectedProduct.capabilities.map((cap) => (

@@ -107,7 +107,7 @@ class ExportAuditLog(BaseModel):
 
 class KioskConfig(BaseModel):
     kiosk_identifier = models.CharField(max_length=100, default='KIOSK-HALL-1-A', unique=True)
-    brand_name = models.CharField(max_length=120, default='CALDIM IntelliSolve AI')
+    brand_name = models.CharField(max_length=120, default='CAL SmartAssist')
     support_email = models.EmailField(default='support@caldimengg.in')
     idle_timeout_seconds = models.IntegerField(default=60)
     idle_countdown_seconds = models.IntegerField(default=15)
@@ -217,5 +217,28 @@ class ApiUsageLog(BaseModel):
 
     def __str__(self):
         return f"[{self.provider}] {self.model_or_service} ({self.status_code}) - {self.latency_ms}ms"
+
+
+class AiQuotaReservation(BaseModel):
+    """Admission ledger for provider-backed AI generations (one row per generation attempt).
+
+    Reserved atomically under the Gemini ApiLimitConfig row lock before any
+    provider call. Only a reservation that provably made no provider call is
+    released; uncertain outcomes keep counting (never refunded).
+    """
+    STATUS_CHOICES = (
+        ('reserved', 'Reserved'),
+        ('settled', 'Settled'),
+        ('uncertain', 'Outcome uncertain'),
+        ('released', 'Released (no provider call)'),
+    )
+    request_key = models.CharField(max_length=100, unique=True)
+    visitor_id = models.UUIDField(db_index=True)
+    session_id = models.UUIDField(null=True, blank=True, db_index=True)
+    conversation_id = models.UUIDField(null=True, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='reserved', db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
 
 

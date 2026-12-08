@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Advanced Dynamic Visualization Engine Test Suite
+CAL SmartAssist — Advanced Dynamic Visualization Engine Test Suite
 Tests all six primary visualization categories (Workflow, Architecture, Modules,
 Features, Use Cases, Roadmap), evidence validation, dynamic context injection,
 and conversation persistence.

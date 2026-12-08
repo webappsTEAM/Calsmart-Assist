@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from apps.visitors.coordination import coordinated
 from apps.visitors.models import Visitor, VisitorIdentity, VisitorConsent
 from apps.visitors.privacy import record_consent_change
 from apps.visitors.serializers import VisitorSerializer, VisitorRegistrationSerializer
@@ -87,14 +88,14 @@ class RegisterVisitorView(APIView):
             visitor.designation = data['designation']
             visitor.save()
             # Ensure email identity exists and is verified
-            VisitorIdentity.objects.update_or_create(
+            coordinated(visitor.pk, VisitorIdentity.objects.update_or_create,
                 visitor=visitor,
                 identity_type='email',
                 defaults={'identity_value': email_clean, 'is_verified': True, 'verified_at': now_utc}
             )
             # Ensure mobile identity exists if provided
             if mobile_clean:
-                VisitorIdentity.objects.update_or_create(
+                coordinated(visitor.pk, VisitorIdentity.objects.update_or_create,
                     visitor=visitor,
                     identity_type='mobile',
                     defaults={'identity_value': mobile_clean, 'is_verified': True, 'verified_at': now_utc}
@@ -179,7 +180,7 @@ class RegisterVisitorView(APIView):
         )
 
         # Initial Welcome Message from CALDIM AI
-        initial_greeting = "Hello. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?"
+        initial_greeting = "Hello. Welcome to CAL SmartAssist. What operational challenge or business requirement would you like to explore today?"
 
         ConversationMessage.objects.create(
             conversation=conversation,
@@ -322,7 +323,7 @@ class UpgradeVisitorContactView(APIView):
 
         # Email ownership stays PENDING_VERIFICATION until OTP proof in P1 unless identity already verified
         if email_raw:
-            email_ident, _ = VisitorIdentity.objects.get_or_create(
+            email_ident, _ = coordinated(visitor.pk, VisitorIdentity.objects.get_or_create,
                 visitor=visitor,
                 identity_type='email',
                 defaults={
@@ -336,14 +337,14 @@ class UpgradeVisitorContactView(APIView):
                 email_ident.is_verified = False
                 email_ident.verified_at = None
                 email_ident.validation_status = 'PENDING_VERIFICATION'
-                email_ident.save(update_fields=['identity_value', 'is_verified', 'verified_at', 'validation_status', 'updated_at'])
+                coordinated(visitor.pk, email_ident.save, update_fields=['identity_value', 'is_verified', 'verified_at', 'validation_status', 'updated_at'])
 
             visitor.email_verification_status = 'VERIFIED' if email_ident.is_verified else 'PENDING_VERIFICATION'
 
         if mobile_raw:
             mobile_clean = normalize_phone(mobile_raw)
             if mobile_clean:
-                VisitorIdentity.objects.update_or_create(
+                coordinated(visitor.pk, VisitorIdentity.objects.update_or_create,
                     visitor=visitor,
                     identity_type='mobile',
                     defaults={'identity_value': mobile_clean},

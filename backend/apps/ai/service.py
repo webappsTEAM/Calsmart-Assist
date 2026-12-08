@@ -338,7 +338,7 @@ class ResponseQualityValidator:
 
 
 class AIOrchestrator:
-    """Central AI Orchestration Engine for CALDIM IntelliSolve AI.
+    """Central AI Orchestration Engine for CAL SmartAssist.
     Intent-Based Knowledge Routing, Context-Aware, Solution-First Intelligence,
     Zero-Hardcoding, and Multimodal Vision.
     Powered by Gemini with verified RAG grounding strictly respecting intent boundaries.
@@ -362,7 +362,7 @@ class AIOrchestrator:
             except Exception as e:
                 logger.error(f"Failed to initialize Gemini client: {e}")
 
-    def get_grounded_knowledge(self, query: str, intent_info: Dict[str, Any] = None) -> Tuple[str, List[str]]:
+    def get_grounded_knowledge(self, query: str, intent_info: Dict[str, Any] = None, product_id: str = None) -> Tuple[str, List[str]]:
         """
         Retrieves verified CALDIM product capabilities and published document chunks
         strictly according to intent boundaries with relevance ranking.
@@ -384,7 +384,10 @@ class AIOrchestrator:
         sources_used = ["Approved CALDIM Product Knowledge Repository"]
 
         products_qs = Product.objects.filter(status='approved').prefetch_related('capabilities')
-        if target_product and target_product != 'all':
+        if product_id:
+            # Product-specific chat: isolation by foreign key, never by name matching.
+            products_qs = products_qs.filter(id=product_id)
+        elif target_product and target_product != 'all':
             clean_target = target_product.replace('cal ', '').replace('-', '').strip()
             filtered_qs = products_qs.filter(
                 models.Q(name__icontains=target_product) | 
@@ -400,14 +403,31 @@ class AIOrchestrator:
             knowledge_lines.append(f"Category: {prod.category} | Maturity: {prod.maturity}")
             knowledge_lines.append(f"Tagline: {prod.tagline}")
             knowledge_lines.append(f"Official Overview: {prod.description}")
-            caps = [f" - {c.name}: {c.description}" for c in prod.capabilities.all() if c.is_verified]
-            if caps:
-                knowledge_lines.append(" Verified Capabilities:\n" + "\n".join(caps))
+            if product_id:
+                # Product chat: only administrator-approved DATA-01 passages, never
+                # unreviewed capability records (is_verified is a seed default).
+                from apps.products.evidence import eligible_evidence
+                reviewed = eligible_evidence([prod.id])
+                caps = [f" - {items[0].capability.name}: {items[0].excerpt.strip()} (Source: {items[0].document.title})"
+                        for items in reviewed.values()]
+                if caps:
+                    knowledge_lines.append(" Approved Capability Evidence:\n" + "\n".join(caps))
+                else:
+                    knowledge_lines.append(" Approved Capability Evidence: none yet; do not describe specific capabilities.")
+            else:
+                caps = [f" - {c.name}: {c.description}" for c in prod.capabilities.all() if c.is_verified]
+                if caps:
+                    knowledge_lines.append(" Verified Capabilities:\n" + "\n".join(caps))
             knowledge_lines.append("")
 
         # Hybrid Semantic / Multilingual & Character N-Gram Relevance Ranking (G08)
         chunks_qs = KnowledgeChunk.objects.filter(document__status='published').select_related('document', 'document__product')
-        if target_product and target_product != 'all':
+        if product_id:
+            # The scoped product's own documents plus shared documents an
+            # administrator explicitly approved for it; nothing else.
+            from apps.products.evidence import applicable_document_ids
+            chunks_qs = chunks_qs.filter(document_id__in=applicable_document_ids(product_id), document__is_active=True)
+        elif target_product and target_product != 'all':
             clean_target = target_product.replace('cal ', '').replace('-', '').strip()
             chunks_qs = chunks_qs.filter(
                 models.Q(document__title__icontains=target_product) |
@@ -457,8 +477,12 @@ class AIOrchestrator:
             n2 = sum(b * b for b in v2) ** 0.5
             return (dot / (n1 * n2)) if (n1 and n2) else 0.0
 
+        from apps.products.knowledge_structure import sensitive_text
         scored_chunks = []
         for c in chunks_qs:
+            if sensitive_text(c.chunk_text):
+                # Setup tables and credential rows in published documents are never retrieval context.
+                continue
             doc_title = c.document.title or ''
             combined_text = f"{doc_title} {c.chunk_text}"
             text_tokens = set(_unicode_tokens(c.chunk_text))
@@ -959,7 +983,6 @@ CALDIM product documentation is the authoritative source for claims about existi
   * CALems — Employee Lifecycle & Operations Management
   * CAL Logistics — Warehouse & Supply Chain Management
   * Cal Cart — Digital Retail & Modular Commerce
-  * AI Beauty Consultant — AI Beauty Diagnostics & Salon Marketplace
   * CALBUY — Procurement & Vendor Management
 - Retrieve the exact modules and their descriptions.
 - Check related workflows, technical specifications, and integration dependencies.
@@ -1018,7 +1041,6 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
      * CALems — Employee Lifecycle & Operations Management
      * CAL Logistics — Warehouse & Supply Chain Management
      * Cal Cart — Commerce Management
-     * AI Beauty Consultant — AI Beauty Diagnostics & Salon Marketplace
      * CAL Asset Management — Equipment Lifecycle, 7-Stage Approval DAG & Asset Tracking
    - Always retrieve and base answers strictly on the relevant verified documentation provided in the VERIFIED CALDIM PRODUCTS & CAPABILITIES section before generating an answer.
    - Base answers on all relevant document sections and workflow dependencies. Prefer specific source passages and module names over generic summaries.
@@ -1370,6 +1392,8 @@ You MUST return ONLY valid JSON matching this schema:
                         + "Return complete JSON with detailed practical `reply` and 3-5 domain-specific `quick_replies`."
                     ]
                     for retry_model in unique_models[:2]:
+                        retry_start = time.time()
+                        retry_recorded = False
                         try:
                             retry_resp = self.client.models.generate_content(
                                 model=retry_model,
@@ -1380,15 +1404,41 @@ You MUST return ONLY valid JSON matching this schema:
                                     temperature=0.25,
                                 ),
                             )
+                            # Corrective retries consume provider quota and are accounted too.
+                            usage = getattr(retry_resp, 'usage_metadata', None)
+                            p_tokens = getattr(usage, 'prompt_token_count', 0) if usage else 0
+                            c_tokens = getattr(usage, 'candidates_token_count', 0) if usage else 0
+                            telemetry.append(dict(provider='gemini', model_or_service=retry_model,
+                                endpoint='models.generate_content#quality_retry', status_code=200,
+                                latency_ms=round((time.time() - retry_start) * 1000, 2),
+                                tokens_consumed=(getattr(usage, 'total_token_count', p_tokens + c_tokens) if usage else 0),
+                                prompt_tokens=p_tokens, completion_tokens=c_tokens,
+                                is_error=False, expo_day_number=expo_day_num))
+                            retry_recorded = True  # one event per provider call, even if parsing fails
                             if retry_resp and retry_resp.text:
                                 retry_parsed = json.loads(retry_resp.text)
                                 if retry_parsed and len((retry_parsed.get('reply') or '').strip()) >= len((parsed_data.get('reply') or '').strip()):
                                     parsed_data = retry_parsed
                                     break
                         except Exception as retry_err:
+                            is_rate = '429' in str(retry_err) or 'quota' in str(retry_err).lower()
+                            if not retry_recorded:
+                                telemetry.append(dict(provider='gemini', model_or_service=retry_model,
+                                    endpoint='models.generate_content#quality_retry', status_code=429 if is_rate else 500,
+                                    latency_ms=round((time.time() - retry_start) * 1000, 2), is_error=True,
+                                    is_rate_limited=is_rate, error_message=str(retry_err)[:500],
+                                    expo_day_number=expo_day_num))
                             logger.warning(f"Corrective retry with {retry_model} failed: {retry_err}")
 
         return parsed_data, last_error_message, telemetry
+
+    @staticmethod
+    def _provider_quota_exhausted():
+        """Read-only check of configured Gemini/global quotas (<= 0 means unlimited)."""
+        from apps.staff.models import ApiLimitConfig
+        return ApiLimitConfig.objects.filter(provider__in=['gemini', 'global']).filter(
+            models.Q(total_quota__gt=0, used_requests__gte=models.F('total_quota'))
+            | models.Q(provider='gemini', token_quota__gt=0, used_tokens__gte=models.F('token_quota'))).exists()
 
     def _persist_provider_telemetry(self, events):
         """Apply provider usage proposals using the existing telemetry rules."""
@@ -1397,7 +1447,9 @@ You MUST return ONLY valid JSON matching this schema:
             try:
                 ApiUsageLog.objects.create(**event)
                 if not event['is_error']:
-                    ApiLimitConfig.objects.filter(provider__in=['gemini', 'global']).update(used_requests=models.F('used_requests') + 1)
+                    ApiLimitConfig.objects.filter(provider__in=['gemini', 'global']).update(
+                        used_requests=models.F('used_requests') + 1,
+                        used_tokens=models.F('used_tokens') + max(0, int(event.get('tokens_consumed') or 0)))
             except Exception as exc:
                 logger.error('Failed to record API usage log: %s', exc)
 
@@ -1504,7 +1556,8 @@ You MUST return ONLY valid JSON matching this schema:
 
         # Update dynamic conversation title if established
         new_title = parsed_data.get('conversation_title')
-        if new_title and conversation and (conversation.title.startswith('New ') or 'Operations Consultation' in conversation.title or conversation.title == 'New Consultation'):
+        from apps.ai.queue_metadata_planning import is_default_title
+        if new_title and conversation and is_default_title(conversation.title):
             clean_t = new_title.strip()[:60]
             conversation.title = clean_t
             if not conversation.topic_summary:
@@ -1550,6 +1603,22 @@ You MUST return ONLY valid JSON matching this schema:
 
 
     def process_turn(self, conversation, user_message_text, exclude_message_ids=None, originating_message_id=None, turn_snapshot=None):
+        """Generate (write-free) then persist within the caller's transaction."""
+        from apps.ai.provider_quota import provider_admission
+        with provider_admission(conversation, bool(self.client)) as admission:
+            generated = self.generate_staged_turn(
+                conversation, user_message_text, exclude_message_ids=exclude_message_ids,
+                originating_message_id=originating_message_id, turn_snapshot=turn_snapshot,
+                quota_refusal=admission.refusal)
+            admission.observe(generated)
+            return self.persist_generated_turn(generated, conversation)
+
+    def generate_staged_turn(self, conversation, user_message_text, exclude_message_ids=None, originating_message_id=None, turn_snapshot=None, quota_refusal=''):
+        """STG-07: classify, retrieve, prompt, call the provider and validate.
+
+        Performs database reads only. All writes, including provider telemetry,
+        are carried in the returned immutable GeneratedTurn.
+        """
         if turn_snapshot is not None and (
             turn_snapshot.conversation.id != str(conversation.id)
             or turn_snapshot.visitor.id != str(conversation.visitor_id)
@@ -1643,8 +1712,31 @@ You MUST return ONLY valid JSON matching this schema:
         active_domain = intent_info.get('domain', DomainType.GENERAL)
         target_product = intent_info.get('target_product')
 
+        # Product-specific chat scope (authoritative: the conversation row, or
+        # its snapshot). Out-of-scope requests are answered deterministically.
+        from apps.products.product_chat import (other_product_mentioned, out_of_scope_response,
+                                                scope_available, scope_for_conversation, unavailable_response)
+        product_scope = scope_for_conversation(generation_conversation)
+        scope_response = None
+        if product_scope is not None:
+            if not scope_available(product_scope):
+                scope_response = unavailable_response(product_scope)
+            else:
+                other = other_product_mentioned(
+                    user_message_text, product_scope,
+                    Product.objects.filter(status='approved', is_active=True).only('id', 'name', 'slug', 'category'))
+                if other is not None:
+                    scope_response = out_of_scope_response(product_scope, other)
+            intent_info['target_product'] = product_scope.name
+            intent_info['allow_product_promotion'] = True
+            intent_info['product_scope'] = product_scope.as_dict()
+            target_product = product_scope.name
+
         # Build domain-scoped history & originating message context
         scoped_msgs = list(recent_msgs)
+        if product_scope is not None:
+            # Redirect replies name another product and carry no knowledge.
+            scoped_msgs = [m for m in scoped_msgs if not (getattr(m, 'metadata', None) or {}).get('product_switch')]
         if originating_msg and all(str(getattr(m, 'id', '')) != str(originating_msg.id) for m in scoped_msgs):
             scoped_msgs = [originating_msg] + scoped_msgs[-8:]
 
@@ -1716,9 +1808,26 @@ You MUST return ONLY valid JSON matching this schema:
             generation_visitor.visitor_category = choose_visitor_category(generation_visitor.visitor_category, visitor_intent_info)
 
         # 2. INTENT-GOVERNED KNOWLEDGE RETRIEVAL: Strict boundary enforcement
-        retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(user_message_text, intent_info)
+        # STG-02B evidence isolation: product documentation reaches the model only
+        # on the product route, the only route whose claims are validated and
+        # rendered from evidence. Elsewhere ProductClaimValidator clears product
+        # matches, so product material could only surface as unvalidated prose.
+        product_route = (intent in (IntentType.PRODUCT_RECOMMENDATION, IntentType.CALDIM_PRODUCT_INQUIRY,
+                                    IntentType.PRODUCT_COMPARISON) or bool(intent_info.get('allow_product_promotion')))
+        if scope_response is not None:
+            retrieved_knowledge, knowledge_sources = '', []
+        elif product_scope is not None:
+            # In a product chat every question concerns the selected product; retrieval
+            # stays limited to that product's applicable documents and approved evidence.
+            retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(
+                user_message_text, {**intent_info, 'intent': IntentType.CALDIM_PRODUCT_INQUIRY}, product_id=product_scope.id)
+        elif product_route:
+            retrieved_knowledge, knowledge_sources = self.get_grounded_knowledge(
+                user_message_text, intent_info, product_id=None)
+        else:
+            retrieved_knowledge, knowledge_sources = '', ['General Business & Engineering Guidance']
         from apps.ai.recommendation_planning import load_approved_catalog
-        approved_catalog = load_approved_catalog()
+        approved_catalog = load_approved_catalog(product_ids=[product_scope.id] if product_scope else None)
         attached_docs_context, image_docs = self.get_attached_documents_context(
             conversation,
             user_message=user_message_text,
@@ -1738,16 +1847,40 @@ You MUST return ONLY valid JSON matching this schema:
             established_domains_summary=established_domains_summary,
             originating_context_block=originating_context_block,
         )
+        isolation_blocked = False
+        if product_scope is not None:
+            # Task-level isolation: shared behaviour rules stay; other products'
+            # catalogs, examples and terminology are removed, then verified.
+            from apps.ai.product_prompt_isolation import isolation_findings, scope_master_prompt
+            system_prompt = scope_master_prompt(system_prompt, product_scope)
+            instruction_text = system_prompt
+            for part in (retrieved_knowledge, attached_docs_context, *[str(v) for v in visitor_profile.values() if v]):
+                if part:
+                    instruction_text = instruction_text.replace(part, ' ')
+            leaks = isolation_findings(instruction_text, product_scope)
+            if leaks:
+                logger.error('Product chat prompt isolation failed for %s: %s', product_scope.slug, ', '.join(leaks[:5]))
+                isolation_blocked = True
         evidence = [
             {'product_name': p.name, 'capability_id': c.id, 'description': c.description,
              'document_id': c.document_id, 'source_reference': c.document_title,
              'limitations': c.limitations}
             for p in approved_catalog for c in p.capabilities
         ]
-        system_prompt += ('\nFor each product capability claim, include capability_claims with the exact '
-                          'capability_id, description, document_id, and source_reference from this '
-                          'approved evidence. Do not claim other product features.\n' +
-                          json.dumps(evidence, ensure_ascii=False))
+        if product_scope is not None:
+            system_prompt += (f'\nPRODUCT-SPECIFIC CHAT: this conversation is scoped to {product_scope.name}. '
+                              f'Discuss {product_scope.name} only, using only the approved evidence below. '
+                              'Do not describe, compare with or recommend other CALDIM products. If the '
+                              'documentation does not cover a question, say that it requires confirmation.\n')
+        if product_route:
+            system_prompt += ('\nFor each product capability claim, include capability_claims with the exact '
+                              'capability_id, description, document_id, and source_reference from this '
+                              'approved evidence. Do not claim other product features.\n' +
+                              json.dumps(evidence, ensure_ascii=False))
+        else:
+            system_prompt += ('\nProvide vendor-neutral guidance only. Do not describe CALDIM products, '
+                              'their features or capabilities; product information is provided separately '
+                              'from approved evidence when the visitor asks about products.')
 
         # Construct multimodal contents payload
         gemini_contents = []
@@ -1768,14 +1901,52 @@ You MUST return ONLY valid JSON matching this schema:
         expo_day_num = 1
         if self.client and conversation and conversation.session and conversation.session.expo_day:
             expo_day_num = conversation.session.expo_day.day_number
-        parsed_data, last_error_message, telemetry = self._generate_provider_response(
-            gemini_contents, system_prompt, user_message_text,
-            intent_info, previous_context, full_user_prompt, expo_day_num,
-        )
-        self._persist_provider_telemetry(telemetry)
+        if scope_response is not None:
+            # Deterministic product-scope answer: no provider call or quota use.
+            parsed_data, last_error_message, telemetry = None, '', []
+        elif isolation_blocked:
+            # Fail closed: the prompt is never sent; the evidence-only answer is used.
+            parsed_data, last_error_message, telemetry = None, '', []
+        elif self.client and quota_refusal:
+            # Refused by atomic admission (apps/ai/provider_quota.py): no provider call.
+            parsed_data, last_error_message, telemetry = None, quota_refusal, []
+        elif self.client and self._provider_quota_exhausted():
+            # Fail closed before any provider call once the configured request
+            # or token quota is used up; nothing is consumed or recorded.
+            parsed_data, last_error_message, telemetry = None, 'Configured AI provider quota is exhausted.', []
+        else:
+            parsed_data, last_error_message, telemetry = self._generate_provider_response(
+                gemini_contents, system_prompt, user_message_text,
+                intent_info, previous_context, full_user_prompt, expo_day_num,
+            )
 
+        def _generated(is_error, response):
+            from apps.ai.staged_generation import GeneratedTurn
+            dump = lambda value: json.dumps(value, ensure_ascii=False)
+            return GeneratedTurn(
+                conversation_id=str(conversation.id), visitor_id=str(visitor.id),
+                user_message_text=user_message_text, is_error=is_error,
+                response_json=dump(response), telemetry_json=dump(telemetry),
+                intent=str(intent), orchestration_intent=str(orch_intent),
+                target_product=None if target_product is None else str(target_product),
+                intent_info_json=dump(intent_info), visitor_intent_info_json=dump(visitor_intent_info),
+                original_visitor_category=original_visitor_category or '',
+                previous_context_json=dump(previous_context),
+                established_domains_json=dump(established_domains), raw_facts_json=dump(raw_facts),
+                retrieved_knowledge=retrieved_knowledge or '', knowledge_sources_json=dump(knowledge_sources),
+                persist_user_message=pending_user_message is not None,
+                approved_catalog=tuple(approved_catalog), turn_snapshot=turn_snapshot,
+                product_id=product_scope.id if product_scope else None,
+            )
+        if scope_response is not None:
+            return _generated(False, scope_response)
         # In offline deterministic unit-test mode where client is explicitly mocked to None:
-        if not parsed_data and not self.client:
+        if not parsed_data and product_scope is not None and (not self.client or isolation_blocked):
+            # The offline consulting templates describe specific products; a
+            # product chat only renders validated evidence for its own product.
+            parsed_data = {'reply': '', 'stage': 'discovery', 'context_state': {}, 'quick_replies': [],
+                           'product_fit': {'status': 'evaluating', 'matched_products': []}}
+        elif not parsed_data and not self.client:
             parsed_data = self._generate_dynamic_consulting_turn(
                 generation_visitor,
                 user_message_text,
@@ -1791,7 +1962,7 @@ You MUST return ONLY valid JSON matching this schema:
         if not parsed_data:
             err_summary = last_error_message or "Unable to connect to Gemini AI service."
             logger.error(f"All Gemini models failed: {err_summary}")
-            return {
+            return _generated(True, {
                 'is_error': True,
                 'can_retry': True,
                 'error_message': f"AI Reasoning Service Error: {err_summary[:300]}",
@@ -1810,7 +1981,7 @@ You MUST return ONLY valid JSON matching this schema:
                     'title': 'Service Error',
                     'message': 'API service error. Retry option provided.'
                 }
-            }
+            })
 
         # Catalog retrieval is explicit; validators themselves do not query the ORM.
         approved_products = tuple(product.name for product in approved_catalog)
@@ -1831,7 +2002,77 @@ You MUST return ONLY valid JSON matching this schema:
                 or parsed_data.get('product_fit', {}).get('matched_products')):
             from apps.ai.capability_validation import render_product_consultation
             parsed_data = render_product_consultation(parsed_data, approved_catalog, user_message_text)
+        else:
+            # STG-02B: every non-product response is a general-guidance channel.
+            # Known names include unapproved records so they cannot leak either.
+            from apps.ai.narrative_grounding import (OfferingReferenceDetector, enforce_general_narrative_boundary,
+                                                     product_evidence_texts)
+            known_names = approved_products + tuple(Product.objects.values_list('name', flat=True))
+            parsed_data = enforce_general_narrative_boundary(parsed_data, OfferingReferenceDetector(
+                known_names, evidence_texts=product_evidence_texts(approved_catalog)))
+        if product_scope is not None:
+            # Product chat shows an evidence-only answer: the selected product's
+            # catalog row and administrator-approved DATA-01 passages, never
+            # provider prose. Validated provider claims only choose the passages.
+            from apps.products.models import Product as _Product
+            from apps.products.product_chat import answer_product_question
+            claimed = [claim.get('capability_id') for item in (parsed_data.get('product_fit') or {}).get('matched_products') or []
+                       for claim in item.get('capability_claims') or [] if isinstance(claim, dict)]
+            scoped_product = _Product.objects.filter(id=product_scope.id).first()
+            if scoped_product is not None:
+                # Follow-ups ("the second module") resolve against the latest product answer.
+                previous_context = next((dict(m.metadata.get('product_context')) for m in reversed(list(recent_msgs))
+                                         if getattr(m, 'role', '') == 'assistant'
+                                         and isinstance(getattr(m, 'metadata', None), dict)
+                                         and isinstance(m.metadata.get('product_context'), dict)), None)
+                answer = answer_product_question(scoped_product, user_message_text,
+                                                 preferred_ids=[c for c in claimed if c], context=previous_context)
+                # Only document-derived visuals are shown in product chat; provider diagrams are discarded.
+                parsed_data['visual_representation'] = answer.pop('visual_representation', None)
+                parsed_data.update(answer)
+            parsed_data['product_scope'] = product_scope.as_dict()
 
+        return _generated(False, parsed_data)
+
+    def record_provider_usage(self, generated):
+        """Commit provider usage in its own transaction (STG-11/12).
+
+        Must be called outside the business transaction so accounting survives
+        a failed or fenced business commit. Never raises into the turn.
+        """
+        try:
+            with transaction.atomic():
+                self._persist_provider_telemetry(json.loads(generated.telemetry_json))
+        except Exception as exc:  # accounting must never fail a turn
+            logger.error('Failed to record provider usage: %s', exc)
+
+    def persist_generated_turn(self, generated, conversation, telemetry_recorded=False):
+        """Apply a GeneratedTurn within the caller's transaction (transitional).
+
+        Relies on the caller's ownership and the existing queue transaction; it
+        revalidates session state but is not a lease or worker fence.
+        """
+        from django.core.exceptions import PermissionDenied
+        if (generated.conversation_id != str(conversation.id)
+                or generated.visitor_id != str(conversation.visitor_id)):
+            raise PermissionDenied('Generated turn does not match the conversation')
+        current_product = str(conversation.product_id) if getattr(conversation, 'product_id', None) else None
+        if generated.product_id != current_product:
+            from apps.ai.staged_generation import StaleTurn
+            raise StaleTurn('Product scope changed between generation and commit')
+        if not telemetry_recorded:
+            self._persist_provider_telemetry(json.loads(generated.telemetry_json))
+        if generated.is_error:
+            return generated.response
+        turn_snapshot = generated.turn_snapshot
+        user_message_text = generated.user_message_text
+        visitor = conversation.visitor
+        intent_info = json.loads(generated.intent_info_json)
+        visitor_intent_info = json.loads(generated.visitor_intent_info_json)
+        knowledge_sources = json.loads(generated.knowledge_sources_json)
+        state = ConsultationState.objects.filter(conversation=conversation).first()
+        if state is None:
+            state = ConsultationState(conversation=conversation)
         with transaction.atomic():
             if turn_snapshot is not None:
                 # Match EndSessionView's session-first ordering before visitor,
@@ -1845,29 +2086,37 @@ You MUST return ONLY valid JSON matching this schema:
                 ).first()
                 if active_session is None:
                     raise SessionClosed()
-            if pending_user_message is not None:
-                pending_user_message.save()
+                from apps.ai.staged_generation import revalidate_snapshot_for_commit
+                revalidate_snapshot_for_commit(turn_snapshot, conversation)
+            if (generated.persist_user_message and
+                    not conversation.messages.filter(role='user', content=user_message_text).exists()):
+                from apps.conversations.models import ConversationMessage
+                ConversationMessage.objects.create(conversation=conversation, role='user', content=user_message_text)
             # Prepare and apply intent changes inside the existing transaction.
             latest_user_msg = (turn_snapshot.current_message if turn_snapshot is not None else
                                conversation.messages.filter(role='user').order_by('-created_at').first())
             from apps.ai.intent_planning import IntentPlanningInput, plan_intent_changes, apply_intent_proposal
+            intent = generated.intent
             intent_proposal = plan_intent_changes(IntentPlanningInput(
                 conversation_id=str(conversation.id), visitor_id=str(visitor.id),
                 originating_message_id=str(latest_user_msg.id) if latest_user_msg else '',
-                original_visitor_category=original_visitor_category, topic_intent=intent,
-                visitor_intent_info_json=json.dumps(visitor_intent_info, ensure_ascii=False),
-                audit_details_json=json.dumps({'intent': intent, 'target_product': target_product,
+                original_visitor_category=generated.original_visitor_category, topic_intent=intent,
+                visitor_intent_info_json=generated.visitor_intent_info_json,
+                audit_details_json=json.dumps({'intent': intent, 'target_product': generated.target_product,
                     'confidence': intent_info.get('confidence', 0.95), 'message_snippet': user_message_text[:80],
                     'sources_count': len(knowledge_sources), 'sources': knowledge_sources}, ensure_ascii=False)))
             apply_intent_proposal(intent_proposal, conversation, visitor)
 
             return self._persist_generated_turn(
-                parsed_data=parsed_data, state=state, conversation=conversation,
+                parsed_data=generated.response, state=state, conversation=conversation,
                 visitor=visitor, user_message_text=user_message_text, intent_info=intent_info,
-                orch_intent=orch_intent, established_domains=established_domains,
-                raw_facts=raw_facts, retrieved_knowledge=retrieved_knowledge,
-                previous_context=previous_context, visitor_intent_info=visitor_intent_info,
-                approved_catalog=approved_catalog,
+                orch_intent=generated.orchestration_intent,
+                established_domains=json.loads(generated.established_domains_json),
+                raw_facts=json.loads(generated.raw_facts_json),
+                retrieved_knowledge=generated.retrieved_knowledge,
+                previous_context=json.loads(generated.previous_context_json),
+                visitor_intent_info=visitor_intent_info,
+                approved_catalog=generated.approved_catalog,
                 turn_snapshot=turn_snapshot,
             )
 
@@ -2176,7 +2425,7 @@ You MUST return ONLY valid JSON matching this schema:
         # 1. Check for greeting (no starter suggestion buttons)
         if msg_lower in ['hi', 'hello', 'hey', 'good morning', 'good afternoon', 'namaste']:
             return {
-                "reply": f"Hello, {visitor.full_name}. Welcome to CALDIM IntelliSolve AI. What operational challenge or business requirement would you like to explore today?",
+                "reply": f"Hello, {visitor.full_name}. Welcome to CAL SmartAssist. What operational challenge or business requirement would you like to explore today?",
                 "stage": "discovery",
                 "context_state": {
                     "industry": visitor.industry,

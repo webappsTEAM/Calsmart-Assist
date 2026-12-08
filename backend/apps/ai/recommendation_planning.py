@@ -21,7 +21,7 @@ class RecommendationPlanningInput(ImmutableContract):
     approved_catalog: Tuple[ApprovedProduct, ...]
 
 
-def load_approved_catalog() -> Tuple[ApprovedProduct, ...]:
+def load_approved_catalog(product_ids=None) -> Tuple[ApprovedProduct, ...]:
     """Prepare only capabilities explicitly linked to approved product documents.
 
     The schema has no capability-to-document foreign key. A source reference
@@ -30,14 +30,28 @@ def load_approved_catalog() -> Tuple[ApprovedProduct, ...]:
     """
     from apps.products.models import Product, ProductCapability
     from apps.knowledge.models import KnowledgeDocument
-    products = list(Product.objects.filter(status='approved', is_active=True).values_list('id', 'name'))
+    products_qs = Product.objects.filter(status='approved', is_active=True)
+    if product_ids is not None:
+        # Product-specific chat: only the scoped product's evidence is prepared.
+        products_qs = products_qs.filter(id__in=list(product_ids))
+    products = list(products_qs.values_list('id', 'name'))
     ids = [pk for pk, _ in products]
     docs = list(KnowledgeDocument.objects.filter(product_id__in=ids, is_active=True,
                 status__in=('approved', 'published')).values_list('id', 'product_id', 'title', 'version', 'raw_text'))
     capabilities = {pk: [] for pk in ids}
     rows = ProductCapability.objects.filter(product_id__in=ids, is_active=True, is_verified=True).values_list(
         'id', 'product_id', 'description', 'limitations', 'source_reference')
+    # Administrator-approved DATA-01 evidence: the claim text is the exact approved
+    # passage, so every capability claim remains quotable from its document.
+    from apps.products.evidence import eligible_evidence
+    reviewed = eligible_evidence(ids)
     for cap_id, product_id, description, limitations, reference in rows:
+        if cap_id in reviewed:
+            ev = reviewed[cap_id][0]
+            capabilities[product_id].append(ApprovedCapability(
+                str(cap_id), ev.excerpt.strip(), (ev.limitations or limitations or '').strip(),
+                str(ev.document_id), ev.document.title, ev.document.version))
+            continue
         ref = reference.strip().casefold()
         matching = [doc for doc in docs if doc[1] == product_id and ref and
                     ref in (str(doc[0]).casefold(), doc[2].strip().casefold())]

@@ -9,8 +9,9 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage
-from .providers import decode_audio, transcribe, synthesize, speech_text, split_speech, InvalidAudio, ProviderUnavailable
-from .quota import reserve, admit_decode, QuotaExceeded, DuplicateVoiceRequest
+from .providers import (decode_audio, transcribe, synthesize, speech_text, split_speech, InvalidAudio, NoSpeech, ProviderUnavailable,
+                        transcription_configured, speech_configured, STT_LANGUAGES, TTS_LANGUAGES)
+from .quota import reserve, admit_decode, stt_status, QuotaExceeded, DuplicateVoiceRequest, MIN_STT_SECONDS
 
 
 def session_for(request):
@@ -46,11 +47,27 @@ class ConfigView(APIView):
     permission_classes = []
 
     def get(self, request):
-        if not session_for(request):
+        session = session_for(request)
+        if not session:
             return Response({'error': 'Active session required.'}, status=401)
-        return Response({'enabled': enabled(), 'browser_fallback_enabled': settings.VOICE_BROWSER_FALLBACK_ENABLED, 'max_seconds': settings.VOICE_MAX_RECORD_SECONDS,
+        on = enabled()
+        # Provider readiness lets the UI avoid offering a server feature that cannot work.
+        return Response({'enabled': on, 'browser_fallback_enabled': settings.VOICE_BROWSER_FALLBACK_ENABLED, 'max_seconds': settings.VOICE_MAX_RECORD_SECONDS,
+                         'server_transcription_available': on and transcription_configured(),
+                         'server_speech_available': on and speech_configured(),
                          'max_bytes': settings.VOICE_MAX_UPLOAD_BYTES,
-                         'languages': ['auto', 'en', 'ta', 'hi']})
+                         'languages': list(STT_LANGUAGES),
+                         'speech_languages': list(TTS_LANGUAGES),
+                         'live_transcription': on and settings.VOICE_LIVE_TRANSCRIPTION,
+                         'segment': {'min_seconds': settings.VOICE_SEGMENT_MIN_SECONDS,
+                                     'max_seconds': settings.VOICE_SEGMENT_MAX_SECONDS,
+                                     'overlap_ms': settings.VOICE_SEGMENT_OVERLAP_MS},
+                         'vad': {'initial_silence_ms': settings.VOICE_VAD_INITIAL_SILENCE_MS,
+                                 'end_silence_ms': settings.VOICE_VAD_END_SILENCE_MS,
+                                 'pause_ms': settings.VOICE_VAD_PAUSE_MS,
+                                 'min_rms': settings.VOICE_VAD_MIN_RMS,
+                                 'onset_ms': settings.VOICE_VAD_ONSET_MS},
+                         'stt_quota': stt_status(session.id) if on else None})
 
 
 class TranscribeView(APIView):
@@ -68,8 +85,15 @@ class TranscribeView(APIView):
         try:
             rid = request_id(request)
             language = request.data.get('language', 'auto')
-            if language not in ('auto', 'en', 'ta', 'hi'):
+            if language not in STT_LANGUAGES:
                 return Response({'error': 'Unsupported language.'}, status=400)
+            # Optional live-dictation metadata, validated and echoed for client-side ordering.
+            recording = request.data.get('recording_id')
+            recording = str(uuid.UUID(str(recording))) if recording else None
+            segment = request.data.get('segment_index')
+            segment = int(segment) if segment not in (None, '') else None
+            if segment is not None and not 0 <= segment <= 63:
+                return Response({'error': 'Invalid segment index.'}, status=400)
             if not settings.GROQ_API_KEY:
                 raise ProviderUnavailable()
             upload = request.FILES.get('audio')
@@ -80,18 +104,25 @@ class TranscribeView(APIView):
             admit_decode(session.id)
             audio, seconds = decode_audio(upload)
             fingerprint = hashlib.sha256(language.encode() + b'\0' + audio).hexdigest()
-            reserve(session.id, 'stt', max(10, math.ceil(seconds)), rid, fingerprint)
+            reserve(session.id, 'stt', max(MIN_STT_SECONDS, math.ceil(seconds)), rid, fingerprint)
             text, detected = transcribe(audio, language)
+            quota = stt_status(session.id)
             if not text:
-                return Response({'error': 'No speech detected.'}, status=422)
+                return Response({'error': 'No speech detected.', 'stt_quota': quota}, status=422)
+            # 'language' is what the provider reported (None when it reported nothing).
             return Response({'request_id': str(rid), 'transcript': text, 'language': detected,
-                             'duration_ms': round(seconds * 1000)})
+                             'requested_language': language, 'recording_id': recording, 'segment_index': segment,
+                             'duration_ms': round(seconds * 1000), 'stt_quota': quota})
         except (ValueError, TypeError):
             return Response({'error': 'Invalid request.'}, status=400)
+        except NoSpeech:
+            # Silence never reaches the provider and reserves no quota.
+            return Response({'error': 'No speech detected.'}, status=422)
         except InvalidAudio as exc:
             return Response({'error': str(exc)}, status=400)
         except QuotaExceeded:
-            return Response({'error': 'Voice quota exhausted or request already used.'}, status=429)
+            return Response({'error': 'Voice transcription limit reached for now.', 'quota_exhausted': True,
+                             'stt_quota': stt_status(session.id)}, status=429)
         except DuplicateVoiceRequest as exc:
             return Response({'error': str(exc)}, status=409)
         except ProviderUnavailable:
@@ -118,7 +149,7 @@ class SynthesizeView(APIView):
             rid = request_id(request)
             mid = uuid.UUID(str(request.data.get('message_id', '')))
             language = request.data.get('language', 'en-IN')
-            if language not in ('en-IN', 'ta-IN', 'hi-IN'):
+            if language not in TTS_LANGUAGES:
                 return Response({'error': 'Unsupported language.'}, status=400)
             message = ConversationMessage.objects.filter(id=mid, conversation=conversation, role='assistant').first()
             if not message or message.metadata.get('is_error'):

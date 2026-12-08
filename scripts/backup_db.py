@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Production Database Backup Utility
+CAL SmartAssist — Production Database Backup Utility
 Supports dual-mode: PostgreSQL (via pg_dump / DATABASE_URL) and SQLite (via online backup API).
 Generates SHA256 checksums and backup verification metadata.
 """

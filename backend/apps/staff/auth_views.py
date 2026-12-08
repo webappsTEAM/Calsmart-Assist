@@ -46,10 +46,8 @@ ROLE_PERMISSIONS = {
 
 
 def _client_ip(request) -> str:
-    xff = request.META.get('HTTP_X_FORWARDED_FOR', '')
-    if xff:
-        return xff.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR') or '127.0.0.1'
+    from apps.core.client_ip import client_ip
+    return client_ip(request)
 
 
 def issue_staff_session_for_user(user: User, ip_address: str = None, user_agent: str = '') -> tuple[str, StaffSession]:
@@ -80,12 +78,41 @@ class StaffLoginView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Brute-force protection (shared, atomic: apps/core/rate_limit.py).
+        # Every attempt takes a slot per account and per trusted client
+        # address before the password is checked, so concurrent guesses
+        # cannot overshoot the limit across workers. Failed attempts keep
+        # their slots; a successful sign-in clears the account counter and
+        # returns its address slot.
+        from django.conf import settings
+        from apps.core import rate_limit
+        window = int(getattr(settings, 'STAFF_LOGIN_WINDOW_SECONDS', 900))
+        limit = int(getattr(settings, 'STAFF_LOGIN_MAX_FAILURES', 10))
+        account_key = rate_limit.key('staff_login:account', username)
+        address_key = rate_limit.key('staff_login:address', _client_ip(request))
+        try:
+            decision = rate_limit.consume((account_key, address_key), limit, window)
+        except rate_limit.RateLimitUnavailable:
+            return rate_limit.unavailable_response()
+        if not decision.allowed:
+            return Response(
+                {'error': 'Too many failed sign-in attempts. Please wait before trying again.',
+                 'retry_after_seconds': decision.retry_after_seconds},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={'Retry-After': str(decision.retry_after_seconds)},
+            )
+
         user = authenticate(request, username=username, password=password)
         if not user or not user.is_active:
             return Response(
                 {'error': 'Invalid username or password.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+        try:
+            rate_limit.reset((account_key,))
+            rate_limit.refund((address_key,))
+        except rate_limit.RateLimitUnavailable:
+            return rate_limit.unavailable_response()
 
         assignment = getattr(user, 'staff_profile', None)
         if not assignment and not (user.is_staff or user.is_superuser):

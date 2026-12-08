@@ -77,7 +77,22 @@ export const CommandCenterEmails: React.FC = () => {
     try {
       setResendingJobId(jobId);
       setJobNotice(null);
-      const res = await api.resendTranscriptJob(jobId);
+      let res;
+      try {
+        res = await api.resendTranscriptJob(jobId);
+      } catch (e: any) {
+        if (!String(e?.message || '').startsWith('Delivery outcome unknown')) throw e;
+        const confirmed = window.confirm(
+          `${e.message}
+
+Resend anyway? The visitor may receive a duplicate report.`
+        );
+        if (!confirmed) {
+          setJobNotice('Resend cancelled: delivery outcome still unknown.');
+          return;
+        }
+        res = await api.resendTranscriptJob(jobId, true);
+      }
       setJobNotice(res?.success ? 'Transcript email resent successfully.' : `Resend outcome: ${res?.status || 'queued'}`);
       await loadTranscriptJobs();
     } catch (e: any) {

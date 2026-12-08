@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 import wave
+from array import array
 import requests
 from django.conf import settings
 
@@ -15,6 +16,40 @@ class InvalidAudio(Exception):
 
 class ProviderUnavailable(Exception):
     pass
+
+
+class NoSpeech(InvalidAudio):
+    """Decoded audio holds no speech-level signal; never sent to the provider."""
+
+
+# Languages offered for speech input (Whisper large-v3-turbo supports all of them).
+STT_LANGUAGES = ('auto', 'en', 'ta', 'hi', 'te', 'kn', 'ml')
+# Google Cloud Standard TTS locales the application accepts; each still needs a
+# verified voice in VOICE_TTS_VOICE_MAP before it can be used.
+TTS_LANGUAGES = ('en-IN', 'ta-IN', 'hi-IN', 'te-IN', 'kn-IN', 'ml-IN')
+_LANGUAGE_NAMES = {'english': 'en', 'tamil': 'ta', 'hindi': 'hi', 'telugu': 'te', 'kannada': 'kn', 'malayalam': 'ml'}
+
+
+def has_speech(pcm, frame_samples=480, min_frames=5):
+    """True when at least min_frames 30 ms frames of 16 kHz s16le PCM reach speech level."""
+    samples = array('h')
+    samples.frombytes(pcm[:len(pcm) - len(pcm) % 2])
+    threshold = settings.VOICE_SERVER_SPEECH_RMS ** 2 * frame_samples
+    voiced = 0
+    for start in range(0, len(samples) - frame_samples + 1, frame_samples):
+        if sum(x * x for x in samples[start:start + frame_samples]) >= threshold:
+            voiced += 1
+            if voiced >= min_frames:
+                return True
+    return False
+
+
+def reported_language(value):
+    """Normalise the provider's language field; None when the provider reported none."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip().lower()
+    return _LANGUAGE_NAMES.get(value, value)
 
 
 def decode_audio(upload):
@@ -38,6 +73,8 @@ def decode_audio(upload):
     seconds = len(pcm) / 32000
     if seconds < 0.25 or seconds > settings.VOICE_MAX_RECORD_SECONDS:
         raise InvalidAudio('Audio duration is outside the allowed range.')
+    if not has_speech(pcm):
+        raise NoSpeech('No speech detected.')
     out = io.BytesIO()
     with wave.open(out, 'wb') as wav:
         wav.setnchannels(1)
@@ -59,7 +96,8 @@ def transcribe(audio, language):
                              timeout=settings.VOICE_PROVIDER_TIMEOUT_SECONDS)
     response.raise_for_status()
     payload = response.json()
-    return str(payload.get('text', '')).strip(), str(payload.get('language', language))
+    # Report only what the provider returned; never substitute the requested hint.
+    return str(payload.get('text', '')).strip(), reported_language(payload.get('language'))
 
 
 def speech_text(markdown):
@@ -101,6 +139,35 @@ def split_speech(text, byte_limit, max_chunks):
         chunks.append(rest[:end].strip())
         rest = rest[end:].lstrip()
     return chunks
+
+
+def transcription_configured():
+    return bool(settings.GROQ_API_KEY) and settings.GROQ_STT_MODEL == 'whisper-large-v3-turbo'
+
+
+def speech_configured():
+    """Offline check (no network) that Google Standard TTS can be attempted.
+
+    Requires a voice map with at least one approved Standard voice and a credentials
+    file Application Default Credentials would find (GOOGLE_APPLICATION_CREDENTIALS or
+    the gcloud ADC file). Metadata-server credentials are not detected here.
+    """
+    import os
+    try:
+        voice_map = json.loads(settings.VOICE_TTS_VOICE_MAP or '{}')
+    except ValueError:
+        return False
+    if not isinstance(voice_map, dict) or not any(
+            isinstance(v, str) and v.startswith(f'{k}-Standard-') for k, v in voice_map.items()):
+        return False
+    path = os.environ.get('GOOGLE_APPLICATION_CREDENTIALS', '')
+    if path:
+        return os.path.isfile(path)
+    try:
+        from google.auth import _cloud_sdk
+        return os.path.isfile(_cloud_sdk.get_application_default_credentials_path())
+    except Exception:
+        return False
 
 
 def synthesize(text, language):

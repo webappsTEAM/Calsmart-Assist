@@ -811,7 +811,7 @@ export const DiagramViewport: React.FC<DiagramViewportProps> = ({
             {/* Footer */}
             <div className="px-5 py-2.5 border-t border-[#DDE2DE] bg-[#FBFBFA] flex items-center justify-between text-xs text-[#8E9893]">
               <span>Tip: Drag with mouse to pan &bull; Pinch on touchscreen &bull; Press Esc to return to conversation</span>
-              <span>CALDIM IntelliSolve AI Visualization Engine</span>
+              <span>CAL SmartAssist Visualization Engine</span>
             </div>
           </div>
         </div>

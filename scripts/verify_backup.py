@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Production Backup Restoration Verification Engine
+CAL SmartAssist — Production Backup Restoration Verification Engine
 Performs real, automated restoration of backup archives into an isolated temporary
 test database, verifies table schemas, record counts, and database integrity.
 """

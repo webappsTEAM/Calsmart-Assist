@@ -11,7 +11,7 @@ import { KnowledgeAdmin } from './components/admin/KnowledgeAdmin';
 import { InactivityModal } from './components/InactivityModal';
 import { MobileUploadPage } from './components/mobile/MobileUploadPage';
 import { QrEntryPage } from './components/mobile/QrEntryPage';
-import { PublicAccessConfigData, Visitor, VisitorSession } from './types';
+import { Product, PublicAccessConfigData, Visitor, VisitorSession } from './types';
 import { api } from './services/api';
 import { CheckCircle2, QrCode, RefreshCw, X } from 'lucide-react';
 
@@ -27,6 +27,10 @@ export const App: React.FC = () => {
   const [activeSession, setActiveSession] = useState<VisitorSession | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [initialGreeting, setInitialGreeting] = useState<string>('');
+  // Product-specific chat: a just-created introduction may be spoken once; a product picked
+  // before registration opens after it completes.
+  const [productIntroId, setProductIntroId] = useState<string>('');
+  const pendingProductRef = useRef<Product | null>(null);
 
   // Modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
@@ -51,7 +55,7 @@ export const App: React.FC = () => {
 
   const idleTimeoutSeconds = publicConfig?.kiosk?.idle_timeout_seconds || 60;
   const idleCountdownDefault = publicConfig?.kiosk?.idle_countdown_seconds || 15;
-  const dynamicBrandName = publicConfig?.kiosk?.brand_name || 'CALDIM IntelliSolve AI';
+  const dynamicBrandName = publicConfig?.kiosk?.brand_name || 'CAL SmartAssist';
   const dynamicEventName =
     publicConfig?.event?.name || activeSession?.expo_event_name || 'CALDIM Exhibition';
   const dynamicDayNumber =
@@ -200,6 +204,68 @@ export const App: React.FC = () => {
     await executeSessionEndAndReset({ closureReason: 'visitor_logout' });
   };
 
+  const openProductChatForSession = async (product: Product) => {
+    const res = await api.openProductChat(product.id);
+    setProductIntroId(res.resumed ? '' : res.initial_message?.id || '');
+    setActiveConversationId(res.conversation_id);
+    setCurrentTab('consultation');
+    try {
+      localStorage.setItem('caldim_active_conversation_id', res.conversation_id);
+      localStorage.setItem('caldim_active_tab', 'consultation');
+    } catch {}
+  };
+
+  const openPendingProductChat = () => {
+    const product = pendingProductRef.current;
+    pendingProductRef.current = null;
+    if (product) {
+      openProductChatForSession(product).catch((err: any) =>
+        setAnonymousError(err?.message || 'Unable to open the product chat.'));
+    }
+  };
+
+  const handleOpenProductChat = async (product: Product) => {
+    setAnonymousError(null);
+    try {
+      if (activeVisitor && activeSession) {
+        try {
+          await openProductChatForSession(product);
+          return;
+        } catch (sessionErr: any) {
+          const msg = String(sessionErr?.message || '').toLowerCase();
+          if (msg.includes('session') || msg.includes('unauthorized') || msg.includes('401') || msg.includes('403')) {
+            // Clear stale/expired local session and fall through to create a fresh one.
+            await executeSessionEndAndReset({ closureReason: 'visitor_logout' });
+          } else {
+            throw sessionErr;
+          }
+        }
+      }
+      // No session yet: the same entry rules as starting a consultation apply.
+      const modeInfo = await api.getActiveAccessMode();
+      if (modeInfo.registration_mode === 'registered') {
+        pendingProductRef.current = product;
+        setIsRegisterOpen(true);
+        return;
+      }
+      const res = await api.startAnonymousSession();
+      if (res && res.visitor && res.session) {
+        setActiveVisitor(res.visitor);
+        setActiveSession(res.session);
+        setInitialGreeting(res.greeting || '');
+        api.setSessionToken(res.session.session_token || null);
+        lastActivityTime.current = Date.now();
+        try {
+          localStorage.setItem('caldim_active_visitor', JSON.stringify(res.visitor));
+          localStorage.setItem('caldim_active_session', JSON.stringify(res.session));
+        } catch {}
+        await openProductChatForSession(product);
+      }
+    } catch (err: any) {
+      setAnonymousError(err?.message || 'Unable to open the product chat. Please try again.');
+    }
+  };
+
   const handleRegistrationSuccess = (
     visitor: Visitor,
     session: VisitorSession,
@@ -219,6 +285,7 @@ export const App: React.FC = () => {
       localStorage.setItem('caldim_active_conversation_id', conversationId);
       localStorage.setItem('caldim_active_tab', 'consultation');
     } catch {}
+    openPendingProductChat();
   };
 
   const handleReturningSuccess = (
@@ -240,6 +307,7 @@ export const App: React.FC = () => {
       localStorage.setItem('caldim_active_conversation_id', activeConversationId);
       localStorage.setItem('caldim_active_tab', 'consultation');
     } catch {}
+    openPendingProductChat();
   };
 
   const handleConversationChange = (newId: string) => {
@@ -396,6 +464,7 @@ export const App: React.FC = () => {
           onSelectTab={handleTabChange}
           onConversationChange={handleConversationChange}
           onVisitorUpdated={handleVisitorUpdated}
+          productIntroId={productIntroId}
         />
 
         {/* Inactivity Prompt */}
@@ -515,6 +584,7 @@ export const App: React.FC = () => {
               expoDayNumber={dynamicDayNumber}
               expoName={dynamicEventName}
               brandName={dynamicBrandName}
+              onOpenProductChat={handleOpenProductChat}
             />
           </>
         )}

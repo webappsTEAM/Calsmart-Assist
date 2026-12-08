@@ -108,7 +108,7 @@ def build_consultation_report_html(
     show_doc_privacy = vis.get('document_privacy', True)
 
     logo_uri = _get_logo_data_uri(getattr(config, 'logo_url', ''))
-    brand = html.escape(getattr(config, 'company_branding', 'CALDIM IntelliSolve AI') or 'CALDIM IntelliSolve AI')
+    brand = html.escape(getattr(config, 'company_branding', 'CAL SmartAssist') or 'CAL SmartAssist')
     title = html.escape(getattr(config, 'report_title', 'Business Consultation Report') or 'Business Consultation Report')
     website = (getattr(config, 'company_website', 'https://caldimproducts.com/') or 'https://caldimproducts.com/').strip()
     if not website.startswith(('http://', 'https://')):
@@ -255,6 +255,38 @@ def build_consultation_report_html(
                 "</div></section>"
             )
 
+    # Products explored in product-specific chats (deterministic, grouped per product)
+    explored = report.get('products_explored') or []
+    if explored:
+        sec_num = str(len(sections_html) + 1)
+        blocks = []
+        for item in explored:
+            head = html.escape(item.get('product_name', ''))
+            cat = html.escape(item.get('category', ''))
+            parts = [f"<div class='card prod-card avoid-break'><div class='card-head'><strong>Product Explored: {head}</strong>"
+                     + (f"<span class='pid'>{cat}</span>" if cat else '') + "</div>"]
+            if item.get('questions'):
+                parts.append(f"<div class='sub'><strong>Questions Asked:</strong>{li_list(item['questions'])}</div>")
+            if item.get('visitor_requirements'):
+                parts.append(f"<div class='sub'><strong>Your Requirements:</strong>{li_list(item['visitor_requirements'])}</div>")
+            if item.get('documented_information'):
+                parts.append(f"<div class='sub'><strong>Documented Information:</strong>{li_list(item['documented_information'])}</div>")
+            if item.get('limitations'):
+                parts.append(f"<div class='sub'><strong>Limitations:</strong>{li_list(item['limitations'])}</div>")
+            if item.get('suitability'):
+                parts.append(f"<p class='mini'><strong>Suitability:</strong> {html.escape(item['suitability'])}</p>")
+            blocks.append(''.join(parts) + '</div>')
+        general_note = ("<p class='mini'>Your general consultation is summarised in the sections above.</p>"
+                        if report.get('includes_general_consultation') else '')
+        sections_html.append(f"<section class='sec'><h2>{sec_num}. Products Explored</h2>" + ''.join(blocks)
+                             + general_note + "</section>")
+
+    # Next steps follow the admin section visibility switch (existing rule).
+    next_steps = (report.get('recommended_next_steps') or []) if vis.get('next_steps', False) else []
+    if next_steps:
+        sec_num = str(len(sections_html) + 1)
+        sections_html.append(f"<section class='sec'><h2>{sec_num}. Recommended Next Steps</h2>{li_list(next_steps)}</section>")
+
     # Section 5 — Document Privacy & Retention (ONLY when visitor uploaded documents!)
     if show_doc_privacy and uploaded_docs:
         sec_num = str(len(sections_html) + 1)
@@ -294,6 +326,15 @@ def build_consultation_report_html(
         if meta.get('company_name') else ''
     )
     logo_img = f"<img src='{logo_uri}' alt='CALDIM Logo' class='brand-logo' />" if logo_uri else f"<span class='brand-mark'>{brand}</span>"
+    event_name = html.escape(meta.get('event_name') or '')
+    booth = html.escape(meta.get('booth_number') or '')
+    company = html.escape(meta.get('event_company') or 'CALDIM')
+    event_meta = (f"<div><span class='meta-lbl'>Event</span><span class='meta-val'>{event_name}</span></div>" if event_name else '') + \
+        (f"<div><span class='meta-lbl'>Booth</span><span class='meta-val'>Booth No. {booth}</span></div>" if booth else '')
+    event_footer = (f"<br/><strong>{event_name}</strong>" if event_name else '') + \
+        (f" &bull; Visit us at Booth {booth}" if booth else '') + (f" &bull; {company}" if (event_name or booth) else '')
+    event_invite = (f"<div class='contact-highlight-row'><strong>Visit us at Booth {booth}</strong>"
+                    + (f" during {event_name}" if event_name else '') + " to learn more about our solutions.</div>") if booth else ''
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -541,6 +582,7 @@ def build_consultation_report_html(
       {company_meta}
       <div><span class="meta-lbl">Consultation Date</span><span class="meta-val">{html.escape(meta.get('session_date', ''))}</span></div>
       <div><span class="meta-lbl">Duration</span><span class="meta-val">{html.escape(meta.get('duration', 'N/A'))}</span></div>
+      {event_meta}
     </div>
   </header>
 
@@ -556,11 +598,12 @@ def build_consultation_report_html(
       <strong>If you have any queries, please contact us:</strong>
       <a href="mailto:{support_email_esc}" class="highlight-email">{support_email_esc}</a>
     </div>
+    {event_invite}
   </div>
 
   <footer class="footer-disclaimer">
     <strong>{brand}</strong> &bull; <a href="{website_esc}"><strong>{website_esc}</strong></a> &bull; <a href="mailto:{support_email_esc}"><strong>{support_email_esc}</strong></a><br/>
-    {footer_note}
+    {footer_note}{event_footer}
   </footer>
 </body>
 </html>"""
@@ -626,7 +669,7 @@ def _render_a4_pdf_via_reportlab(
     body_style = ParagraphStyle('RepBody', parent=styles['Normal'], fontName=font_name, fontSize=9.5, textColor=colors.HexColor('#191D1B'), leading=13.5, spaceAfter=5)
     small_style = ParagraphStyle('RepSmall', parent=styles['Normal'], fontName=font_name, fontSize=8.5, textColor=colors.HexColor('#4A5550'), leading=12, spaceAfter=4)
 
-    brand = getattr(config, 'company_branding', 'CALDIM IntelliSolve AI') or 'CALDIM IntelliSolve AI'
+    brand = getattr(config, 'company_branding', 'CAL SmartAssist') or 'CAL SmartAssist'
     rep_title = getattr(config, 'report_title', 'Business Consultation Report') or 'Business Consultation Report'
     website = getattr(config, 'company_website', 'https://caldimproducts.com/') or 'https://caldimproducts.com/'
     footer_note = getattr(config, 'pdf_footer_text', '') or 'Confidential — Advisory AI consultation report.'
@@ -644,7 +687,9 @@ def _render_a4_pdf_via_reportlab(
     comp_line = f" | Organization: <b>{html.escape(meta['company_name'])}</b>" if meta.get('company_name') else ''
     story.append(Paragraph(
         f"Visitor: <b>{html.escape(meta.get('visitor_name', 'Visitor'))}</b>{comp_line}<br/>"
-        f"Date: {html.escape(meta.get('session_date', ''))} | Reference: <b>{html.escape(meta.get('consultation_reference', ''))}</b> | Duration: {html.escape(meta.get('duration', 'N/A'))}",
+        f"Date: {html.escape(meta.get('session_date', ''))} | Reference: <b>{html.escape(meta.get('consultation_reference', ''))}</b> | Duration: {html.escape(meta.get('duration', 'N/A'))}"
+        + (f"<br/>Event: <b>{html.escape(meta['event_name'])}</b>" if meta.get('event_name') else '')
+        + (f" | Booth No. <b>{html.escape(meta['booth_number'])}</b>" if meta.get('booth_number') else ''),
         meta_style,
     ))
     story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor('#0B3D2E'), spaceAfter=8))
@@ -715,6 +760,23 @@ def _render_a4_pdf_via_reportlab(
             small_style,
         ))
 
+    for item in report.get('products_explored') or []:
+        story.append(Paragraph(f"Product Explored: {html.escape(item.get('product_name', ''))}", h2_style))
+        for label, key in (('Questions asked', 'questions'), ('Your requirements', 'visitor_requirements'),
+                           ('Documented information', 'documented_information'), ('Limitations', 'limitations')):
+            values = item.get(key) or []
+            if values:
+                story.append(Paragraph(f"<b>{label}:</b>", body_style))
+                for value in values:
+                    story.append(Paragraph(f"&bull; {html.escape(value)}", small_style))
+        if item.get('suitability'):
+            story.append(Paragraph(f"<b>Suitability:</b> {html.escape(item['suitability'])}", small_style))
+
+    if next_steps and vis.get('next_steps', False):
+        story.append(Paragraph("Recommended Next Steps", h2_style))
+        for step in next_steps:
+            story.append(Paragraph(f"&bull; {html.escape(step)}", body_style))
+
     if vis.get('document_privacy', True) and uploaded_docs:
         story.append(Paragraph("Document Privacy & Retention", h2_style))
         story.append(Paragraph(
@@ -754,6 +816,10 @@ def _render_a4_pdf_via_reportlab(
         canvas_obj.setFont(font_name, 8)
         canvas_obj.setFillColor(colors.HexColor('#5E6763'))
         canvas_obj.drawString(16 * mm, 12 * mm, f"{brand} | {website} | {support_email}")
+        event_line = ' | '.join(x for x in (meta.get('event_name') or '',
+                                            f"Visit us at Booth {meta['booth_number']}" if meta.get('booth_number') else '') if x)
+        if event_line:
+            canvas_obj.drawString(16 * mm, 8 * mm, event_line)
         canvas_obj.drawRightString(A4[0] - 16 * mm, 12 * mm, f"Page {canvas_obj.getPageNumber()}")
         canvas_obj.restoreState()
 

@@ -1,4 +1,4 @@
-# CALDIM IntelliSolve AI
+# CAL SmartAssist
 
 > **Autonomous Industrial Business Consulting & Customer Engagement Platform**  
 > Primary Milestone: **PSG Alumni Expo 2026** (Coimbatore)  
@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-**CALDIM IntelliSolve AI** is an enterprise-grade AI consultation platform developed for CALDIM Engineering. It powers an interactive exhibition kiosk experience at the PSG Alumni Expo 2026 and provides permanent online business consulting capabilities.
+**CAL SmartAssist** is an enterprise-grade AI consultation platform developed for CALDIM Engineering. It powers an interactive exhibition kiosk experience at the PSG Alumni Expo 2026 and provides permanent online business consulting capabilities.
 
 The platform operates in two synchronized modes:
 1. **Mode A — Automatic Product Showcase (Idle / Kiosk):** Unattended full-screen display of CALDIM products (CAL Logistics 3D Warehouse Twin, CALems Enterprise Suite, CALTIMS, CALBUY, Cal Cart, CALRIMS), verified capabilities, and client references. Fully browsable without registration.

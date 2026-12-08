@@ -1,0 +1,29 @@
+Summary of Contents
+
+1. **Tech Stack**
+   - **Frontend:** React `18.3.1`, Vite `5.0.0`, React Router DOM `6.30.3` (`basename="/calproject"`), Redux Toolkit `2.11.2`, TanStack React Query `5.100.10`, Axios `1.13.4`, Tailwind CSS `4.2.2`, Radix UI, Apache ECharts `6.0.0`, Recharts `3.8.1`, Handsontable `16.2.0`, Framer Motion `12.38.0`, GSAP `3.12.5`, plus export libraries (`jspdf`, `@react-pdf/renderer`, `pptxgenjs`, `xlsx`).
+   - **Backend:** FastAPI `0.135.1`, Uvicorn `0.41.0`, SQLAlchemy `2.0.48`, Pydantic `2.12.5`, PostgreSQL (`psycopg2-binary` / `asyncpg`), `python-jose` + `argon2-cffi` + `slowapi`, OpenAI SDK `2.34.0`, Pandas `3.0.1`, NumPy `2.4.3`, APScheduler `3.11.2`, Redis `8.0.0`, WebSockets `16.0`.
+   - **Infrastructure & Testing:** PM2 (`ecosystem.config.js` on ports `8100`/`8101`), Nginx reverse proxy (`nginx.conf.example`), GitHub Actions CI/CD (`.github/workflows/deploy.yml`), Playwright `1.48.0`, and Pytest `9.0.3`.
+
+2. **Important Modules Covered (10 Core Modules)**
+   - Authentication, RBAC & Session Security
+   - Executive & Project Dashboards
+   - Project Master, WBS Milestones & Critical Path
+   - Automotive 5-Gate Stage-Gate Governance
+   - Budget Control & Multi-Currency Management
+   - Two-Way Spreadsheet & Part/BOM Tracker Sync
+   - Audio-to-Action Meetings & Minutes of Meeting (MoM)
+   - Issue Tracking, Quality Validation (PPAP) & Customer Feedback
+   - AI Insights, Predictive Risk, Anomaly Detection & Assistant
+   - Organization Masters, Audit Logging, Notifications & Scheduled Reports
+
+---
+
+Note on VPS & Project Credentials
+
+- **VPS SSH Credentials (`.github/workflows/deploy.yml` & [PM2_VPS_Deployment_SOP.md](file:///c:/Users/USER/Desktop/CALPRO/CALProjects/PM2_VPS_Deployment_SOP.md)):**
+  - `VPS_USERNAME` is documented as `caldim` (deploying to `/home/caldim/CALProjects` on Ubuntu, serving `https://caldimproducts.com/calproject`).
+  - `VPS_HOST` (public IP) and `VPS_PASSWORD` / SSH key are **not** stored in the repository; they are injected at deploy time via **GitHub Actions Secrets** (`${{ secrets.VPS_HOST }}`, `${{ secrets.VPS_PASSWORD }}`). You will need to retrieve those two values from your GitHub repository's **Settings → Secrets and variables → Actions** (or your infrastructure password manager).
+- **Seeded Application & Environment Credentials (included in both files):**
+  - All 12 seeded accounts in [seed_master.py](file:///c:/Users/USER/Desktop/CALPRO/CALProjects/backend/app/scripts/seed_master.py) and [create_super_admin.py](file:///c:/Users/USER/Desktop/CALPRO/CALProjects/backend/app/scripts/create_super_admin.py) (including `superadmin@caldim.com`) use password `Caldim@2026`.
+  - Production/cloud database (`Supabase` pooler), local PostgreSQL fallback, Zoho SMTP, Google/Zoom OAuth, and OpenRouter API credentials configured in [backend/.env](file:///c:/Users/USER/Desktop/CALPRO/CALProjects/backend/.env) are documented in Section 3.3 of the generated files.

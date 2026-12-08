@@ -54,7 +54,7 @@ class EmailDeliveryAttempt(BaseModel):
 class ConsultationReportConfig(BaseModel):
     auto_reports_enabled = models.BooleanField(default=True)
     report_title = models.CharField(max_length=150, default='Business Consultation Report')
-    company_branding = models.CharField(max_length=150, default='CALDIM IntelliSolve AI')
+    company_branding = models.CharField(max_length=150, default='CAL SmartAssist')
     logo_url = models.CharField(max_length=500, blank=True, default='')
     company_website = models.URLField(default='https://caldimproducts.com/')
     support_contact = models.CharField(max_length=255, default='support@caldimengg.in')

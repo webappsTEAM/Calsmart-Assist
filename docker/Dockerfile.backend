@@ -1,4 +1,4 @@
-# Backend Dockerfile for CALDIM IntelliSolve AI
+# Backend Dockerfile for CAL SmartAssist
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1

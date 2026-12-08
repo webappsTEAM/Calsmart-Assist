@@ -1,13 +1,13 @@
-From: CALDIM IntelliSolve AI <support@caldimengg.in>
+From: CAL SmartAssist <support@caldimengg.in>
 To: arun.kumar@srimurugan-eng.example.com
-Subject: Your Personalized CALDIM IntelliSolve AI Consultation Report
+Subject: Your Personalized CAL SmartAssist Consultation Report
 Attachment: CALDIM_Consultation_Report_CAL-20261126-F9E62841.pdf (application/pdf, 130150 bytes)
 Job ID: 5b1f5e88-6c3c-464b-844c-9efaa5512106 | Reference: CAL-20261126-F9E62841 | Status: accepted_by_provider
 ========================================================================
 
 Dear Arun Kumar / அருண் குமார்,
 
-Thank you for connecting with CALDIM IntelliSolve AI.
+Thank you for connecting with CAL SmartAssist.
 
 Based on our recent conversation, we have prepared a personalized consultation report covering your business requirements, identified challenges, suggested solutions and relevant CALDIM products, where applicable.
 
@@ -25,4 +25,4 @@ We look forward to supporting your business requirements.
 
 Best regards,
 CALDIM Team
-CALDIM IntelliSolve AI
+CAL SmartAssist

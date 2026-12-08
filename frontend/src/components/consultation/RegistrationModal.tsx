@@ -641,7 +641,7 @@ export const RegistrationModal: React.FC<RegistrationModalProps> = ({
               className="w-full py-3 rounded-xl font-bold text-xs bg-[#126D65] hover:bg-[#104E49] text-white shadow-subtle flex items-center justify-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 text-[#A7F3D0]" />
-              <span>Continue to IntelliSolve AI Consultation</span>
+              <span>Continue to CAL SmartAssist Consultation</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

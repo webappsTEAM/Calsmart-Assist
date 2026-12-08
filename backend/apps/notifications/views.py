@@ -59,7 +59,7 @@ class SendProposalEmailView(APIView):
         subject = f"CALDIM Solution Architecture & Consultation Summary — {visitor.company_name}"
         body_text = f"""Dear {visitor.full_name},
 
-Thank you for consulting with CALDIM IntelliSolve AI during the PSG Alumni Expo 2026.
+Thank you for consulting with CAL SmartAssist during the PSG Alumni Expo 2026.
 
 Based on our interactive discovery session, we have analyzed the operational requirements for {visitor.company_name} ({visitor.industry}):
 
@@ -78,7 +78,7 @@ support@caldimengg.in | www.caldimengg.in
         body_html = f"""
 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
     <div style="background-color: #0b192c; padding: 24px; text-align: center;">
-        <h2 style="color: #ffffff; margin: 0; font-size: 20px;">CALDIM IntelliSolve AI</h2>
+        <h2 style="color: #ffffff; margin: 0; font-size: 20px;">CAL SmartAssist</h2>
         <p style="color: #38bdf8; margin: 4px 0 0 0; font-size: 13px;">PSG Alumni Expo 2026 Consultation Summary</p>
     </div>
     <div style="padding: 24px;">

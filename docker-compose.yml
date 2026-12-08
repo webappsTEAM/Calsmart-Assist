@@ -29,12 +29,14 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  # One-shot schema migration. Backend and worker start only after it succeeds,
+  # so they never race each other on a fresh database or run on a partial schema.
+  migrate:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    container_name: caldim_backend
-    restart: unless-stopped
+    command: python manage.py migrate --noinput
+    restart: "no"
     depends_on:
       db:
         condition: service_healthy
@@ -47,6 +49,31 @@ services:
       REDIS_URL: redis://redis:6379/0
       DEBUG: "False"
       DJANGO_SETTINGS_MODULE: config.settings
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: caldim_backend
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-caldim_user}:${POSTGRES_PASSWORD:-caldim_secret}@db:5432/${POSTGRES_DB:-caldim_db}
+      REDIS_URL: redis://redis:6379/0
+      DEBUG: "False"
+      DJANGO_SETTINGS_MODULE: config.settings
+      # Only nginx reaches the backend (expose, no published port): trust its one X-Forwarded-For hop.
+      TRUSTED_PROXY_COUNT: "1"
+      # Migrations are applied by the `migrate` service; the entrypoint only verifies the schema.
+      RUN_MIGRATIONS: "false"
     volumes:
       - backend_media:/app/media
       - backend_logs:/app/logs
@@ -59,8 +86,11 @@ services:
       dockerfile: docker/Dockerfile.backend
     container_name: caldim_worker
     restart: unless-stopped
-    command: python backend/manage.py run_background_worker
+    # Image WORKDIR is /app (backend/ is copied to /app), so manage.py is at the root.
+    command: python manage.py run_background_worker
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
@@ -73,6 +103,7 @@ services:
       DEBUG: "False"
       BACKGROUND_WORKER_MODE: external
       DJANGO_SETTINGS_MODULE: config.settings
+      RUN_MIGRATIONS: "false"
     volumes:
       - backend_media:/app/media
       - backend_logs:/app/logs

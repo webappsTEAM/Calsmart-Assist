@@ -354,7 +354,8 @@ class ConsultationReportWorkflowTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         sent_msg = mail.outbox[0]
         self.assertEqual(sent_msg.to, ['tamil_report@factory.test'])
-        self.assertEqual(sent_msg.subject, 'Your Personalized CALDIM IntelliSolve AI Consultation Report')
+        # Branded v2 default subject; the event portion comes from the active event.
+        self.assertTrue(sent_msg.subject.startswith('Your CALDIM Consultation Summary'))
         self.assertIn('https://caldimproducts.com/', sent_msg.body)
         self.assertIn('support@caldimengg.in', sent_msg.body)
         self.assertIn('If you have any queries', sent_msg.body)

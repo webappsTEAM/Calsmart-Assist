@@ -358,6 +358,7 @@ class HandoverGatesRegressionTests(TestCase):
         self.assertFalse(os.path.exists(priv_file_path))
         self.assertTrue(PrivacyErasureRequest.objects.filter(visitor=visitor, status='completed').exists())
 
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     def test_gate_b_worker_stale_lease_recovery(self):
         visitor, session, conv = self._create_visitor_with_session(email='worker_test@acme.test')
         q = QueuedMessage.objects.create(

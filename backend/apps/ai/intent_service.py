@@ -53,7 +53,7 @@ class DomainType:
 
 class IntentClassifier:
     """
-    Intelligent intent classification service for CALDIM IntelliSolve AI.
+    Intelligent intent classification service for CAL SmartAssist.
     Understands the complete semantic meaning of every user message:
     - Business domain (Workforce/HRMS, Warehouse/WMS, Maintenance/CMMS, Energy/EMS, Integration, General)
     - User's actual problem and requested solution

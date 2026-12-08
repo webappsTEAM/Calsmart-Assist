@@ -44,6 +44,13 @@ def check_conversation_ownership(request, conv: Conversation) -> bool:
     return bool(session and session.visitor_id == conv.visitor_id)
 
 
+def _product_payload(conv):
+    if not conv.product_id:
+        return None
+    from apps.products.product_chat import scope_of
+    return scope_of(conv.product).as_dict()
+
+
 class VisitorConversationListView(APIView):
     """Lists conversations for the authenticated visitor/session with search, time filters, and pagination."""
 
@@ -128,6 +135,7 @@ class VisitorConversationListView(APIView):
                 'message_count': conv.messages.count(),
                 'industry': state.discovered_industry if state else conv.visitor.industry,
                 'has_attachments': conv.uploaded_documents.exists(),
+                'product': _product_payload(conv),
             })
 
         return Response({
@@ -191,6 +199,11 @@ def serialize_conversation_message(m: ConversationMessage, extra: dict = None) -
         'is_error': bool(meta.get('is_error', False)),
         'is_fallback': bool(meta.get('is_fallback', False)),
         'is_initial_greeting': bool(meta.get('is_initial_greeting', False)),
+        'is_product_introduction': bool(meta.get('is_product_introduction', False)),
+        'product_scope': meta.get('product_scope'),
+        'product_switch': meta.get('product_switch'),
+        'product_introduction': meta.get('product_introduction'),
+        'speech_text': meta.get('speech_text'),
         'regenerated_at': meta.get('regenerated_at'),
         'regenerate_count': meta.get('regenerate_count', 0),
         'attachments': attachments_list,
@@ -203,6 +216,13 @@ def serialize_conversation_message(m: ConversationMessage, extra: dict = None) -
 
 class ConversationDetailView(APIView):
     """Allows renaming, archiving, deleting conversations and persisting message feedback with ownership enforcement."""
+
+    def get(self, request, conversation_id):
+        conv = get_object_or_404(Conversation, id=conversation_id)
+        if not check_conversation_ownership(request, conv):
+            return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
+        return Response({'id': str(conv.id), 'title': conv.title, 'status': conv.status,
+                         'product': _product_payload(conv)})
 
     def patch(self, request, conversation_id):
         conv = get_object_or_404(Conversation, id=conversation_id)
@@ -266,6 +286,9 @@ class CreateConversationView(APIView):
         if session_id and str(session_id) != str(session.id):
             return Response({'error': 'Session does not match the authenticated visitor.'}, status=status.HTTP_403_FORBIDDEN)
 
+        if request.data.get('product_id'):
+            return self._product_chat(request, session, request.data.get('product_id'))
+
         # Idempotency key check: if caller provided an explicit key and we already created it, return that
         if idempotency_key:
             existing_by_key = Conversation.objects.filter(
@@ -296,12 +319,12 @@ class CreateConversationView(APIView):
         )
         if is_anon_visitor:
             greeting_text = (
-                "Hi there! Welcome to CALDIM IntelliSolve AI. "
+                "Hi there! Welcome to CAL SmartAssist. "
                 "Feel free to ask anything—I'm happy to help you explore our platforms, bounce around ideas, or answer any questions."
             )
         else:
             greeting_text = (
-                f"Hi {session.visitor.full_name}! Great to see you here at CALDIM IntelliSolve AI. "
+                f"Hi {session.visitor.full_name}! Great to see you here at CAL SmartAssist. "
                 "Feel free to share what you're curious about or working on today."
             )
         quick_replies = []
@@ -330,6 +353,47 @@ class CreateConversationView(APIView):
                 'created_at': assistant_msg.created_at.isoformat()
             }
         }, status=status.HTTP_201_CREATED)
+
+
+    @staticmethod
+    def _product_chat(request, session, product_id):
+        """Create or resume this session's product-scoped conversation.
+
+        The introduction is persisted once, at creation, from approved catalog
+        data and validated capability records; resuming never adds another.
+        """
+        from django.db import transaction
+        from apps.products.product_chat import (chat_product, introduction_metadata, introduction_payload, scope_of)
+        from apps.visitors.coordination import lock_visitor_context
+        product = chat_product(product_id)
+        if product is None:
+            return Response({'error': 'Product chat is not available for this product.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        with transaction.atomic():
+            lock_visitor_context(session.visitor_id)
+            conv = (Conversation.objects.filter(visitor=session.visitor, session=session, product=product,
+                                                status='active', is_active=True)
+                    .order_by('-created_at').first())
+            created = conv is None
+            if created:
+                conv = Conversation.objects.create(visitor=session.visitor, session=session, product=product,
+                                                   title=f'{product.name} Product Chat'[:255],
+                                                   topic_summary=product.name[:255])
+                ConsultationState.objects.create(conversation=conv, current_phase='discovery')
+                payload = introduction_payload(product)
+                ConversationMessage.objects.create(
+                    conversation=conv, role='assistant', content=payload['reply'],
+                    metadata=introduction_metadata(product, payload['quick_replies'], payload['knowledge_sources'],
+                                                   payload))
+        intro = conv.messages.filter(role='assistant').order_by('created_at').first()
+        return Response({
+            'conversation_id': str(conv.id),
+            'title': conv.title,
+            'product': scope_of(product).as_dict(),
+            'resumed': not created,
+            'greeting': intro.content if intro else '',
+            'initial_message': serialize_conversation_message(intro) if intro else None,
+        }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
 class ConversationMessagesView(APIView):
@@ -558,11 +622,14 @@ class CompleteConversationView(APIView):
             )
         )
 
+        from apps.expo.branding import event_branding
+        branding = event_branding()
+        at_event = f" at {branding.event_name}" if branding.event_name else ""
         if is_academic:
             c_state = 'completed_academic'
             c_title = 'Thank You for Exploring with CALDIM'
             c_message = (
-                "Thank you for visiting the CALDIM booth at PSG Alumni Expo 2026. "
+                f"Thank you for visiting the {branding.company_name} booth{at_event}. "
                 "We hope these architectural insights and industrial examples help your learning and research journey."
             )
             next_steps = ['Download Architecture / Solution Overview', 'Explore more topics anytime']
@@ -584,15 +651,15 @@ class CompleteConversationView(APIView):
             c_state = 'completed_business_no_followup'
             c_title = 'Consultation Summary Ready (No Contact Shared)'
             c_message = (
-                "Thank you for discussing your operational requirements with CALDIM IntelliSolve AI. "
+                "Thank you for discussing your operational requirements with CAL SmartAssist. "
                 "We respect your privacy—no personal contact details were collected. Feel free to revisit or ask questions anytime."
             )
             next_steps = ['Download Session PDF Summary', 'Finish & Clear Booth Screen']
         else:
             c_state = 'completed_anonymous'
-            c_title = 'Thanks for Exploring CALDIM IntelliSolve AI'
+            c_title = 'Thanks for Exploring CAL SmartAssist'
             c_message = (
-                "Thank you for exploring our industrial technology platforms at PSG Alumni Expo 2026. "
+                f"Thank you for exploring our industrial technology platforms{at_event}. "
                 "Feel free to start another question whenever you need!"
             )
             next_steps = ['Ask Another Question', 'Finish & Clear Booth Screen']
@@ -609,6 +676,8 @@ class CompleteConversationView(APIView):
             'completion_title': c_title,
             'completion_message': c_message,
             'next_steps': next_steps,
+            'closing_message': branding.closing_message(),
+            'event': branding.as_dict(),
             'visitor_category': visitor.visitor_category,
             'email_verification_status': visitor.email_verification_status,
             'follow_up_offer_state': conv.follow_up_offer_state,

@@ -188,7 +188,7 @@ export const ConversationDetailModal: React.FC<ConversationDetailModalProps> = (
                       className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                     >
                       <div className="flex items-center gap-1.5 mb-1 px-1 text-[10px] text-[#68716D]">
-                        <span className="font-bold">{isUser ? data?.visitor?.full_name : 'CALDIM IntelliSolve AI'}</span>
+                        <span className="font-bold">{isUser ? data?.visitor?.full_name : 'CAL SmartAssist'}</span>
                         <span>•</span>
                         <span>{m.created_at}</span>
                       </div>

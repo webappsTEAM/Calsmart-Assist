@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.visitors.coordination import coordinated
 from apps.consultations.models import ConsultationState
 from apps.conversations.models import Conversation, ConversationMessage
 from apps.core.models import ActivityAuditLog
@@ -176,7 +177,8 @@ def get_active_event(event_slug: Optional[str] = None, create_if_missing: bool =
 
     event, _ = ExpoEvent.objects.get_or_create(
         slug='psg-alumni-expo-2026',
-        defaults={'name': 'PSG Alumni Expo 2026', 'is_active': True, 'timezone': 'Asia/Kolkata'},
+        defaults={'name': 'PSG Technology & Innovation Expo 2026', 'booth_number': 'B45',
+                  'is_active': True, 'timezone': 'Asia/Kolkata'},
     )
     return event
 
@@ -306,7 +308,7 @@ def build_access_config_payload(event: ExpoEvent, now_utc: Optional[datetime] = 
             'current_day_number': current_day.day_number if current_day else None,
         },
         'kiosk': {
-            'brand_name': kiosk.brand_name or 'CALDIM IntelliSolve AI',
+            'brand_name': kiosk.brand_name or 'CAL SmartAssist',
             'support_email': kiosk.support_email or getattr(dj_settings, 'EMAIL_HOST_USER', 'support@caldimengg.in'),
             'idle_timeout_seconds': int(kiosk.idle_timeout_seconds or 60),
             'idle_countdown_seconds': int(kiosk.idle_countdown_seconds or 15),
@@ -434,7 +436,7 @@ def complete_scheduled_visitor_profile(
         visitor.save()
 
         if system_attrs['mobile']:
-            VisitorIdentity.objects.update_or_create(
+            coordinated(visitor.pk, VisitorIdentity.objects.update_or_create,
                 visitor=visitor,
                 identity_type='mobile',
                 defaults={
@@ -573,7 +575,7 @@ def register_authenticated_visitor(
             visitor.save()
 
             if mobile_clean:
-                VisitorIdentity.objects.update_or_create(
+                coordinated(visitor.pk, VisitorIdentity.objects.update_or_create,
                     visitor=visitor,
                     identity_type='mobile',
                     defaults={
@@ -646,7 +648,7 @@ def register_authenticated_visitor(
             else:
                 initial_greeting = (
                     f"Welcome back to CALDIM, {visitor.full_name}! Great to see you at Day {target_day.day_number} of {event.name}. "
-                    "How can IntelliSolve AI assist you today?"
+                    "How can CAL SmartAssist assist you today?"
                 )
             ConversationMessage.objects.create(
                 conversation=conversation,
@@ -678,7 +680,7 @@ def register_authenticated_visitor(
                 pending_questions=['What is the primary operational friction or bottleneck in your company?'],
             )
             initial_greeting = (
-                f"Hello {visitor.full_name}! Welcome to CALDIM IntelliSolve AI at {event.name} (Day {target_day.day_number}). "
+                f"Hello {visitor.full_name}! Welcome to CAL SmartAssist at {event.name} (Day {target_day.day_number}). "
                 "Your registration is complete. What operational challenge or business requirement would you like to explore today?"
             )
             ConversationMessage.objects.create(

@@ -92,7 +92,28 @@ VOICE_QUOTA_ALERT_PERCENT = int(os.getenv('VOICE_QUOTA_ALERT_PERCENT', '80'))
 VOICE_TTS_VOICE_MAP = os.getenv('VOICE_TTS_VOICE_MAP', '{}')
 VOICE_TTS_MAX_CHUNKS = int(os.getenv('VOICE_TTS_MAX_CHUNKS', '8'))
 VOICE_TTS_MAX_BYTES = int(os.getenv('VOICE_TTS_MAX_BYTES', '5000'))
+# Live dictation (segmented Groq transcription) and voice activity detection.
+# Initial defaults, not business rules: tune per site after measured live UAT.
+VOICE_LIVE_TRANSCRIPTION = os.getenv('VOICE_LIVE_TRANSCRIPTION', 'true').lower() == 'true'
+VOICE_SEGMENT_MIN_SECONDS = float(os.getenv('VOICE_SEGMENT_MIN_SECONDS', '8'))
+VOICE_SEGMENT_MAX_SECONDS = float(os.getenv('VOICE_SEGMENT_MAX_SECONDS', '20'))
+VOICE_SEGMENT_OVERLAP_MS = int(os.getenv('VOICE_SEGMENT_OVERLAP_MS', '500'))
+VOICE_VAD_INITIAL_SILENCE_MS = int(os.getenv('VOICE_VAD_INITIAL_SILENCE_MS', '8000'))
+VOICE_VAD_END_SILENCE_MS = int(os.getenv('VOICE_VAD_END_SILENCE_MS', '2500'))
+VOICE_VAD_PAUSE_MS = int(os.getenv('VOICE_VAD_PAUSE_MS', '700'))
+VOICE_VAD_MIN_RMS = float(os.getenv('VOICE_VAD_MIN_RMS', '0.012'))
+VOICE_VAD_ONSET_MS = int(os.getenv('VOICE_VAD_ONSET_MS', '150'))
+# Server-side guard: decoded audio without this much signal is never sent to the provider.
+VOICE_SERVER_SPEECH_RMS = int(os.getenv('VOICE_SERVER_SPEECH_RMS', '300'))
 QUEUE_DB_IDLE_TIMEOUT_SECONDS = int(os.getenv('QUEUE_DB_IDLE_TIMEOUT_SECONDS', '180'))
+# STG-11/12 queue execution: 'leased' (provider runs outside any DB transaction;
+# renewable database-time leases and fenced commits) or 'locked' (legacy rollback
+# mode: whole turn inside one PostgreSQL transaction holding the conversation row).
+QUEUE_EXECUTION_MODE = os.getenv('QUEUE_EXECUTION_MODE', 'leased').strip().lower()
+if QUEUE_EXECUTION_MODE not in ('leased', 'locked'):
+    raise ImproperlyConfigured("QUEUE_EXECUTION_MODE must be 'leased' or 'locked'.")
+QUEUE_LEASE_SECONDS = int(os.getenv('QUEUE_LEASE_SECONDS', '120'))
+QUEUE_HEARTBEAT_SECONDS = float(os.getenv('QUEUE_HEARTBEAT_SECONDS', str(max(1, QUEUE_LEASE_SECONDS // 3))))
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -219,6 +240,17 @@ if not DEBUG:
     SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', 'True').lower() in ('true', '1')
     CSRF_COOKIE_SECURE = os.getenv('CSRF_COOKIE_SECURE', 'True').lower() in ('true', '1')
     SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'False').lower() in ('true', '1')
+    # HSTS is opt-in: enable only once HTTPS is verified end to end on the real domain.
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '0'))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'False').lower() in ('true', '1')
+    SECURE_HSTS_PRELOAD = os.getenv('SECURE_HSTS_PRELOAD', 'False').lower() in ('true', '1')
+
+# Reverse proxy trust. Only enable when every request reaches Django through
+# proxies that overwrite these headers (never when Django is directly exposed).
+# TRUSTED_PROXY_COUNT: number of our proxies that append to X-Forwarded-For.
+TRUSTED_PROXY_COUNT = int(os.getenv('TRUSTED_PROXY_COUNT', '0'))
+if os.getenv('SECURE_PROXY_SSL_HEADER_ENABLED', 'False').lower() in ('true', '1'):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # REST Framework
 REST_FRAMEWORK = {
@@ -244,7 +276,7 @@ EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', 'support@caldimengg.in')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True') == 'True'
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'CALDIM IntelliSolve AI <support@caldimengg.in>')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'CAL SmartAssist <support@caldimengg.in>')
 
 # Smart EmailBackend fallback in development if no SMTP password is configured
 if os.getenv('EMAIL_BACKEND'):
@@ -256,6 +288,42 @@ else:
 
 # AI Settings
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+# Test runs must never consume live provider quota: the .env key is ignored
+# under `manage.py test`; tests patch the client/provider boundary explicitly.
+import sys as _sys
+RUNNING_TESTS = len(_sys.argv) > 1 and _sys.argv[1] == 'test'
+if RUNNING_TESTS:
+    GEMINI_API_KEY = ''
+    GROQ_API_KEY = ''
+# Fail-closed runner: blocks all non-loopback network access during tests.
+TEST_RUNNER = 'config.test_runner.FailClosedTestRunner'
+
+# Shared cache and security rate limits (apps/core/rate_limit.py).
+# Production must use Redis so every gunicorn worker and container shares the
+# same counters; a missing or unreachable Redis makes protected endpoints
+# answer 503 instead of silently becoming unlimited.
+REDIS_URL = os.getenv('REDIS_URL', '').strip()
+RATE_LIMIT_REDIS_URL = os.getenv('RATE_LIMIT_REDIS_URL', '').strip() or REDIS_URL
+RATE_LIMIT_BACKEND = (os.getenv('RATE_LIMIT_BACKEND', '').strip().lower()
+                      or ('redis' if RATE_LIMIT_REDIS_URL else 'local'))
+RATE_LIMIT_KEY_PREFIX = os.getenv('RATE_LIMIT_KEY_PREFIX', 'calsmart:rl')
+RATE_LIMIT_REDIS_TIMEOUT = float(os.getenv('RATE_LIMIT_REDIS_TIMEOUT', '0.5'))
+if RUNNING_TESTS:
+    # Tests are isolated per process; Redis integration tests opt in explicitly.
+    RATE_LIMIT_BACKEND = 'local'
+if RATE_LIMIT_BACKEND not in ('redis', 'local'):
+    raise ImproperlyConfigured("RATE_LIMIT_BACKEND must be 'redis' or 'local'.")
+if RATE_LIMIT_BACKEND == 'redis' and not RATE_LIMIT_REDIS_URL:
+    raise ImproperlyConfigured('RATE_LIMIT_BACKEND=redis requires REDIS_URL or RATE_LIMIT_REDIS_URL.')
+if IS_PRODUCTION and RATE_LIMIT_BACKEND != 'redis':
+    raise ImproperlyConfigured('Production requires the shared Redis rate-limit backend (set REDIS_URL).')
+if REDIS_URL and not RUNNING_TESTS:
+    CACHES = {'default': {'BACKEND': 'django.core.cache.backends.redis.RedisCache', 'LOCATION': REDIS_URL,
+                          'KEY_PREFIX': 'calsmart', 'TIMEOUT': 300}}
+else:
+    CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+STAFF_LOGIN_MAX_FAILURES = int(os.getenv('STAFF_LOGIN_MAX_FAILURES', 10))
+STAFF_LOGIN_WINDOW_SECONDS = int(os.getenv('STAFF_LOGIN_WINDOW_SECONDS', 900))
 GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 
 # OTP Settings

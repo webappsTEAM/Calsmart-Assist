@@ -2028,6 +2028,20 @@ class ResendTranscriptJobView(APIView):
         if job.visitor.consents.filter(consent_type='email_summary', is_granted=False).exists():
             return Response({'error': 'Visitor withdrew email report consent.'}, status=status.HTTP_403_FORBIDDEN)
 
+        # A worker may have delivered the email before it stopped. Resending is
+        # only allowed after staff confirm they checked the recipient/SMTP logs
+        # and accept that the visitor may receive a duplicate.
+        from apps.notifications.models import EmailDeliveryAttempt
+        outcome_unknown = job.notification_id is not None and EmailDeliveryAttempt.objects.filter(
+            notification_id=job.notification_id, status='outcome_unknown').exists()
+        confirmed = request.data.get('confirm_possible_duplicate') is True
+        if outcome_unknown and not confirmed:
+            return Response({
+                'error': 'Delivery outcome unknown: the previous attempt may already have reached the visitor. '
+                         'Verify delivery in the SMTP provider logs, then confirm the resend explicitly.',
+                'code': 'delivery_outcome_unknown',
+            }, status=status.HTTP_409_CONFLICT)
+
         job.status = 'queued'
         job.next_attempt_at = timezone.now()
         if job.attempt_count >= job.max_attempts:
@@ -2040,7 +2054,8 @@ class ResendTranscriptJobView(APIView):
             action='transcript_report_staff_resend',
             resource_type='TranscriptEmailJob',
             resource_id=str(job.id),
-            details={'session_id': str(job.session_id), 'reference': job.consultation_reference, 'recipient': job.recipient_email},
+            details={'session_id': str(job.session_id), 'reference': job.consultation_reference, 'recipient': job.recipient_email,
+                     'previous_outcome_unknown': outcome_unknown, 'duplicate_risk_confirmed': outcome_unknown and confirmed},
         )
         ok = process_transcript_email_job(str(job.id), worker_id=f"staff:{actor}")
         job.refresh_from_db()

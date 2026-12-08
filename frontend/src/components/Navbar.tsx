@@ -39,7 +39,7 @@ interface NavbarProps {
 }
 
 /**
- * Single Global Application Header for CALDIM IntelliSolve AI.
+ * Single Global Application Header for CAL SmartAssist.
  * Houses primary branding, expo identity, consultation status, real admin notifications,
  * and account/route navigation so page-level headers never duplicate global chrome.
  */
@@ -177,7 +177,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <div className="hidden sm:flex flex-col min-w-0">
           <span className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
-            IntelliSolve AI
+            CAL SmartAssist
           </span>
           <span className="text-[10.5px] sm:text-[11px] text-white/75 leading-tight truncate">
             Industrial Technology &amp; Operations Advisor

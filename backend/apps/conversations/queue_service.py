@@ -12,6 +12,7 @@ from apps.consultations.models import ConsultationState
 from apps.uploads.models import UploadedDocument
 from apps.ai.service import ai_orchestrator
 from apps.sessions_app.exceptions import SessionClosed
+from apps.ai.staged_generation import StaleAttachment, StaleTurn
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,74 @@ class IdempotencyConflict(Exception):
 
 class InvalidAttachment(Exception):
     pass
+
+
+class LeaseLost(Exception):
+    """This worker no longer owns the queue item (expired, stolen or completed)."""
+
+
+from dataclasses import dataclass as _dataclass
+
+
+@_dataclass(frozen=True)
+class QueueClaim:
+    """Durable ownership: item, random token and the fencing generation it was issued."""
+    item_id: str
+    token: str
+    generation: int
+
+
+def _lease_seconds() -> int:
+    return max(1, int(getattr(settings, 'QUEUE_LEASE_SECONDS', 120)))
+
+
+def _lease_expiry():
+    """Database-time expiry: NOW() + lease (never the worker's clock)."""
+    from django.db.models import DateTimeField, ExpressionWrapper
+    from django.db.models.functions import Now
+    return ExpressionWrapper(Now() + timedelta(seconds=_lease_seconds()), output_field=DateTimeField())
+
+
+class _LeaseHeartbeat:
+    """Renews the lease from a separate thread and DB connection (autocommit), so
+    renewal is independently visible to other workers while generation runs."""
+
+    def __init__(self, service, claim):
+        self.service, self.claim = service, claim
+        default = max(1, _lease_seconds() // 3)
+        self.interval = float(getattr(settings, 'QUEUE_HEARTBEAT_SECONDS', default))
+        self.stop = threading.Event()
+        self.lost = threading.Event()
+        self.renewals = 0
+        self.thread = None
+
+    def _run(self):
+        from django.db import connections
+        try:
+            while not self.stop.wait(self.interval):
+                try:
+                    if self.service.renew_lease(self.claim):
+                        self.renewals += 1
+                    else:
+                        self.lost.set()
+                        break
+                except Exception as exc:
+                    logger.warning('Lease heartbeat failed for %s: %s', self.claim.item_id, exc)
+        finally:
+            connections.close_all()  # this thread's connections only
+
+    def __enter__(self):
+        if self.interval > 0:
+            self.thread = threading.Thread(target=self._run, daemon=True,
+                                           name=f'QueueLease-{str(self.claim.item_id)[:8]}')
+            self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(10)
+        return False
 
 
 def get_conversation_lock(conversation_id: str) -> threading.Lock:
@@ -156,12 +225,12 @@ class ConversationQueueService:
 
     def recover_stale_leases(self) -> int:
         """Re-queues processing items whose worker lease expired (crash/restart recovery for G06)."""
-        now = timezone.now()
+        from django.db.models.functions import Now
         return QueuedMessage.objects.filter(
             status='processing',
             lease_expires_at__isnull=False,
-            lease_expires_at__lt=now,
-        ).update(status='queued', worker_id='', lease_expires_at=None, updated_at=now)
+            lease_expires_at__lt=Now(),
+        ).update(status='queued', worker_id='', lease_token='', lease_expires_at=None, updated_at=Now())
 
     def claim_and_process_next_conversation(self, worker_id: str = 'worker-default') -> bool:
         """Try ready conversations; the processor acquires the database ownership lock."""
@@ -200,6 +269,8 @@ class ConversationQueueService:
         PostgreSQL row ownership fences all participating DB writes until commit or rollback.
         A disconnected worker cannot commit; external provider execution may still be repeated.
         """
+        if getattr(settings, 'QUEUE_EXECUTION_MODE', 'leased') == 'leased':
+            return self._process_leased_conversation_queue(conversation_id, worker_id)
         already_atomic = connection.in_atomic_block
         with transaction.atomic():
             query = Conversation.objects
@@ -381,6 +452,7 @@ class ConversationQueueService:
                                     'user_message_id': str(user_msg.id) if user_msg else None,
                                     'queued_id': str(item.id),
                                 },
+                                update_title=True,
                             )
 
                             # 6. Persist completed AI response with strict idempotency
@@ -412,18 +484,6 @@ class ConversationQueueService:
                                     metadata=metadata
                                 )
 
-                            # Update dynamic conversation title & topic summary
-                            ctx = metadata.get('context_state', {})
-                            new_title = ai_turn.get('conversation_title') or ctx.get('current_focus')
-                            if new_title and (conv.title.startswith('New ') or 'Operations Consultation' in conv.title or conv.title == 'New Consultation'):
-                                clean_t = new_title.strip()[:60]
-                                conv.title = clean_t
-                                conv.topic_summary = clean_t
-                                conv.save(update_fields=['title', 'topic_summary', 'updated_at'])
-                            elif ctx.get('current_focus') and not conv.topic_summary:
-                                conv.topic_summary = ctx['current_focus']
-                                conv.save(update_fields=['topic_summary', 'updated_at'])
-
                             # 7. Commit completed status
                             item.status = 'completed'
                             item.completed_at = timezone.now()
@@ -432,6 +492,33 @@ class ConversationQueueService:
                             success = True
                             break
 
+                    except StaleAttachment:
+                        # Commit-time revalidation (STG-08): do not retry an attachment
+                        # that became unavailable; report it like the preflight path.
+                        item.refresh_from_db()
+                        conv.refresh_from_db()
+                        error_msg = ConversationMessage.objects.create(
+                            conversation_id=conversation_id, role='assistant',
+                            content='An attached document is unavailable or expired. Please upload it again.',
+                            metadata={'sequence_number': item.sequence_number, 'is_error': True,
+                                      'queued_id': str(item.id), 'user_message_id': str(item.user_message_id)})
+                        item.status = 'failed'
+                        item.error_message = 'Attachment became unavailable before commit.'
+                        item.completed_at = timezone.now()
+                        item.assistant_message = error_msg
+                        item.save(update_fields=['status', 'error_message', 'completed_at', 'assistant_message', 'updated_at'])
+                        success = True
+                        break
+                    except StaleTurn as stale:
+                        item.refresh_from_db()
+                        conv.refresh_from_db()
+                        item.status = 'cancelled'
+                        item.completed_at = timezone.now()
+                        item.error_message = f'Turn invalidated before commit: {stale}'
+                        item.assistant_message = None
+                        item.save(update_fields=['status', 'completed_at', 'error_message', 'assistant_message', 'updated_at'])
+                        success = True
+                        break
                     except SessionClosed:
                         item.refresh_from_db()
                         conv.refresh_from_db()
@@ -496,6 +583,261 @@ class ConversationQueueService:
                 pass
             conv_lock.release()
 
+    # ------------------------------------------------------------------
+    # STG-11/12: renewable leases and fenced commits (QUEUE_EXECUTION_MODE='leased')
+    # ------------------------------------------------------------------
+    def claim_head(self, conversation_id: str, worker_id: str):
+        """Claim the FIFO head in a short transaction using database time.
+
+        Returns a QueueClaim or None. No lock is held after this returns.
+        """
+        from django.db.models import F, Q
+        from django.db.models.functions import Coalesce, Now
+        with transaction.atomic():
+            conv = Conversation.objects.select_for_update().filter(id=conversation_id).first()
+            if conv is None:
+                return None
+            head = (QueuedMessage.objects.filter(
+                        conversation=conv, status__in=['pending', 'queued', 'processing'])
+                    .order_by('sequence_number').first())
+            if head is None:
+                Conversation.objects.filter(id=conversation_id).update(is_processing_turn=False)
+                return None
+            token = uuid.uuid4().hex
+            claimable = (Q(status__in=['pending', 'queued'])
+                         | Q(status='processing', lease_expires_at__isnull=True)
+                         | Q(status='processing', lease_expires_at__lt=Now()))
+            retry_due = Q(next_retry_at__isnull=True) | Q(next_retry_at__lte=Now())
+            claimed = QueuedMessage.objects.filter(pk=head.pk).filter(claimable & retry_due).update(
+                status='processing', worker_id=worker_id[:100], lease_token=token,
+                fencing_generation=F('fencing_generation') + 1, lease_expires_at=_lease_expiry(),
+                heartbeat_at=Now(), started_at=Coalesce(F('started_at'), Now()), updated_at=Now())
+            if claimed != 1:
+                return None
+            Conversation.objects.filter(id=conversation_id).update(is_processing_turn=True)
+            generation = QueuedMessage.objects.filter(pk=head.pk).values_list('fencing_generation', flat=True).get()
+            return QueueClaim(str(head.pk), token, int(generation))
+
+    def renew_lease(self, claim: QueueClaim) -> bool:
+        """Extend the lease (database time) only while this claim still owns it."""
+        from django.db.models.functions import Now
+        return QueuedMessage.objects.filter(
+            pk=claim.item_id, lease_token=claim.token, fencing_generation=claim.generation,
+            status='processing', lease_expires_at__gt=Now(),
+        ).update(lease_expires_at=_lease_expiry(), heartbeat_at=Now()) == 1
+
+    def fence(self, claim: QueueClaim) -> QueuedMessage:
+        """Lock the item row and prove current ownership. Call inside the commit
+        transaction before ANY authoritative write; raises LeaseLost otherwise."""
+        from django.db.models.functions import Now
+        item = QueuedMessage.objects.select_for_update().filter(
+            pk=claim.item_id, lease_token=claim.token, fencing_generation=claim.generation,
+            status='processing', lease_expires_at__gt=Now(),
+        ).first()
+        if item is None:
+            raise LeaseLost(f'Lease for queue item {claim.item_id} is no longer held')
+        return item
+
+    def _fenced(self, claim, apply):
+        with transaction.atomic():
+            item = self.fence(claim)
+            return apply(item)
+
+    def _process_leased_conversation_queue(self, conversation_id: str, worker_id: str) -> bool:
+        # The database lease is authoritative: claim_head is an atomic conditional
+        # update, so at most one claimant (thread or process) owns the head. No
+        # in-process mutex is used; it would let a stalled local thread block
+        # recovery of its own expired lease.
+        processed = False
+        try:
+            while True:
+                claim = self.claim_head(conversation_id, f'{worker_id[:60]}:{uuid.uuid4()}')
+                if claim is None:
+                    break
+                processed = True
+                try:
+                    self._execute_claim(conversation_id, claim)
+                except LeaseLost as lost:
+                    # Another worker owns the item now; write nothing and stop.
+                    logger.warning(str(lost))
+                    break
+        finally:
+            try:
+                if not QueuedMessage.objects.filter(conversation_id=conversation_id, status='processing').exists():
+                    safe_db_op(lambda: Conversation.objects.filter(id=conversation_id).update(is_processing_turn=False))
+            except Exception:
+                pass
+        return processed
+
+    def _attachment_failure(self, conversation_id, reason):
+        def apply(item):
+            error_msg = ConversationMessage.objects.create(
+                conversation_id=conversation_id, role='assistant',
+                content='An attached document is unavailable or expired. Please upload it again.',
+                metadata={'sequence_number': item.sequence_number, 'is_error': True,
+                          'queued_id': str(item.id), 'user_message_id': str(item.user_message_id)})
+            item.status = 'failed'
+            item.error_message = reason
+            item.completed_at = timezone.now()
+            item.assistant_message = error_msg
+            item.lease_expires_at = None
+            item.save(update_fields=['status', 'error_message', 'completed_at', 'assistant_message',
+                                     'lease_expires_at', 'updated_at'])
+        return apply
+
+    @staticmethod
+    def _cancel(reason):
+        def apply(item):
+            item.status = 'cancelled'
+            item.completed_at = timezone.now()
+            item.error_message = reason
+            item.assistant_message = None
+            item.lease_expires_at = None
+            item.save(update_fields=['status', 'completed_at', 'error_message', 'assistant_message',
+                                     'lease_expires_at', 'updated_at'])
+        return apply
+
+    def _generate_for_item(self, conv, item, claim, quota_refusal=''):
+        """Preflight and provider generation with NO open transaction or lock."""
+        from apps.sessions_app.models import VisitorSession
+        if item.session_id and not VisitorSession.objects.filter(
+                id=item.session_id, visitor_id=item.visitor_id, is_active=True,
+                ended_at__isnull=True, is_kiosk_cleared=False).exists():
+            raise SessionClosed()
+        turn_kwargs = {}
+        if item.session_id and item.user_message_id:
+            from apps.ai.turn_contracts import prepare_turn_snapshot
+            turn_kwargs['turn_snapshot'] = prepare_turn_snapshot(
+                session_token=item.session.session_token, conversation_id=conv.id,
+                message_id=item.user_message_id,
+                attachment_ids=tuple(a['id'] for a in item.attachments or ()))
+        orig_id = (item.user_message.metadata or {}).get('originating_message_id') if item.user_message else None
+        if orig_id:
+            turn_kwargs['originating_message_id'] = orig_id
+        with _LeaseHeartbeat(self, claim):
+            return ai_orchestrator.generate_staged_turn(conv, item.content, quota_refusal=quota_refusal, **turn_kwargs)
+
+    def _commit_generated(self, conversation_id, claim, generated):
+        """One fenced transaction: business state, assistant message and queue state."""
+        from apps.sessions_app.models import VisitorSession
+        with transaction.atomic():
+            item = self.fence(claim)  # item row lock first, then session (EndSessionView order)
+            conv = Conversation.objects.get(id=conversation_id)
+            ai_turn = ai_orchestrator.persist_generated_turn(generated, conv, telemetry_recorded=True)
+            if item.session_id and VisitorSession.objects.select_for_update().filter(
+                    id=item.session_id, visitor_id=item.visitor_id, is_active=True,
+                    ended_at__isnull=True, is_kiosk_cleared=False).first() is None:
+                raise SessionClosed()
+            if ai_turn.get('is_error'):
+                item.status = 'failed'
+                item.error_message = ai_turn.get('error_message', 'AI service unavailable')
+                item.completed_at = timezone.now()
+                item.assistant_message = ConversationMessage.objects.create(
+                    conversation=conv, role='assistant', content=ai_turn.get('reply'),
+                    metadata={'sequence_number': item.sequence_number, 'is_error': True, 'can_retry': True,
+                              'error_details': item.error_message, 'queued_id': str(item.id)})
+                item.lease_expires_at = None
+                item.save(update_fields=['status', 'error_message', 'completed_at', 'assistant_message',
+                                         'lease_expires_at', 'updated_at'])
+                return
+            self._complete_item(item, conv, ai_turn)
+
+    def _complete_item(self, item, conv, ai_turn):
+        user_msg = item.user_message
+        metadata = self._apply_ai_turn_state_and_metadata(
+            conv=conv, ai_turn=ai_turn, sequence_number=item.sequence_number,
+            extra_metadata={'user_message_id': str(user_msg.id) if user_msg else None,
+                            'queued_id': str(item.id)},
+            update_title=True)
+        existing = None
+        if user_msg:
+            existing = ConversationMessage.objects.filter(
+                conversation=conv, role='assistant', metadata__user_message_id=str(user_msg.id)).first()
+        if not existing:
+            existing = ConversationMessage.objects.filter(
+                conversation=conv, role='assistant', metadata__queued_id=str(item.id)).first()
+        if existing:
+            existing.content = ai_turn.get('reply', existing.content)
+            existing.metadata = metadata
+            existing.save(update_fields=['content', 'metadata', 'updated_at'])
+            assistant_msg = existing
+        else:
+            assistant_msg = ConversationMessage.objects.create(
+                conversation=conv, role='assistant',
+                content=ai_turn.get('reply', 'I have analyzed your requirement. How else can we optimize your operations?'),
+                metadata=metadata)
+        item.status = 'completed'
+        item.completed_at = timezone.now()
+        item.assistant_message = assistant_msg
+        item.lease_expires_at = None
+        item.save(update_fields=['status', 'completed_at', 'assistant_message', 'lease_expires_at', 'updated_at'])
+
+    def _execute_claim(self, conversation_id, claim):
+        item = QueuedMessage.objects.get(pk=claim.item_id)
+        if item.attachments:
+            try:
+                self._ensure_attachments_ready(conversation_id, item.attachments)
+            except InvalidAttachment:
+                self._fenced(claim, self._attachment_failure(conversation_id, 'Attachment unavailable or expired.'))
+                return
+        conv = Conversation.objects.get(id=conversation_id)
+        success = False
+        for attempt in range(item.max_retries):
+            try:
+                logger.info(f"Processing turn #{item.sequence_number} for conversation {conversation_id} "
+                            f"(attempt {attempt + 1}, fencing generation {claim.generation})")
+                from apps.ai.provider_quota import provider_admission
+                with provider_admission(conv, bool(ai_orchestrator.client)) as admission:
+                    generated = self._generate_for_item(conv, item, claim, admission.refusal)
+                    admission.observe(generated)
+                    # Accounting is committed on its own; it survives a failed or fenced commit.
+                    ai_orchestrator.record_provider_usage(generated)
+                self._commit_generated(conversation_id, claim, generated)
+                success = True
+                break
+            except LeaseLost:
+                raise
+            except StaleAttachment:
+                self._fenced(claim, self._attachment_failure(
+                    conversation_id, 'Attachment became unavailable before commit.'))
+                return
+            except StaleTurn as stale:
+                self._fenced(claim, self._cancel(f'Turn invalidated before commit: {stale}'))
+                return
+            except SessionClosed:
+                self._fenced(claim, self._cancel('Session closed before completion.'))
+                return
+            except Exception as e:
+                logger.error(f"Error processing Turn #{item.sequence_number}: {e}")
+                def record_retry(locked, error=str(e)):
+                    locked.retry_count += 1
+                    locked.error_message = error
+                    locked.save(update_fields=['retry_count', 'error_message', 'updated_at'])
+                    return locked
+                item = self._fenced(claim, record_retry)
+                conv.refresh_from_db()
+                if attempt < item.max_retries - 1:
+                    time.sleep(min(1.5 ** attempt, 3.0))
+        if success:
+            return
+
+        def final_failure(locked):
+            from apps.sessions_app.models import VisitorSession
+            if locked.session_id and VisitorSession.objects.select_for_update().filter(
+                    id=locked.session_id, visitor_id=locked.visitor_id, is_active=True,
+                    ended_at__isnull=True, is_kiosk_cleared=False).first() is None:
+                return self._cancel('Session closed before completion.')(locked)
+            locked.status = 'failed'
+            locked.completed_at = timezone.now()
+            locked.lease_expires_at = None
+            locked.assistant_message = ConversationMessage.objects.create(
+                conversation_id=conversation_id, role='assistant',
+                content="I encountered a momentary delay with the AI service while processing your request. Please click **Retry** below to regenerate the response.",
+                metadata={'sequence_number': locked.sequence_number, 'is_fallback': True, 'is_error': True,
+                          'can_retry': True, 'queued_id': str(locked.id), 'quick_replies': []})
+            locked.save(update_fields=['status', 'completed_at', 'lease_expires_at', 'assistant_message', 'updated_at'])
+        self._fenced(claim, final_failure)
+
     def _ensure_attachments_ready(self, conversation_id: str, attachments: list):
         """Verifies that uploaded documents are ready before feeding them to Gemini."""
         for att in attachments:
@@ -550,113 +892,17 @@ class ConversationQueueService:
         ai_turn: dict,
         sequence_number,
         extra_metadata: dict = None,
+        update_title: bool = False,
     ) -> dict:
-        """Updates ConsultationState from an AI turn and constructs canonical message metadata."""
-        state, _ = ConsultationState.objects.get_or_create(conversation=conv)
-        ctx = ai_turn.get('context_state', {}) or {}
-        product_fit = ai_turn.get('product_fit', {}) or {}
-
-        context_state = {
-            'industry': ctx.get('industry') or state.discovered_industry or conv.visitor.industry,
-            'current_focus': ctx.get('current_focus') or state.current_focus or 'Operational Analysis',
-            'known_so_far': ctx.get('known_so_far') or state.known_so_far or 'Discussing requirements',
-            'still_to_clarify': ctx.get('still_to_clarify') or state.still_to_clarify or 'Operational workflow',
-            'stage': ai_turn.get('stage') or state.current_phase,
-            'product_fit_status': product_fit.get('status') or state.product_fit_status or 'pending',
-            'product_fit_title': product_fit.get('title') or state.product_fit_title or 'Pending discovery',
-            'product_fit_message': product_fit.get('message') or state.product_fit_message or 'No product recommendation until requirements are clear.',
-        }
-
-        roadmap_data = ai_turn.get('roadmap', {})
-        if roadmap_data and roadmap_data.get('phases'):
-            state.implementation_roadmap = roadmap_data['phases']
-            state.save(update_fields=['implementation_roadmap', 'updated_at'])
-
-        metadata = {
-            'sequence_number': sequence_number,
-            'quick_replies': ai_turn.get('quick_replies', []),
-            'phase': ai_turn.get('stage', 'discovery'),
-            'context_state': context_state,
-            'intent': ai_turn.get('intent', 'business_consultation'),
-            'visitor_intent': ai_turn.get('visitor_intent'),
-            'visitor_category': ai_turn.get('visitor_category'),
-            'follow_up_offer_state': ai_turn.get('follow_up_offer_state'),
-            'knowledge_sources': ai_turn.get('knowledge_sources', []),
-        }
-
-        if ai_turn.get('visual_inspection'):
-            metadata['visual_inspection'] = ai_turn['visual_inspection']
-
-        if ai_turn.get('visualization_status'):
-            metadata['visualization_status'] = ai_turn['visualization_status']
-
-        if ai_turn.get('comparison_summary'):
-            metadata['comparison_summary'] = ai_turn['comparison_summary']
-
-        if ai_turn.get('customer_financial_statements'):
-            metadata['customer_financial_statements'] = ai_turn['customer_financial_statements']
-
-        if ai_turn.get('visual_representation'):
-            v_rep = ai_turn['visual_representation']
-            if isinstance(v_rep, dict) and v_rep.get('should_generate') is not False:
-                metadata['visual_representation'] = v_rep
-
-        matched = product_fit.get('matched_products', [])
-        if matched and product_fit.get('status') in ['fit_found', 'partial_fit', 'fit_with_customization', 'evaluating']:
-            metadata['recommendations'] = [{
-                'product_name': p.get('product_name'),
-                'fit_classification': p.get('fit_classification', 'direct_fit'),
-                'fit_label': p.get('fit_classification', '').replace('_', ' ').title(),
-                'rationale': p.get('rationale', ''),
-                'evidence_points': p.get('evidence_points', []),
-                'gaps': p.get('gaps', []),
-                'requires_staff_review': p.get('requires_staff_review', False),
-            } for p in matched]
-
-        if ai_turn.get('diagram', {}).get('should_generate'):
-            diag = ai_turn['diagram']
-            metadata['diagram'] = {
-                'title': diag.get('title', 'Optimized Architecture'),
-                'diagram_type': diag.get('diagram_type', 'flowchart'),
-                'summary': diag.get('summary', ''),
-                'nodes': diag.get('nodes', []),
-                'edges': diag.get('edges', []),
-            }
-
-        if (isinstance(ai_turn.get('cost_comparison'), dict)
-                and ai_turn['cost_comparison'].get('record_status') == 'unavailable_incomplete_values'):
-            metadata['cost_comparison'] = ai_turn['cost_comparison']
-        if isinstance(ai_turn.get('cost_comparison'), dict) and ai_turn['cost_comparison'].get('should_include'):
-            cost = ai_turn['cost_comparison']
-            metadata['cost_comparison'] = cost
-            # A missing figure is unavailable, not a license to invent costs.
-            import math
-            traditional = cost.get('traditional_cost')
-            alternative = cost.get('caldim_solution_cost')
-            if all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                   and math.isfinite(value) and value >= 0 for value in (traditional, alternative)):
-                financial_inputs = cost.get('financial_inputs')
-                currency = financial_inputs.get('traditional_currency', 'INR') if isinstance(financial_inputs, dict) else 'INR'
-                basis = (cost.get('provenance') or {}).get('verification_status')
-                chart_title = ('Illustrative Annual Cost Comparison' if basis == 'illustrative' else
-                               'Customer-provided Annual Cost Comparison' if basis == 'customer_reported' else
-                               'Annual Cost Comparison')
-                metadata['chart'] = {
-                    'title': chart_title,
-                    'chart_type': 'bar',
-                    'primary_label': 'Traditional Manual Process',
-                    'secondary_label': 'CALDIM Automated Solution',
-                    'unit': '₹ INR' if currency == 'INR' else currency,
-                    'data': [{'label': 'Annual Operational Cost', 'value': traditional,
-                              'secondary_value': alternative}],
-                }
-
-        if extra_metadata:
-            metadata.update(extra_metadata)
-
-        return metadata
+        """STG-05: prepare, plan (query-free) and apply metadata, roadmap and title changes."""
+        from apps.ai.queue_metadata_planning import (
+            apply_queue_metadata_proposal, plan_queue_metadata, prepare_queue_metadata_input)
+        inputs = prepare_queue_metadata_input(conv, ai_turn, sequence_number, extra_metadata, update_title)
+        return apply_queue_metadata_proposal(plan_queue_metadata(inputs), conv)
 
     def regenerate_assistant_message(self, conversation: Conversation, target_msg: ConversationMessage):
+        if getattr(settings, 'QUEUE_EXECUTION_MODE', 'leased') == 'leased':
+            return self._regenerate_leased(conversation, target_msg)
         already_atomic = connection.in_atomic_block
         with transaction.atomic():
             query = Conversation.objects
@@ -677,6 +923,86 @@ class ConversationQueueService:
             if target is None:
                 return None, 'Assistant message is unavailable.', 404
             return self._regenerate_owned_message(locked, target)
+
+    def _regenerate_leased(self, conversation: Conversation, target_msg: ConversationMessage):
+        """Regenerate with the provider outside any transaction.
+
+        Phase 1 validates in a short transaction; phase 2 generates write-free;
+        phase 3 commits only if the target is unchanged (a stale regeneration can
+        never overwrite a newer result) and no queued turn is in flight.
+        """
+        conv_lock = get_conversation_lock(str(conversation.id))
+        if not conv_lock.acquire(blocking=True, timeout=60):
+            return None, 'Conversation is currently busy. Please try again shortly.', 409
+        try:
+            with transaction.atomic():
+                locked = Conversation.objects.select_for_update().filter(id=conversation.id).first()
+                target = ConversationMessage.objects.filter(
+                    pk=target_msg.pk, conversation=locked, role='assistant', is_active=True).first() if locked else None
+                if target is None:
+                    return None, 'Assistant message is unavailable.', 404
+                if QueuedMessage.objects.filter(conversation=locked, status__in=['pending', 'queued', 'processing']).exists():
+                    return None, 'A response is already being generated in this conversation. Please wait a moment.', 409
+                prev_meta = dict(target.metadata or {})
+                user_msg = None
+                if prev_meta.get('user_message_id'):
+                    user_msg = ConversationMessage.objects.filter(
+                        id=prev_meta['user_message_id'], conversation=locked, role='user').first()
+                if not user_msg:
+                    user_msg = (ConversationMessage.objects.filter(
+                        conversation=locked, role='user', created_at__lte=target.created_at)
+                        .order_by('-created_at').first())
+                if not user_msg:
+                    return None, 'Cannot regenerate an initial welcome greeting without a preceding user prompt.', 400
+                target_version = target.updated_at
+                turn_kwargs = {'exclude_message_ids': [target.id]}
+                if locked.session_id:
+                    from apps.ai.turn_contracts import prepare_turn_snapshot
+                    turn_kwargs['turn_snapshot'] = prepare_turn_snapshot(
+                        session_token=locked.session.session_token, conversation_id=locked.id,
+                        message_id=user_msg.id, regeneration_target_id=target.id)
+            from apps.ai.provider_quota import provider_admission
+            with provider_admission(locked, bool(ai_orchestrator.client)) as admission:
+                try:
+                    generated = ai_orchestrator.generate_staged_turn(
+                        locked, user_msg.content, quota_refusal=admission.refusal, **turn_kwargs)
+                except Exception as exc:
+                    logger.error(f"Regenerate failed for message {target_msg.id}: {exc}")
+                    return None, f'Unable to regenerate response: {exc}', 503
+                admission.observe(generated)
+                ai_orchestrator.record_provider_usage(generated)
+            try:
+                with transaction.atomic():
+                    locked = Conversation.objects.select_for_update().get(id=conversation.id)
+                    target = ConversationMessage.objects.select_for_update().filter(
+                        pk=target_msg.pk, conversation=locked, role='assistant', is_active=True).first()
+                    if target is None or target.updated_at != target_version:
+                        return None, 'This response changed while regenerating. Please try again.', 409
+                    if QueuedMessage.objects.filter(conversation=locked, status__in=['queued', 'processing']).exists():
+                        return None, 'A response is already being generated in this conversation. Please wait a moment.', 409
+                    ai_turn = ai_orchestrator.persist_generated_turn(generated, locked, telemetry_recorded=True)
+                    if not ai_turn or ai_turn.get('is_error'):
+                        err_msg = (ai_turn or {}).get('error_message') or 'AI service is temporarily unavailable. Please try again.'
+                        return None, err_msg, 503
+                    seq_num = prev_meta.get('sequence_number') or (user_msg.metadata or {}).get('sequence_number')
+                    new_meta = self._apply_ai_turn_state_and_metadata(
+                        conv=locked, ai_turn=ai_turn, sequence_number=seq_num,
+                        extra_metadata={
+                            'user_message_id': str(user_msg.id),
+                            **({'queued_id': prev_meta['queued_id']} if prev_meta.get('queued_id') else {}),
+                            'regenerated_at': timezone.now().isoformat(),
+                            'regenerate_count': int(prev_meta.get('regenerate_count') or 0) + 1,
+                        })
+                    new_meta.pop('feedback', None)
+                    target.content = ai_turn.get('reply') or target.content
+                    target.metadata = new_meta
+                    target.save(update_fields=['content', 'metadata', 'updated_at'])
+                    return target, None, 200
+            except Exception as exc:
+                logger.error(f"Regenerate failed for message {target_msg.id}: {exc}")
+                return None, f'Unable to regenerate response: {exc}', 503
+        finally:
+            conv_lock.release()
 
     def _regenerate_owned_message(self, conversation: Conversation, target_msg: ConversationMessage):
         """
@@ -714,10 +1040,23 @@ class ConversationQueueService:
         try:
             with transaction.atomic():
                 safe_db_op(lambda: Conversation.objects.filter(id=conversation.id).update(is_processing_turn=True))
+                # STG-10: session-bound regeneration uses the same authorized
+                # snapshot, commit-time revalidation and intent attribution as
+                # queued turns. Legacy session-less rows keep the old inputs.
+                regen_kwargs = {}
+                if conversation.session_id:
+                    from apps.ai.turn_contracts import prepare_turn_snapshot
+                    regen_kwargs['turn_snapshot'] = prepare_turn_snapshot(
+                        session_token=conversation.session.session_token,
+                        conversation_id=conversation.id,
+                        message_id=user_msg.id,
+                        regeneration_target_id=target_msg.id,
+                    )
                 ai_turn = ai_orchestrator.process_turn(
                     conversation,
                     user_msg.content,
                     exclude_message_ids=[target_msg.id],
+                    **regen_kwargs,
                 )
                 if not ai_turn or ai_turn.get('is_error'):
                     err_msg = (ai_turn or {}).get('error_message') or 'AI service is temporarily unavailable. Please try again.'

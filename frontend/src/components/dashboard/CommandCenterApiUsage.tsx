@@ -218,7 +218,7 @@ export const CommandCenterApiUsage: React.FC<CommandCenterApiUsageProps> = ({
               <span>Active Rate Limiting & Safety</span>
             </div>
             <ul className="text-xs text-[#68716D] space-y-1.5 list-disc pl-4">
-              <li><strong>Session Prompt Throttle:</strong> 25 turns per conversation session.</li>
+              <li><strong>Session Prompt Throttle:</strong> {limits['gemini']?.per_session_limit ?? 25} AI generations per consultation session (enforced server-side).</li>
               <li><strong>Kiosk Safeguard:</strong> 60s idle modal auto-clears sensitive state.</li>
               <li><strong>Model Cascade:</strong> Cascades from <code>gemini-3.5-flash-lite</code> on spike.</li>
             </ul>
@@ -227,12 +227,11 @@ export const CommandCenterApiUsage: React.FC<CommandCenterApiUsageProps> = ({
           <div className="border border-[#DDE2DE] rounded-xl p-4 bg-white space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-[#104E49]">
               <Zap className="w-4 h-4 text-[#126D65]" />
-              <span>Budget & Alert Notification</span>
+              <span>Thresholds & Budget</span>
             </div>
             <ul className="text-xs text-[#68716D] space-y-1.5 list-disc pl-4">
-              <li><strong>Warning Alert:</strong> Auto-triggers when quota exceeds 75%.</li>
-              <li><strong>Critical Alert:</strong> Auto-triggers when quota exceeds 90%.</li>
-              <li><strong>Daily Budget:</strong> Active spend auditing with live tracking.</li>
+              <li><strong>Warning / Critical:</strong> {limits['gemini']?.warning_threshold_pct ?? 75}% / {limits['gemini']?.critical_threshold_pct ?? 90}% of quota. Recorded for review; no automatic alerts are sent in this release.</li>
+              <li><strong>Daily Budget (USD):</strong> Recorded only, not enforced. Spend is bounded by the enforced request and token quotas.</li>
             </ul>
           </div>
         </div>

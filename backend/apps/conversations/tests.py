@@ -1,7 +1,7 @@
 import time
 import uuid
 from unittest.mock import patch, MagicMock
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 from apps.visitors.models import Visitor
@@ -107,6 +107,7 @@ class FifoQueueTests(TestCase):
         self.conversation.refresh_from_db()
         self.assertEqual(self.conversation.current_sequence_counter, 3)
 
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     @patch('apps.ai.service.ai_orchestrator.process_turn')
     def test_sequential_fifo_order_execution(self, mock_process):
         processed_sequence = []
@@ -175,6 +176,7 @@ class FifoQueueTests(TestCase):
         self.assertEqual(item.retry_count, 0)
         self.assertEqual(item.error_message, '')
 
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     @patch('apps.ai.service.ai_orchestrator.process_turn')
     def test_independent_conversations_concurrency(self, mock_process):
         conv2 = Conversation.objects.create(
@@ -520,13 +522,14 @@ class ConversationAndContextLifecycleTests(TestCase):
         self.assertEqual(patch_clear.status_code, 200)
         self.assertIsNone(patch_clear.json()['message_feedback']['feedback'])
 
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     def test_regenerate_assistant_message_in_place_and_guards(self):
         """Verify regenerate replaces an assistant response in place, clears stale feedback, and enforces guards."""
         conv = Conversation.objects.create(visitor=self.visitor, session=self.session, title="Regen Test")
         greeting_msg = ConversationMessage.objects.create(
             conversation=conv,
             role='assistant',
-            content='Welcome to CALDIM IntelliSolve AI.',
+            content='Welcome to CAL SmartAssist.',
             metadata={'sequence_number': 1},
         )
         user_msg = ConversationMessage.objects.create(

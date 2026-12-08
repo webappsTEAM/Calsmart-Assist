@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Advanced Dynamic Visualization Orchestrator
+CAL SmartAssist — Advanced Dynamic Visualization Orchestrator
 Transforms conversation context, retrieved product documentation, and discovered
 operational requirements into grounded, multi-tab enterprise solution presentations.
 

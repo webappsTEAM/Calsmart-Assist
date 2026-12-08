@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Solution Presentation Engine
+CAL SmartAssist — Solution Presentation Engine
 Wrapper delegating to VisualizationOrchestrator for grounded, dynamic,
 multi-tab enterprise visual solution presentations:
 - Workflow (flowchart with operations, gates, and exception paths)

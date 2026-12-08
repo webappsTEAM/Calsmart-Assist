@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type {
   ConversationMessage,
   Visitor,
@@ -10,6 +10,7 @@ import type {
   Product,
   MessageAttachment,
   ConversationCompletionResult,
+  ProductScope,
 } from '../../types';
 import { api, formatExactExpiry, formatLocalTimestamp, formatRetentionCountdown } from '../../services/api';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
@@ -17,7 +18,10 @@ import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
 import { RelevantProductsCard } from './RelevantProductsCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ProductIntroduction } from './ProductIntroduction';
 import { useVoice } from './useVoice';
+import { AutoSpeakOffer, MicButton, VoiceOptions, VoiceRecordingBar } from './VoiceComposer';
+import { useAutoSpeak } from './autoSpeak';
 import { EditContextModal } from './EditContextModal';
 import { ImplementationPlanModal } from './ImplementationPlanModal';
 import { ArchitectureModal } from './ArchitectureModal';
@@ -46,7 +50,6 @@ import {
   Sparkles,
   Eye,
   Trash2,
-  Mic,
   Clock,
   AlertCircle,
   Bell,
@@ -79,6 +82,7 @@ import {
   UserPlus,
   CheckCircle2,
   ShieldCheck,
+  ArrowLeft,
 } from 'lucide-react';
 
 interface ConsultationChatProps {
@@ -93,6 +97,8 @@ interface ConsultationChatProps {
   onSelectTab?: (tab: 'showcase' | 'consultation' | 'dashboard' | 'knowledge') => void;
   onConversationChange?: (newConversationId: string) => void;
   onVisitorUpdated?: (updatedVisitor: Visitor) => void;
+  /** Id of a just-created product introduction; spoken once if auto-speak is on. */
+  productIntroId?: string;
 }
 
 const deduplicateMessages = (msgList: ConversationMessage[]): ConversationMessage[] => {
@@ -173,12 +179,11 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 function buildFormattedShareSummary(
   message: ConversationMessage,
   consultationState: ConsultationState | null,
-  visitor: Visitor
+  visitor: Visitor,
+  eventName = '',
 ): string {
-  const sections: string[] = [
-    'CALDIM IntelliSolve AI — Consultation Summary',
-    'Event: PSG Alumni Expo 2026',
-  ];
+  const sections: string[] = ['CAL SmartAssist — Consultation Summary'];
+  if (eventName) sections.push(`Event: ${eventName}`);
   const focus = consultationState?.current_focus || consultationState?.discovered_industry;
   if (visitor.company_name || focus) {
     const metaLine = [visitor.company_name, focus].filter(Boolean).join(' • ');
@@ -203,12 +208,13 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   conversationId: initialConversationId,
   initialGreeting,
   expoName = 'CALDIM Exhibition',
-  brandName = 'CALDIM IntelliSolve AI',
+  brandName = 'CAL SmartAssist',
   onResetSession,
   onForceLogoutAfterErasure,
   onSelectTab,
   onConversationChange,
   onVisitorUpdated,
+  productIntroId,
 }) => {
   const [activeConversationId, setActiveConversationId] = useState(initialConversationId);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
@@ -281,15 +287,19 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   } | null>(null);
   const actionNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceDraftRef = useRef(false);
-  const autoReplyTargetRef = useRef<{ conversation: string; userId: string } | null>(null);
-  const [autoVoice, setAutoVoice] = useState(false);
-  const autoVoiceRef = useRef(false);
-  autoVoiceRef.current = autoVoice;
-  useEffect(() => { setAutoVoice(false); }, [session.session_token]);
-  const voice = useVoice(session.session_token || '', activeConversationId, (text) => {
-    voiceDraftRef.current = true;
-    setInputText(previous => previous ? `${previous} ${text}` : text);
+  // Dictation writes into the real chat input; the hook never overwrites the user's own edits.
+  const inputTextRef = useRef('');
+  useLayoutEffect(() => { inputTextRef.current = inputText; }, [inputText]);
+  const voice = useVoice(session.session_token || '', activeConversationId, {
+    get: () => inputTextRef.current,
+    set: (value) => { voiceDraftRef.current = true; inputTextRef.current = value; setInputText(value); },
   });
+  useEffect(() => {
+    const area = textareaRef.current;
+    if (!area) return;
+    area.style.height = 'auto';
+    area.style.height = `${Math.min(area.scrollHeight, 128)}px`;
+  }, [inputText]);
 
   // Speech recognition
 
@@ -307,19 +317,36 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   const submittingRef = useRef(false);
 
   useEffect(() => () => {
-    autoReplyTargetRef.current = null;
     voiceDraftRef.current = false;
   }, [activeConversationId]);
 
+  // Session-level "Automatically speak responses" (consented, keyed by message id).
+  const autoSpeak = useAutoSpeak(session.session_token || '', activeConversationId, messages, voice);
+  const autoSpeakRef = useRef(autoSpeak);
+  autoSpeakRef.current = autoSpeak;
+  // Unmount (logout, leaving the chat) never leaves audio playing.
+  const stopPlaybackRef = useRef(voice.stopPlayback);
+  stopPlaybackRef.current = voice.stopPlayback;
+  useEffect(() => () => { stopPlaybackRef.current(); }, []);
+  const allowSpeakOnce = autoSpeak.allowOnce;
+  useEffect(() => { if (productIntroId) allowSpeakOnce(productIntroId); }, [productIntroId, allowSpeakOnce]);
+
+  // Product-specific chat scope: authoritative from the backend conversation record.
+  const [conversationProduct, setConversationProduct] = useState<ProductScope | null>(null);
+  const [productError, setProductError] = useState('');
+  const [closingMessage, setClosingMessage] = useState('');
+  const [farewell, setFarewell] = useState('');
   useEffect(() => {
-    const target = autoReplyTargetRef.current;
-    if (!target || !autoVoice || target.conversation !== activeConversationId) return;
-    const reply = messages.find(m => m.role === 'assistant' && m.user_message_id === target.userId);
-    if (reply) {
-      autoReplyTargetRef.current = null;
-      if (!reply.is_error && !reply.metadata?.is_error) voice.autoPlay(reply.id);
-    }
-  }, [messages, activeConversationId, autoVoice, voice]);
+    let cancelled = false;
+    setConversationProduct(null);
+    api.getConversationDetail(activeConversationId)
+      .then((detail) => { if (!cancelled) setConversationProduct(detail?.product || null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeConversationId]);
+  useEffect(() => {
+    api.getActiveAccessMode().then((m) => setClosingMessage(m?.closing_message || '')).catch(() => {});
+  }, []);
 
   // Load approved product catalog once for structured recommendations
   useEffect(() => {
@@ -493,8 +520,8 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           const greetingText =
             initialGreeting ||
             (isAnonVisitor
-              ? "Hi there! Welcome to CALDIM IntelliSolve AI. Feel free to ask anything—I'm happy to help you explore our platforms, bounce around ideas, or answer any questions."
-              : `Hi ${visitor.full_name}! Welcome to CALDIM IntelliSolve AI. Feel free to share what you're curious about or working on today.`);
+              ? "Hi there! Welcome to CAL SmartAssist. Feel free to ask anything—I'm happy to help you explore our platforms, bounce around ideas, or answer any questions."
+              : `Hi ${visitor.full_name}! Welcome to CAL SmartAssist. Feel free to share what you're curious about or working on today.`);
           const initialBotMsg: ConversationMessage = {
             id: `initial-${convId}`,
             role: 'assistant',
@@ -505,6 +532,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           combinedMsgs = [initialBotMsg];
         }
 
+        autoSpeakRef.current.baseline(convId, combinedMsgs);
         setMessages(combinedMsgs);
         setConsultationState(st || null);
         setAttachedDocuments(docs || []);
@@ -582,9 +610,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleSelectConversation = (newId: string) => {
     if (newId === activeConversationId) return;
-    autoVoiceRef.current = false; autoReplyTargetRef.current = null;
     voice.cancel(); voice.stopPlayback();
-    autoReplyTargetRef.current = null;
     voiceDraftRef.current = false;
     setMessages([]);
     setConsultationState(null);
@@ -602,7 +628,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleNewChat = async () => {
     voice.cancel(); voice.stopPlayback();
-    autoReplyTargetRef.current = null;
     voiceDraftRef.current = false;
     try {
       setLoading(true);
@@ -630,6 +655,58 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     }
   };
 
+  const scopedProduct: ProductScope | null =
+    conversationProduct || messages.find((m) => m.product_scope)?.product_scope || null;
+
+  /** Opens (or resumes) a product chat; never changes the product of the current conversation. */
+  const handleOpenProductChat = async (productId: string) => {
+    voice.cancel(); voice.stopPlayback();
+    setProductError('');
+    try {
+      const res = await api.openProductChat(productId);
+      if (!res.resumed && res.initial_message?.id) autoSpeak.allowOnce(res.initial_message.id);
+      setSidebarRefreshKey((k) => k + 1);
+      if (res.conversation_id !== activeConversationId) handleSelectConversation(res.conversation_id);
+    } catch (err) {
+      setProductError(err instanceof Error ? err.message : 'This product chat is not available right now.');
+    }
+  };
+
+  /** Returns from a product chat to the visitor's general consultation. */
+  const handleBackToConsultation = async () => {
+    voice.cancel(); voice.stopPlayback();
+    try {
+      const list = await api.getConversations({ page_size: 30 });
+      const general = (list?.results || []).find((c) => !c.product && c.status === 'active');
+      if (general) { handleSelectConversation(general.id); return; }
+    } catch { /* fall through to a new consultation */ }
+    await handleNewChat();
+  };
+
+  const handleCloseProductChat = () => {
+    voice.cancel(); voice.stopPlayback();
+    if (onSelectTab) onSelectTab('showcase');
+    else void handleBackToConsultation();
+  };
+
+  /** Explicit finish: speak the event closing message once (bounded), then end the session. */
+  const [finishing, setFinishing] = useState(false);
+  const handleFinishConsultation = async () => {
+    if (finishing) return;
+    setFinishing(true);
+    voice.cancel(); voice.stopPlayback();
+    try {
+      if (closingMessage) {
+        setFarewell(closingMessage);
+        if (autoSpeak.enabled) await autoSpeak.speakClosing(closingMessage);
+      }
+    } finally {
+      voice.stopPlayback();
+      setFinishing(false);
+      onResetSession();
+    }
+  };
+
   const handleSendMessage = async (
     textToSend?: string,
     options?: { originatingMessageId?: string; selectedSuggestion?: string }
@@ -642,7 +719,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
     submittingRef.current = true;
     const conversationId = activeConversationId;
     const idempotencyKey = crypto.randomUUID();
-    const shouldAutoSpeak = autoVoice && voice.enabled && textToSend === undefined && voiceDraftRef.current;
     if (textToSend === undefined) voiceDraftRef.current = false;
 
     const finalText =
@@ -703,7 +779,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
       if (res.status === 201 && res.data?.id) {
         const assistantReply: ConversationMessage = res.data;
-        if (shouldAutoSpeak && autoVoiceRef.current && assistantReply.queue_status !== 'failed' && !assistantReply.is_error && !assistantReply.metadata?.is_error) voice.autoPlay(assistantReply.id);
         setMessages((prev) => {
           const updated = prev.map((m) =>
             m.id === tempId
@@ -727,7 +802,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
         pollQueueStatus(conversationId);
       } else if (res.status === 202) {
         const queuedInfo = res.data;
-        if (shouldAutoSpeak && autoVoiceRef.current && queuedInfo.user_message?.id) autoReplyTargetRef.current = { conversation: conversationId, userId: queuedInfo.user_message.id };
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id === tempId) {
@@ -935,7 +1009,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   };
 
   const handleShareCopySummary = async (message: ConversationMessage) => {
-    const summary = buildFormattedShareSummary(message, consultationState, visitor);
+    const summary = buildFormattedShareSummary(message, consultationState, visitor, expoName);
     const ok = await copyTextToClipboard(summary);
     if (ok) {
       markMessageShared(message.id, 'Share summary copied');
@@ -945,9 +1019,9 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
   };
 
   const handleShareEmail = (message: ConversationMessage) => {
-    const summary = buildFormattedShareSummary(message, consultationState, visitor);
+    const summary = buildFormattedShareSummary(message, consultationState, visitor, expoName);
     const subject = encodeURIComponent(
-      `CALDIM IntelliSolve AI — ${consultationState?.current_focus || 'Consultation Summary'}`
+      `CAL SmartAssist — ${consultationState?.current_focus || 'Consultation Summary'}`
     );
     const truncatedBody =
       summary.length > 1600 ? `${summary.slice(0, 1597)}...` : summary;
@@ -959,7 +1033,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleShareDownload = (message: ConversationMessage) => {
     try {
-      const summary = buildFormattedShareSummary(message, consultationState, visitor);
+      const summary = buildFormattedShareSummary(message, consultationState, visitor, expoName);
       const blob = new Blob([summary], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -980,10 +1054,10 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
       await handleShareCopySummary(message);
       return;
     }
-    const shareText = buildFormattedShareSummary(message, consultationState, visitor);
+    const shareText = buildFormattedShareSummary(message, consultationState, visitor, expoName);
     try {
       await navigator.share({
-        title: 'CALDIM IntelliSolve AI Recommendation',
+        title: 'CAL SmartAssist Recommendation',
         text: shareText,
       });
       markMessageShared(message.id, 'Shared via device');
@@ -1041,7 +1115,6 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
   const handleResetAll = () => {
     clearAttachmentMediaCache();
-    autoVoiceRef.current = false; autoReplyTargetRef.current = null;
     voice.cancel(); voice.stopPlayback();
     onResetSession();
   };
@@ -1109,7 +1182,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
           <div className="hidden sm:flex flex-col min-w-0">
             <h1 className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
-              {brandName.replace(/^CALDIM\s+/i, '') || 'IntelliSolve AI'}
+              {brandName.replace(/^CALDIM\s+/i, '') || 'CAL SmartAssist'}
             </h1>
             <p className="text-[10.5px] sm:text-[11px] text-white/75 leading-tight truncate">
               Industrial Technology &amp; Operations Advisor
@@ -1406,6 +1479,29 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
 
         {/* Central Chat Area */}
         <main className="flex-1 flex flex-col h-full overflow-hidden min-w-0 relative bg-[#F6F8F6]">
+          {scopedProduct && (
+            <div role="region" aria-label="Product chat" className="shrink-0 border-b border-[#DDE2DE] bg-white px-4 sm:px-6 lg:px-8 py-2">
+              <div className="max-w-4xl xl:max-w-5xl mx-auto flex items-center gap-2.5">
+                <button type="button" onClick={() => { void handleBackToConsultation(); }} aria-label="Back to general consultation"
+                  className="min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C4E] hover:bg-[#EDF5F1] cursor-pointer">
+                  <ArrowLeft className="w-4 h-4" /><span className="hidden sm:inline">Consultation</span>
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="text-sm font-bold text-[#141816] truncate" data-testid="product-chat-name">{scopedProduct.name}</h2>
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-[#EDF5F1] text-[#0F5C4E] text-[10px] font-semibold uppercase tracking-wide">Product chat</span>
+                  </div>
+                  <p className="text-[11px] text-[#5E6864] truncate">
+                    {scopedProduct.category ? `${scopedProduct.category} · ` : ''}Focused on {scopedProduct.name} only
+                  </p>
+                </div>
+                <button type="button" onClick={handleCloseProductChat} aria-label="Close product chat"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#4E5A54] hover:bg-[#F3F6F3] cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
           {/* Scrollable Message Stream */}
           <div
             ref={scrollContainerRef}
@@ -1415,7 +1511,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
             <div className="max-w-4xl xl:max-w-5xl mx-auto w-full space-y-5">
               {/* Welcome Hero Strip */}
               <section
-                aria-label="CALDIM IntelliSolve AI Welcome Banner"
+                aria-label="CAL SmartAssist Welcome Banner"
                 className="rounded-xl border border-[#DCE5DF] bg-gradient-to-r from-white via-[#F4FAF6] to-[#EAF5EE] overflow-hidden shadow-2xs"
               >
                 <div className="flex flex-col sm:flex-row items-stretch justify-between">
@@ -1429,7 +1525,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                     </div>
                     <div className="min-w-0">
                       <h2 className="text-base sm:text-lg font-bold text-[#0B2D22] tracking-tight">
-                        Welcome to CALDIM IntelliSolve AI
+                        Welcome to CAL SmartAssist
                       </h2>
                       <p className="text-xs sm:text-[13px] font-semibold text-[#126D65] mt-0.5">
                         Your Industrial AI Assistant
@@ -1460,7 +1556,8 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   m.id.startsWith('initial-') ||
                   Boolean(m.is_initial_greeting || m.metadata?.is_initial_greeting) ||
                   (!isUser && idx === 0 && !hasPrecedingUser);
-                const isPersistedMsg = !isInitialGreeting && !m.id.startsWith('temp-');
+                const isProductIntro = Boolean(m.is_product_introduction || m.metadata?.is_product_introduction);
+                const isPersistedMsg = (!isInitialGreeting || isProductIntro) && !m.id.startsWith('temp-');
                 const isErrorMsg = Boolean(m.is_error || m.metadata?.is_error);
                 const canFeedback = isPersistedMsg && !isErrorMsg;
                 const canRegenerate = isPersistedMsg && hasPrecedingUser;
@@ -1474,7 +1571,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   .map(normalizeAttachmentToDocument);
 
                 const followUpChips =
-                  !isUser && !isInitialGreeting && !isErrorMsg && Array.isArray(m.quick_replies) && m.quick_replies.length > 0
+                  !isUser && (!isInitialGreeting || isProductIntro) && !isErrorMsg && Array.isArray(m.quick_replies) && m.quick_replies.length > 0
                     ? Array.from(new Set(m.quick_replies.map((q) => String(q || '').trim()).filter(Boolean))).slice(0, 5)
                     : [];
 
@@ -1564,16 +1661,39 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                             </div>
                           ) : (
                             <>
-                              <MarkdownRenderer content={m.content} />
-                              {voice.enabled && isPersistedMsg && !isErrorMsg && (
+                              {m.product_introduction?.sections?.length
+                                ? <ProductIntroduction intro={m.product_introduction} />
+                                : <MarkdownRenderer content={m.content} />}
+                              {voice.enabled && !voice.serverSpeech && isPersistedMsg && !isErrorMsg && !voice.fallbackConsent && (
+                                <p className="text-xs text-[#68716D]" role="note">
+                                  Server speech is not available.{voice.fallbackAvailable ? ' To listen, allow browser speech services in Voice options.' : ''}
+                                </p>
+                              )}
+                              {voice.enabled && voice.serverSpeech && isPersistedMsg && !isErrorMsg && (
                                 <div className="flex gap-2 text-xs" aria-label="Voice playback controls">
-                                  <button type="button" onClick={() => voice.play(m.id)} disabled={Boolean(voice.loading)} className="text-[#126D65] underline">
+                                  <button type="button" onClick={() => voice.play(m.id, m.speech_text || m.content)} disabled={Boolean(voice.loading)} className="text-[#126D65] underline">
                                     {voice.loading === m.id ? 'Preparing audio…' : voice.playing === m.id && !voice.browserPlaying ? (voice.paused ? 'Resume' : 'Pause') : 'Speak'}
                                   </button>
                                   {(voice.playing === m.id || voice.loading === m.id) && <button type="button" onClick={() => { voice.cancel(); voice.stopPlayback(); }} className="text-[#126D65] underline">Stop</button>}
+                                  {voice.playing === m.id && !voice.browserPlaying && <button type="button" onClick={() => { voice.stopPlayback(); void voice.play(m.id, m.speech_text || m.content); }} className="text-[#126D65] underline">Replay</button>}
                                 </div>
                               )}
-                              {voice.fallbackAvailable && voice.fallbackConsent && isPersistedMsg && !isErrorMsg && <button type="button" className="text-xs text-[#126D65] underline" onClick={() => voice.browserPlaying && voice.playing === m.id ? voice.stopPlayback() : voice.browserSpeak(m.id, m.content)}>{voice.browserPlaying && voice.playing === m.id ? 'Stop browser speech' : 'Speak with browser'}</button>}
+                              {voice.fallbackAvailable && voice.fallbackConsent && isPersistedMsg && !isErrorMsg && (
+                                <div className="flex gap-2 text-xs" aria-label="Browser speech controls">
+                                  <button type="button" className="text-[#126D65] underline" onClick={() => voice.browserPlaying && voice.playing === m.id ? voice.stopPlayback() : voice.browserSpeak(m.id, m.speech_text || m.content)}>{voice.browserPlaying && voice.playing === m.id ? 'Stop browser speech' : 'Speak with browser'}</button>
+                                  {voice.browserPlaying && voice.playing === m.id && <button type="button" className="text-[#126D65] underline" onClick={() => voice.paused ? voice.resumePlayback() : voice.pausePlayback()}>{voice.paused ? 'Resume' : 'Pause'}</button>}
+                                  {voice.browserPlaying && voice.playing === m.id && <button type="button" className="text-[#126D65] underline" onClick={() => voice.browserSpeak(m.id, m.speech_text || m.content)}>Replay</button>}
+                                  {m.speech_text && m.speech_text.trim() !== (m.content || '').trim() && !(voice.browserPlaying && voice.playing === m.id) && (
+                                    <button type="button" className="text-[#126D65] underline" onClick={() => voice.browserSpeak(m.id, m.content)}>Listen to full answer</button>
+                                  )}
+                                </div>
+                              )}
+                              {m.product_switch && (
+                                <button type="button" onClick={() => { void handleOpenProductChat(m.product_switch!.id); }}
+                                  className="mt-1 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#0F5C4E]/40 bg-[#EDF5F1] text-xs font-semibold text-[#0B5546] cursor-pointer">
+                                  Open {m.product_switch.name} chat
+                                </button>
+                              )}
 
                               {/* Error Recovery */}
                               {isErrorMsg && (
@@ -2020,7 +2140,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   <div className="bg-white border border-[#DDE2DE] rounded-xl px-4 py-3 shadow-2xs flex items-center gap-2.5 text-xs text-[#4E5A54]">
                     <Loader2 className="w-4 h-4 animate-spin text-[#0B3D2E]" />
                     <span className="font-medium text-[#191D1B]">
-                      CALDIM IntelliSolve AI is preparing recommendations...
+                      CAL SmartAssist is preparing recommendations...
                     </span>
                   </div>
                 </div>
@@ -2123,7 +2243,8 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => { autoVoiceRef.current = false; autoReplyTargetRef.current = null; voice.cancel(); voice.stopPlayback(); onResetSession(); }}
+                      onClick={() => { void handleFinishConsultation(); }}
+                      disabled={finishing}
                       className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#0B3D2E] hover:bg-[#0D4A38] text-white text-xs font-semibold cursor-pointer"
                     >
                       Finish Consultation
@@ -2174,9 +2295,15 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
           <div className="border-t border-[#DDE2DE] bg-white px-4 sm:px-6 lg:px-8 py-3 shrink-0 z-20">
             <div className="max-w-4xl xl:max-w-5xl mx-auto w-full space-y-2.5">
               {/* Error / Status Alerts */}
-              {voice.enabled && <p className="text-xs text-[#68716D]">Voice recordings are sent to Groq for transcription; spoken replies use Google Cloud. Avoid confidential details in shared spaces.</p>}
-              {voice.enabled && <label className="text-xs text-[#68716D] flex items-center gap-2"><input type="checkbox" checked={autoVoice} onChange={e => { autoVoiceRef.current = e.target.checked; setAutoVoice(e.target.checked); if (!e.target.checked) { autoReplyTargetRef.current = null; voice.stopPlayback(); } }} />Automatically speak replies to voice messages</label>}
-              {voice.fallbackAvailable && <label className="text-xs text-[#68716D] flex items-center gap-2"><input type="checkbox" checked={voice.fallbackConsent} onChange={e => { voice.cancel(); voice.stopPlayback(); voice.setFallbackConsent(e.target.checked); }} />Allow browser speech services for this session; audio may be sent to your browser provider.</label>}
+              <AutoSpeakOffer autoSpeak={autoSpeak} />
+              {farewell && <p role="status" className="px-3.5 py-2 rounded-lg bg-[#EDF5F1] border border-[#CFE3D8] text-xs text-[#0B3D2E]">{farewell}</p>}
+              {productError && (
+                <div role="alert" className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+                  <span>{productError}</span>
+                  <button type="button" onClick={() => setProductError('')} className="underline cursor-pointer">Dismiss</button>
+                </div>
+              )}
+              <VoiceRecordingBar voice={voice} />
               {(uploadError || voice.error) && (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -2436,24 +2563,8 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                   className="flex-1 bg-transparent text-xs sm:text-sm text-[#191D1B] placeholder-[#7B8480] outline-none resize-none max-h-32 min-h-[44px] leading-relaxed px-1.5 py-2.5"
                 />
 
-                {(voice.enabled || (voice.fallbackAvailable && voice.fallbackConsent)) && <select aria-label="Voice language" title="Select the voice language" value={voice.language} onChange={e => voice.setLanguage(e.target.value)} disabled={voice.state !== 'idle'} className="max-w-20 text-xs bg-transparent">
-                  <option value="auto">Auto</option><option value="en">English</option><option value="ta">Tamil</option><option value="hi">Hindi</option>
-                </select>}
-                {voice.state !== 'idle' && <span role="status" className="text-xs text-[#126D65]">{voice.state === 'recording' ? `${voice.seconds}s` : voice.state === 'permission' ? 'Permission…' : 'Transcribing…'}</span>}
-                {voice.state === 'recording' && <span aria-label="Microphone audio level" className="w-8 h-2 bg-[#E5F4EC] rounded"><span className="block h-full bg-[#126D65] rounded" style={{ width: `${voice.level * 100}%` }} /></span>}
-                {voice.state !== 'idle' && <button type="button" onClick={voice.cancel} className="text-xs text-rose-700">Cancel</button>}
-                {voice.fallbackAvailable && voice.fallbackConsent && voice.state === 'idle' && <button type="button" onClick={voice.browserStart} className="text-xs text-[#126D65] underline">Browser mic</button>}
-                {voice.fallbackAvailable && voice.fallbackConsent && !voice.enabled && voice.state === 'recording' && <button type="button" onClick={voice.browserStop} className="text-xs text-[#126D65] underline">Stop mic</button>}
-                <button
-                  type="button"
-                  onClick={voice.state === 'recording' ? voice.stop : voice.start}
-                  disabled={!voice.enabled || (voice.state !== 'idle' && voice.state !== 'recording')}
-                  aria-label={voice.state === 'recording' ? 'Stop recording' : 'Voice input'}
-                  title={voice.enabled ? 'Voice input' : 'Voice input unavailable'}
-                  className="w-11 h-11 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 text-[#545E59] hover:bg-[#EAF2EC]"
-                >
-                  <Mic className="w-4 h-4" />
-                </button>
+                <VoiceOptions voice={voice} autoSpeak={autoSpeak} />
+                <MicButton voice={voice} />
 
                 {/* Primary Send Button */}
                 <button

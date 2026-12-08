@@ -196,3 +196,345 @@ Final-tree verification from `backend`:
 - 20-label focused suite (`python manage.py test apps.ai.test_financial_adapters apps.ai.test_financial_provenance apps.ai.test_visual_grounding apps.ai.test_visual_comparison_planning apps.ai.test_visualization_engine apps.ai.test_intent_planning apps.ai.test_capability_validation apps.ai.test_recommendation_planning apps.ai.test_consultation_planning apps.ai.test_validation_persistence apps.ai.tests apps.ai.test_p0_visitor_intelligence apps.ai.test_turn_contracts apps.consultations.test_discovery_planning apps.conversations.tests.FifoQueueTests apps.conversations.test_queue_fencing apps.conversations.test_session_closure_race apps.conversations.test_atomic_attempts apps.conversations.test_regeneration_atomicity apps.notifications.tests`): exited `0` on SQLite (200 discovered, 193 passed, 0 failed, 7 PostgreSQL-only skipped) and exited `0` on isolated PostgreSQL 16 (200 discovered, 200 passed, 0 failed, 0 skipped).
 - `python manage.py check` and `python manage.py makemigrations --check --dry-run`: both exited `0`; no migration was added.
 - STG-02A, STG-02B, DATA-01, and ARCH-01 remain NOT ACCEPTED; voice remains disabled by default; production remains NO-GO. No STG-05 work was started.
+
+## STG-05 through STG-13 continuation (2026-12-06)
+
+`docs/CALSMART_FINAL_MASTER_SPECIFICATION.md` does not exist in this repository. Requirements were taken from this tracker, `CALSMART_STG_04_SPECIFICATION.md` and the owner's continuation instructions. The resume point is recorded in `CALSMART_IMPLEMENTATION_CONTINUATION.md`. Base: `master` `9954a1f`; all changes are uncommitted.
+
+**STG-05 — ACCEPTED (queue metadata, roadmap and title planner).** `apps/ai/queue_metadata_planning.py`: `prepare_queue_metadata_input` performs the reads. `plan_queue_metadata` performs no queries and returns a frozen `QueueMetadataProposal` (metadata, optional roadmap replacement, optional title and topic). `apply_queue_metadata_proposal` checks the conversation and applies in a transaction. `queue_service._apply_ai_turn_state_and_metadata` is now a prepare → plan → apply wrapper, and the inline queue title logic moved into the planner (`update_title=True` for queued turns, `False` for regeneration). The default-title rule is shared with `_persist_generated_turn` through `is_default_title`. Only an allow-list of AI-turn keys is copied into the plan. Tests: `apps.ai.test_queue_metadata_planning` (12), covering zero-query immutable planning, legacy metadata rules, invalid-cost chart suppression, state fallbacks, roadmap replacement rules, title rules and truncation, regeneration not retitling, application, authorization, rollback, and real queue and regeneration integration.
+
+**STG-06/07 — ACCEPTED (complete result and write-free generation).** `AIOrchestrator.process_turn` is now `persist_generated_turn(generate_staged_turn(...))`. `generate_staged_turn` performs classification, retrieval, prompt building, the provider call, validation and controlled rendering with reads only, and returns the frozen `apps/ai/staged_generation.py::GeneratedTurn`. That carrier holds the validated response or error payload, provider usage events, intent and visitor-intent classification, the original visitor category, prior context, domain ledger and facts, retrieved knowledge and sources, the approved catalog, the snapshot, and a deferred direct-call user message. All authoritative mutations are computed inside persistence from this carrier by the STG-01..05 planners: intent and audit, visualization and financial, consultation, recommendation, discovery, metadata, roadmap and title. Provider telemetry is no longer written during generation. Tests: `apps.ai.test_staged_generation` t01–t09 assert zero INSERT/UPDATE/DELETE statements during snapshot, direct, offline and provider-failure generation. They also cover immutability, completeness, persistence of telemetry/intent/audit/state, rejection of a mismatched conversation, error results without business writes, closed sessions, and composition.
+
+**STG-08 — ACCEPTED (coordinated commit-time revalidation).** `revalidate_snapshot_for_commit` runs inside the commit transaction after the session-row lock. It rejects a different conversation or visitor and an inactive originating message (`StaleTurn`, cancelled). It locks the snapshot's eligible document rows so retention/deletion waits for the commit (`StaleAttachment`, reported to the visitor and not retried). It then takes the shared visitor coordination lock and the consultation row lock, re-prepares the snapshot from current state and requires an identical fingerprint. The fingerprint covers session, conversation, visitor, consultation, current message, history, attachments, discovery fields, intent records, identities, consents and regeneration target; any difference raises `StaleContext`, and the queue retries the turn from a fresh snapshot within `max_retries`. Coordination protocol: `apps/visitors/coordination.py`. `record_consent_change` and every existing-visitor identity writer in `apps/visitors/views.py` and `apps/expo/services.py` perform their write while holding the same visitor-row lock, so a write either precedes the re-snapshot (detected) or follows the commit. Lock order is item → session → visitor → consultation/documents, matching `EndSessionView`'s session → visitor order. Tests: t10–t13 (attachment expiring mid-generation, deactivated message, valid commit, real queue reporting attachment loss without retry) and t16–t21 (visitor, consent, identity and consultation writes rejected; unchanged context commits; real queue retries a consent race to one consistent result with both provider calls accounted for). `PostgreSQLCoordinationLockTests` proves on PostgreSQL that a consent writer blocks on the commit's coordination lock. Limits: writers that create a brand-new visitor need no coordination. Previous-answer feedback edits during generation also change the fingerprint and cause a conservative retry, which costs an extra provider call. Staff edits of other visitors are unaffected.
+
+**STG-09 — ACCEPTED (atomic persistence).** In leased mode, one fenced transaction (`queue_service._commit_generated`) contains every authoritative turn mutation: intent record, visitor and conversation intent, audit, visualization, financial, consultation, recommendation, discovery, identity and consent from discovery, title, roadmap, assistant message and metadata, and queue completion. A search of the persistence path found no `on_commit`, thread or alternate-connection writes. Provider usage is deliberately outside this boundary. The optional visualization savepoint is retained by design. Evidence: `test_atomic_attempts`, `test_l05`, `test_p06`, and the STG-08 rejection tests (nothing persists after a rejected commit).
+
+**STG-10 — ACCEPTED (path parity).** Queued turns, regeneration and direct calls all use generate → revalidate → persist; there are no other production callers of `process_turn`. Session-bound regeneration prepares an authorized snapshot bound to its target, so intent attribution uses the regenerated turn's own message rather than the latest one (`t14`). Closure during regeneration commits nothing (`t15`). Leased regeneration validates in a short transaction, generates with no transaction, and commits only if the target's `updated_at` is unchanged and no turn is in flight. A stale regeneration therefore cannot overwrite a newer answer (`test_l09`). Legacy session-less rows keep legacy inputs.
+
+**STG-11/12 — ACCEPTED (renewable leases and complete stale-worker fencing).** `QUEUE_EXECUTION_MODE='leased'` is now the default; `'locked'` keeps the legacy single-transaction path as a rollback mode. Migration `conversations.0005_queuedmessage_lease_fencing` adds `lease_token`, `fencing_generation` and `heartbeat_at`; it is additive with defaults or nullable columns. The design:
+- `claim_head` claims the FIFO head in a short transaction through a conditional `UPDATE` evaluated with database `NOW()`. That `UPDATE` covers pending/queued, expired-lease, retry-due and orphaned rows, issues a random token, increments the generation and sets lease expiry to `NOW() + QUEUE_LEASE_SECONDS`.
+- Generation runs with no open transaction or row lock. `_LeaseHeartbeat` renews from its own thread and connection in autocommit, so renewal is independently visible; a forged or expired claim cannot renew.
+- Provider usage is committed by `record_provider_usage` in its own transaction before the business commit.
+- `fence` locks the item row and requires the token, generation, `processing` status and an unexpired database-time lease before any authoritative write. `LeaseLost` makes the worker write nothing and stop.
+- The in-process mutex is not used in leased mode, so a stalled local thread cannot block recovery of its own expired lease.
+
+Tests: `apps.conversations.test_queue_leases` L01–L09 run on both databases and cover FIFO, token and generation, fence rejection of expired/stolen/completed claims, a stale worker unable to overwrite the newer result, usage surviving failed business persistence, database-time renewal ownership, expired-worker recovery, lease lost during generation, and stale regeneration. PostgreSQL P01–P07 cover generation outside any transaction with the conversation row lockable by another connection, the later enqueue while the provider is blocked, independently visible heartbeat keeping a 2 s lease alive for 3 s, a crashed worker leaving no writes and being recovered, a stalled worker losing its lease while the replacement's result stands and both executions' usage is recorded, and session closure during generation (business writes and fallback suppressed). Legacy-semantics tests that mock the old `process_turn` seam are pinned to `QUEUE_EXECUTION_MODE='locked'` with unchanged assertions; they remain rollback-mode coverage.
+
+**STG-13 — ACCEPTED (queue performance, synthetic).** `test_p02` on PostgreSQL 16: while a mocked provider was blocked for the first turn, a same-conversation enqueue completed in 9.3–17.0 ms across three runs (assertion < 500 ms), against the historical locked-mode baseline of 1,587 ms. A competing worker returned immediately, and logical FIFO order (sequence 1 then 2, replies in order) was preserved. This is a local synthetic measurement, not a production load test.
+
+**Safety fix.** `config/settings.py` now ignores `GEMINI_API_KEY` under `manage.py test`. The local `.env` contains a live key, and any unpatched test path could otherwise spend live quota. No log from this session shows a successful live provider call.
+
+**Retention fix (item 7).** The operations runbook documents `cleanup_expired_documents --dry-run`, but the command rejected the flag. It now reports eligible documents without deleting (`apps.uploads.test_cleanup_command`). Retention defaults to 120 h (5 days) through `RetentionPolicyConfig`, and cleanup is scheduled by `run_background_worker`.
+
+**Not accepted / external blockers (unchanged by this continuation unless stated):**
+- STG-02A/STG-02B (product capability grounding; customer-visible narrative and report grounding): NOT ACCEPTED, production blocker. Free-form general-intent replies and report prose are not provably grounded. No heuristic was added that would claim otherwise.
+- DATA-01: NOT READY. It needs administrator review of the 56 local capability records (`CALSMART_PRODUCT_CAPABILITY_EVIDENCE_REVIEW.md`); this is an owner dependency.
+- Authentication/security closure: PARTIAL. No full closure audit was performed in this continuation.
+- Multi-conversation reports and email dispatch: PARTIAL. Existing tests use the in-memory backend; real email was not sent (prohibited).
+- Voice lifecycle and quota: PARTIAL and disabled by default. It needs approved providers, physical devices and owner UAT.
+- Browser: Chromium desktop, Chromium mobile and Firefox pass (Firefox with the documented test-only sandbox variable). WebKit fails to launch on this Windows host, an environment blocker.
+- Deployment: staging HTTPS/headers, load test, rollback rehearsal and owner approval require external access. The leased-mode rollout needs all workers upgraded together; `QUEUE_EXECUTION_MODE=locked` is the rollback.
+- ARCH-01: the staged/lease architecture items (STG-05..13) are accepted. Overall release acceptance remains blocked by the items above, so **production remains NO-GO**.
+
+*(Superseded in part by the final implementation closure below: STG-02A/02B, reports/email, retention, auth/security targeted closure, quota and voice-defaults status changed.)*
+
+## Final implementation closure (2026-12-06)
+
+Base `master` `9954a1f`; every change remains uncommitted. Nothing was committed, pushed, merged or deployed. No live provider was called, and no real email was sent. Voice stays disabled by default.
+
+### 1. Architecture acceptance matrix (STG-05..13)
+
+| ID | Property | Evidence | Status |
+|---|---|---|---|
+| STG-05 | Immutable queue metadata/roadmap/title proposal, pure planner | `test_queue_metadata_planning` (12) | ACCEPTED |
+| STG-06 | Complete immutable `GeneratedTurn` | `test_staged_generation` t02, t07 | ACCEPTED |
+| STG-07 | Write-free generation (0 INSERT/UPDATE/DELETE captured) | t01, t03, t05, t08 | ACCEPTED |
+| STG-08 | Commit-time revalidation of session, consent, visitor, consultation, documents and evidence under the coordinated lock protocol | t10–t13, t16–t21, `PostgreSQLCoordinationLockTests` | ACCEPTED |
+| STG-09 | All authoritative mutations in one fenced atomic boundary; usage outside | `test_l05`, `test_p06`, E05, E07 | ACCEPTED |
+| STG-10 | Direct / queued / regeneration parity | t14, t15, L09, E03 | ACCEPTED |
+| STG-11 | Database-time leases, independently visible heartbeat, durable token + generation | L02, L06, P03 | ACCEPTED |
+| STG-12 | Fencing; expired-worker recovery; no stale overwrite; ownership loss writes nothing | L03, L04, L07, L08, P04, P05, E02 | ACCEPTED |
+| STG-13 | Later enqueue completes while the provider is blocked; FIFO preserved | P01, P02 | ACCEPTED (synthetic) |
+
+`connection.in_atomic_block` is asserted `False` during the leased provider call (`test_p01`), and another connection takes `SELECT … FOR UPDATE NOWAIT` on the conversation row during that call.
+
+**Benchmark conditions (`test_p02`).** Windows 11 workstation; PostgreSQL 16 in a local Docker container (loopback). Turn 1's mocked provider blocks on a `threading.Event`. The test measures only the wall-clock duration of the same-conversation `enqueue_message` call for turn 2, with assertion < 500 ms. Leased results across six runs: 15.1, 9.3, 17.0, 22.1, 8.9 and 22.3 ms (final full PostgreSQL run). The historical locked baseline is 1,587 ms, from a single run with a 1.5 s mocked provider delay. These figures measure queue-lock contention only. They say nothing about total AI response latency, provider latency, or production load, and must not be extrapolated.
+
+### 2. Leased-mode equivalence for locked-pinned tests
+
+The legacy tests pinned to `QUEUE_EXECUTION_MODE='locked'` remain as rollback-mode coverage. Each has a leased equivalent:
+
+| Pinned locked test | Leased equivalent |
+|---|---|
+| `test_sequential_fifo_order_execution` | L01 (FIFO, sequence numbers), P02 (FIFO under a blocked provider) |
+| `test_independent_conversations_concurrency` | E01 |
+| `test_regenerate_assistant_message_in_place_and_guards` | E03 (400/403/409/200, feedback cleared), L09 |
+| `test_gate_b_worker_stale_lease_recovery` | E02 (`run_background_worker --once`), L07, P04 |
+| `test_queue_fencing` (class) | L03, L04, L08, P05 |
+| `test_session_closure_race` 1 and 2 | P06, P07 |
+| Cancellation (message withdrawn) | E06 |
+| Retry after a transient context race | t21 (two provider calls, `retry_count` 1, two usage logs) |
+| Provider failure | E04 |
+| Audit failure (rollback, fallback, usage kept) | E05 |
+| Assistant and consultation persistence | E07 |
+
+No gap remains, so the leased default is retained.
+
+### 3. Fail-closed test guard
+
+`config/test_runner.py::FailClosedTestRunner` blocks every non-loopback `connect`, `connect_ex` and `getaddrinfo`. It also blanks the Gemini, Groq and SMTP secrets, removes `GOOGLE_APPLICATION_CREDENTIALS`, and nulls the orchestrator client. `apps.core.test_provider_guard` (9 tests) proves refusal for:
+- Gemini, including a client constructed with a synthetic key;
+- Groq STT;
+- Google Cloud TTS;
+- SMTP and generic sockets;
+- DNS for provider hosts.
+
+It also proves that loopback PostgreSQL and the locmem email backend still work. The full suite passes under the guard, so no test depends on the external network. Inside the backend container the same tests pass with `--network none`.
+
+### 4. Requirement classification
+
+| Category | Items |
+|---|---|
+| 1. Local software | STG-02A/02B grounding boundary; report aggregation and dispatch safety; retention recovery; quota enforcement and accounting; dependency fix |
+| 2. Locally testable | Every item in category 1 plus: auth matrix, voice defaults, migrations, container, nginx syntax, browser (Chromium/Firefox) |
+| 3. External verification | Live Gemini/Groq/Google TTS behaviour and quotas; real SMTP delivery; physical microphone and speaker; WebKit on a permitted host; staging HTTPS/headers; load test |
+| 4. Admin data remediation | DATA-01 review of 56 capability records; Gemini quota values in `ApiLimitConfig`; per-visitor/per-session limit semantics |
+| 5. Production authorization | Release approval; migration rollout; rollback rehearsal; HSTS/SSL-redirect decision; enabling voice |
+
+Categories 1 and 2 are complete. Details follow.
+
+### 5. STG-02A — ACCEPTED (capability grounding)
+
+Product capability claims are accepted only on an exact match to approved evidence: capability id, description, document id and title, with the document approved and owned by the product. Limitations make a claim conditional; a direct fit always requires staff review. Product consultations are rendered by `render_product_consultation` from validated evidence only. Grounding never approves records (`test_g15`); DATA-01 approval remains an administrator action. Evidence: `test_capability_validation` (12), `test_visual_grounding`, and `test_narrative_grounding` g14–g15 with synthetic approved evidence.
+
+### 6. STG-02B — ACCEPTED (narrative and report grounding, controlled boundary)
+
+Design (`apps/ai/narrative_grounding.py`): product statements may come only from the controlled product renderer or the validated product section of a report. Every other customer-visible unit is a general-guidance channel that must not reference an offering. This covers replies, follow-up chips, recommendations, nested `context_state`, roadmap, comparison text, titles, visual text, report summaries, problems, solutions, next steps and limitations.
+
+Detection is a fail-closed trigger, not semantic proof. It fires on:
+- a known product name of any approval status;
+- a CAL-prefixed brand token;
+- the company name outside fixed referral phrases and negated disclaimers;
+- first-person offering statements.
+
+Unsafe units are discarded and replaced with fixed controlled text; they are never name-stripped. A reply keeps only the reference-free prefix before the first reference, then appends the controlled product note. Nested structures are removed whole, and the visualization planner uses the same detector. In reports, an item that matches the visitor's own words verbatim is retained as a record of the visitor's statement.
+
+Applied to: direct turns, queued turns, regeneration, offline fallback (whose hard-coded portfolio prose contained unverified and contradictory claims), AI reports, deterministic fallback reports, and historical summaries. Email bodies are template-only. Acceptance matrix `apps.ai.test_narrative_grounding` (17 tests):
+
+| ID | Case |
+|---|---|
+| g01 | Reference-free general guidance preserved verbatim |
+| g02–g05 | Approved name, base name, invented CAL brand, company claim, first-person offering, unapproved product: fail closed |
+| g06 | Text after the first reference discarded (no pronoun carry-over) |
+| g07 | Reference in the opening sentence replaced with controlled general guidance |
+| g08 | Nested metadata, follow-ups, roadmap, comparison, title |
+| g09 | Referral phrases and negated disclaimers are not claims; "CALDIM product documentation confirms…" is |
+| g10 | Structural values not scanned |
+| g11 | Direct turn: reply, state, title clean |
+| g12 | Queued turn and regeneration clean |
+| g13 | Offline fallback portfolio prose suppressed |
+| g14 | Product intent still renders documented evidence with source |
+| g15 | Grounding never approves evidence |
+| g16 | Visualization uses the same detector |
+| r01–r04 | AI report prose, historical-summary fallback, AI report path, visitor-authored exemption |
+
+Mutation check: with the boundary disabled, 13 tests fail and 2 error.
+
+Residual risk: a provider could describe a capability without naming any product, brand, company or first-person offering. Such text carries no product attribution and is labelled unverified (`is_verified` False). Detection is lexical by design; correctness rests on the structural rule that only evidence renderers may attribute capabilities.
+
+### 7. Reports and email — ACCEPTED (local, locmem backend)
+
+Changes:
+- `report_scope` and `session_report_conversations` aggregate every substantive conversation of the session: messages, pain points, findings, documents, recommendations and per-conversation primary problems. A trivial latest conversation no longer hides earlier ones.
+- A durable `dispatching` delivery attempt is committed before SMTP transmission. Stale recovery marks such jobs `failed` with "Delivery outcome unknown", raises a staff notification, and does not resend. Previously a crash after SMTP acceptance caused a duplicate email.
+
+Tests: `apps.notifications.test_report_workflow`:
+
+| ID | Case |
+|---|---|
+| W01 | Aggregation, problem-solution mapping, verified products only, website `https://caldimproducts.com/` |
+| W02 | Logout with consent queues exactly one job; email body and PDF carry the website link |
+| W03 | No consent or unverified email never sends |
+| W04 | Consent withdrawn before dispatch cancels |
+| W05 | Pending turns defer the report |
+| W06 | Claim and terminal status prevent duplicate dispatch |
+| W07 | Durable retries, then failure with notification |
+| W08 | Crash before SMTP is recovered and retried |
+| W09 | Crash during SMTP is not resent |
+| W10 | PDF failure retried without email |
+
+Real delivery remains external verification (category 3).
+
+### 8. Retention lifecycle — ACCEPTED (isolated real storage)
+
+Fix: documents left in `deleting` by a crashed worker are reclaimed after the retry delay; previously they were stranded forever.
+
+Tests `apps.uploads.test_retention_lifecycle` write real bytes under a throwaway `MEDIA_ROOT` and assert on the file system:
+
+| ID | Case |
+|---|---|
+| T01 | Physical deletion of the file and derived artifacts; privacy-safe audit |
+| T02 | Unexpired and staff knowledge documents preserved |
+| T03 | Extracted-text copies scrubbed from messages and queue |
+| T04 | Idempotent; file already missing |
+| T05 | Failed deletion retried only after the delay |
+| T06 | Crash mid-deletion recovered |
+| T07 | 410 for expired and deleted documents; 403 for another visitor |
+| T08 | Command deletes; dry run does not |
+| T09 | Report PDFs and snapshots purged |
+
+### 9. Auth and security — targeted closure ACCEPTED; dependencies clean
+
+`apps.core.test_authorization_matrix`:
+
+| ID | Case |
+|---|---|
+| S01 | 10 visitor-scoped routes refuse anonymous and foreign-visitor callers without leaking content or mutating state |
+| S02 | Owner served |
+| S03 | List scoped to caller |
+| S04 | Ended-session token refused |
+| S05 | 19 staff routes refuse anonymous and visitor callers; expired and revoked staff sessions refused |
+| S06 | Malformed tokens refused without a server error |
+
+`pip-audit` (isolated virtual environment) reported no known vulnerabilities in the backend environment. `npm audit` reported one high-severity advisory: DOMPurify ≤ 3.4.18 (via mermaid; `SAFE_FOR_TEMPLATES` is not used by the app). A lockfile-only fix moved DOMPurify to 3.5.1, and `npm audit` now reports 0. `check --deploy` warns only for `SECURE_HSTS_SECONDS` and `SECURE_SSL_REDIRECT`; these are a TLS-terminator decision (category 5). External penetration testing and staging header verification are category 3.
+
+### 10. Provider accounting and quota — ACCEPTED (mocked)
+
+Changes:
+- Successful Gemini calls add their tokens to `used_tokens`.
+- Corrective quality-retry calls, previously unaccounted, now record exactly one usage event per provider call.
+- Generation fails closed, with no provider call and no usage, when the Gemini or global `total_quota`, or the Gemini `token_quota`, is reached; `0` means unlimited.
+
+Tests `apps.ai.test_provider_accounting`:
+
+| ID | Case |
+|---|---|
+| Q01 | Success accounting |
+| Q02 | Cascade failures logged, not counted as successes |
+| Q03 | Total failure logged per attempt |
+| Q04–Q05 | Request, token and global quota fail closed |
+| Q06 | Zero means unlimited |
+| Q07 | Retry calls accounted once each |
+| Q08 | Usage survives a failed business commit in the leased queue |
+
+*(Superseded below: per-visitor, per-session and global limits are now enforced by an atomic reservation ledger.)*
+
+### 11. Voice — ACCEPTED for local mocked behaviour; disabled by default
+
+`apps.voice.test_voice_defaults`:
+- V01: the default is disabled.
+- V02: disabled voice refuses before decode, quota or provider.
+- V03: the enabled flag on non-PostgreSQL databases still fails closed, and a synthetic Groq key does not enable voice.
+- V04: an active session is required.
+
+Existing `apps.voice.tests` cover drafts, synthesis ownership, timeouts, invalid audio, missing credentials, quota reservation, duplicates, exhaustion, chunking, rate limits, partial failure and oversize uploads; the PostgreSQL-only quota concurrency tests run in the PostgreSQL suite. The local `.env` holds a Groq key, but `VOICE_ENABLED` is unset. Physical device and provider UAT are category 3.
+
+### 12. WebKit — host blocked; see the final acceptance section for the container result
+
+Root cause: Windows Code Integrity (App Control) blocks Playwright's unsigned WebKit DLLs (`WebKit2.dll`, `icuin77.dll`). Events 3033 and 3077 are logged, the process exit code is `0xC0E90002`, and `Get-AuthenticodeSignature` reports `NotSigned`. The same policy blocked the `pip-audit.exe` launcher. The policy was not bypassed. The WebKit project must run on a permitted host: a Linux Playwright container or macOS.
+
+### 13. Final verification matrix and runbooks
+
+See `CALSMART_FINAL_RELEASE_READINESS.md` for the matrix and `CALSMART_RELEASE_DEPLOYMENT_AND_ROLLBACK_RUNBOOK.md` for the deployment and rollback runbook (prepared, not executed).
+
+## Final acceptance and owner handover (2026-12-06)
+
+Authoritative status: `CALSMART_FINAL_OWNER_HANDOVER.md`. Software is substantially complete; production is **NO-GO**.
+
+1. **Quota.** `apps/ai/provider_quota.py` and `AiQuotaReservation` (`staff.0008`).
+   - Reservation happens under the Gemini `ApiLimitConfig` row lock.
+   - It enforces per-session, per-visitor (24 h), global request (recorded usage + reserved + uncertain) and token limits.
+   - Settlement: `settled`, `released` (only when no provider call is provable), or `uncertain` (never refunded).
+   - Tests: Q09–Q13, Q12b; PostgreSQL pq01–pq03. Mutation evidence: without the lock, 11 vs 3 and 8 vs 4 were admitted; not counting uncertain fails Q12b.
+2. **Grounding.**
+   - Evidence isolation: product evidence reaches the prompt only on the product route (g19).
+   - Evidence restatement: content-word overlap plus at least 2 shared adjacent pairs (g17, g20, g21).
+   - The phrase requirement fixed truncation of generic payroll advice in `AdaptiveOrchestrationAndSuggestionsTests` test_a/test_b; those tests are unchanged.
+3. **Reports.** A resend of an outcome-unknown job needs `confirm_possible_duplicate: true`. It is audited, and the console prompts for confirmation (W11). The admin procedure is in `CALSMART_DEPLOYMENT_RUNBOOK.md` §6.
+4. **Retention.** T10: the policy API exposes the five-day notice, and one `run_background_worker --once` cycle physically deletes expired uploads while keeping unexpired ones.
+5. **Migrations.** M01 shows previous-schema rows surviving forward and reverse migration. The isolated PostgreSQL fresh → reverse (`staff 0007`, `conversations 0004`) → reapply run had no drift.
+6. **Security.**
+   - Spoofable leftmost `X-Forwarded-For` rate-limit keys were replaced by `client_ip` with `TRUSTED_PROXY_COUNT` (P01–P04).
+   - Staff login failure limit (P05–P06).
+   - Opt-in HSTS and proxy SSL header: with the production env, `check --deploy` leaves only W005/W021.
+   - Open: B1, the per-process LocMemCache (no `CACHES`); B2, no CSP.
+7. **WebKit.** In the `mcr.microsoft.com/playwright:v1.65.2-noble` container the test passed on the unsupported-browser fallback; that build lacks `MediaRecorder`. Safari recording is unverified (owner UAT).
+8. **Verification.** See `CALSMART_FINAL_TEST_REPORT.md`, which includes the complete skipped-test inventory. Final runs: SQLite 436 tests (24 skipped) and PostgreSQL 436 (6 skipped), both exit 0. STG-13 measured 22.2 ms in the final PostgreSQL run: queue contention only, not AI latency.
+
+## Final software completion: B1, B2 and release closure (2026-12-07)
+
+Decisions: **local software completion COMPLETE; external UAT READY; production NO-GO** (`CALSMART_FINAL_OWNER_HANDOVER.md`).
+
+| Item | Status | Evidence |
+|---|---|---|
+| Disk preflight | Done | C: had 11 GB free before the builds; only this session's isolated containers and images were created |
+| B1 Redis shared, atomic, fail-closed rate limiting | ACCEPTED | `apps/core/rate_limit.py`; `test_rate_limit_redis` 18 tests on an isolated Redis; live stack across 3 gunicorn workers |
+| OTP verification attempt race | FIXED | Conditional `otp_attempts` claim; PostgreSQL race test |
+| Readiness reports Redis | ADDED | `config/urls.py`; 503 when unreachable; liveness unaffected |
+| B2 CSP report-only phase | Done | Violations: Mermaid/chart inline styles, `blob:` image, `blob:` media; `.mjs` MIME defect |
+| `.mjs` served as octet-stream (PDF preview broken on nginx) | FIXED | `types { application/javascript mjs; }` |
+| B2 enforced CSP | ACCEPTED | `docker/nginx/nginx.conf`; `e2e/csp.nginx.ts`: Chrome + Firefox 16 passed, WebKit 8 passed, zero violations |
+| Quota acceptance check | ACCEPTED | All enforced limits re-confirmed (Q-series, pq01–pq03) |
+| Token budget dropped by the admin modal | FIXED | `ManageLimitModal.tsx`; `ManageLimitModal.test.tsx` |
+| UI overstating unenforced budget/alerts/SMTP/OTP limits | FIXED (labelled; deliberately unsupported) | `ManageLimitModal.tsx`, `CommandCenterApiUsage.tsx` |
+| Compose worker command path | FIXED | `docker-compose.yml`; verified worker start in the final image |
+| Final images | Built | `calsmart-final-release`, `calsmart-final-frontend` (local only, not pushed) |
+| Full regression after last source change | PASS | Test report §1 |
+| Runbooks | Updated | Deployment §1–2, §5, §8–10; rollback §E |
+
+Files changed in this closure:
+- New: `backend/apps/core/rate_limit.py`, `backend/apps/core/test_rate_limit_redis.py`, `frontend/playwright.nginx.config.ts`, `frontend/e2e/csp.nginx.ts`, `frontend/src/components/dashboard/ManageLimitModal.test.tsx`.
+- Changed: `backend/config/settings.py`, `backend/config/urls.py`, `backend/requirements.txt`, `backend/apps/staff/auth_views.py`, `backend/apps/visitors/otp_views.py`, `backend/apps/sessions_app/views.py`, `docker/nginx/nginx.conf`, `docker-compose.yml`, `frontend/src/components/dashboard/ManageLimitModal.tsx`, `frontend/src/components/dashboard/CommandCenterApiUsage.tsx`, `frontend/src/types/index.ts`, and the nine release documents.
+
+Remaining gates (external or owner only): C1 live Gemini, C2 real SMTP, C3 voice devices/Safari, C4 penetration test, C5 staging HTTPS/headers; D1 DATA-01, D2 quota values, D3 rate-limit values; E1 TLS + Redis provisioning, E2 verified backup/restore, E3 staging run and load test, E4 rollback rehearsal, E5 coordinated worker rollout, E6 owner approval.
+
+
+## Product-specific chat, expo email branding and automatic speech (2026-12-07)
+
+Status: implemented and verified locally and in the Docker UAT stack (http://localhost:8090). Not committed, pushed or deployed. Production stays NO-GO; voice stays disabled by default in production.
+
+| Area | Result | Evidence |
+|---|---|---|
+| Showcase "Chat" action on every product card (bound to the backend product id) | DONE | `ProductShowcase.tsx`; browser P-B1, P-B4 |
+| Product-scoped conversation (`Conversation.product`, migration `conversations.0006_product_scope`) created or resumed per visitor + session + product; an existing conversation's product is never changed | DONE | `conversations/views.py`; P01–P05, P-B2, P-B3 |
+| Deterministic introduction (no provider call), persisted once; validated capabilities only; limitations stated when none are validated | DONE | `products/product_chat.py`; P01, P02, P-B1 |
+| Knowledge isolation: retrieval, catalog, prompt, staged generation, commit revalidation (`StaleTurn` on product change), queue metadata and reports are scoped; shared (unlinked) documents are excluded from product chat | DONE | `ai/service.py`, `recommendation_planning.py`, `queue_metadata_planning.py`; P06–P12 |
+| Out-of-scope question: polite redirect + "Open <product> chat" action, no silent switch, no provider call | DONE | P07, P07b, P-B3 |
+| STG-02A/B, narrative grounding and DATA-01 untouched; no capability is auto-approved | PRESERVED | full backend suite |
+| Expo branding: event "PSG Technology & Innovation Expo 2026", booth B45, CALDIM, https://caldimproducts.com/ in `ExpoEvent` (migration `expo.0004_event_branding` renames the old seed in place, keeps slug and history) | DONE | UAT: event renamed, 166 conversations kept |
+| Email v2: subject "Your CALDIM Consultation Summary \| <event>", header, greeting only for an authorised name, Products Explored per product, general consultation separate, booth invite and footer; untouched v1 default upgraded, customised templates kept | DONE | `notifications/email_content.py`, `transcript_service.py`; E01–E10 |
+| PDF: event, booth, products explored, footer | DONE | `report_pdf_service.py`; E07 |
+| Automatic speech: session setting offered once, consent required, speaks only new eligible replies by message id, no history replay, intro spoken once, stops on Stop/mic/switch/close/logout/unmount/consent withdrawal; closing message on Finish | DONE | `autoSpeak.ts`; Vitest V01–V15; browser V-B1, V-B2 |
+
+Notes and owner actions:
+- Google Cloud TTS is not configured in UAT, so automatic speech uses consented browser speech only (closing speech too). It was not faked.
+- The email logo shows only when `report_config.logo_url` is an https URL; otherwise a CALDIM wordmark is used (the email keeps exactly one attachment).
+- "Recommended next steps" appear in the email/PDF only when `section_visibility.next_steps` is true (existing rule).
+- In UAT no product has validated capability records yet (DATA-01), so product introductions state that limitation.
+- Tests: backend 494 OK (37 skipped), `makemigrations --check` clean; Vitest 67; `tsc` OK; lint warnings only (pre-existing); production build OK. Playwright: Chrome projects 25/25 against UAT; Firefox not verified (host crash at page launch). Details in the voice UAT checklist.
+
+
+## Product knowledge completion and detailed product intelligence (2026-12-07)
+
+Status: implemented and verified locally and in the Docker UAT stack (http://localhost:8090). Not committed, pushed or deployed. Production stays NO-GO.
+
+Root cause of the short product chat: "View Architecture & Modules" renders the catalog description plus every `ProductCapability` row from `/api/v1/products/` (and labelled them "verified product modules" although none is verified). The product chat introduction and answers used only the catalog row plus administrator-approved evidence, and there was none (0 of 48 proposals approved). Published product documents reached only the provider prompt, whose prose the evidence-only composer then discarded, so visitors saw a short catalog paragraph and the internal "no capability records have completed documentation review" warning.
+
+| Area | Result | Evidence |
+|---|---|---|
+| Document parser: published, product-associated documents (by product ID) become typed sections (overview, problems, modules, workflow, architecture, technology, roles, rules, integrations, inputs/outputs, reports, benefits, use cases, implementation, customization, limitations) and a module list; nothing is hardcoded per product | DONE | `products/knowledge_structure.py`; P02–P06, P14 |
+| Credential and setup sections (passwords, `.env`, demo access, connection strings) are withheld from chat and from retrieval chunks, and listed for administrators | DONE | `knowledge_structure.sensitive_text`, `ai/service.get_grounded_knowledge`; P21 |
+| Structured introduction (no provider call): overview, problems, all modules, key capabilities, how it works + documented workflow diagram, architecture and technologies, use cases, inputs/outputs, benefits, documented limitations, explore further; only supported sections; each with its source document | DONE | `products/product_chat.introduction_payload`; P01–P03, P11, P12 |
+| Labels: documented (published document), verified (approved DATA-01 evidence only), catalog (module names only, never unreviewed descriptions) | DONE | P08–P10, K02, K03, K08 |
+| Internal review warning moved to the admin console; visitors see "Pricing, timelines and fit … need confirmation from the CALDIM team at Booth B45" | DONE | P10, P11, P20 |
+| Follow-ups with context (`product_context` in message metadata): "Explain the second module", "that module", module by name or number; strict product isolation | DONE | P07, P08; staged turn P18 |
+| Response depth: short, detailed, all modules, compare table, architecture, workflow, technology, suitability, financial refusal, undocumented topics | DONE | P04–P09 |
+| Diagrams only from documented steps/layers through the existing visualization engine (Mermaid sanitisation and CSP unchanged); badge "From CALDIM product documentation", never "verified" | DONE | P12 |
+| Customer UI: expandable sections (`ProductIntroduction.tsx`), MarkdownRenderer tables; showcase label changed to "catalogued product modules" | DONE | Vitest ProductIntroduction; browser P-B1 desktop + mobile |
+| Speech: concise `speech_text` narration (composed server-side, no extra Gemini call) for automatic speech, Speak and Replay; "Listen to full answer" for browser speech; consent, quotas, duplicate prevention and stop/pause/resume unchanged | DONE | Vitest P17; P17, P18 |
+| Admin readiness: documented sections, documented modules, missing information, withheld sections, new "documented" state; never "ready" without approved evidence; product names now shown (the panel read `name`, the API returns `product_name`) | DONE | `products/evidence.product_readiness`, `ProductKnowledgeReview.tsx`; P21, K05, K16 |
+| Earlier tasks: 56-record evidence mapping (48 proposed, 0 approved), product-ID document associations, no duplicate registration, admin review panel, email branding PSG Technology & Innovation Expo 2026 / Booth B45 / CALDIM / https://caldimproducts.com/ | DONE | `docs/CALSMART_PRODUCT_CAPABILITY_EVIDENCE_REVIEW.md`, `docs/CALSMART_PRODUCT_KNOWLEDGE_INVENTORY.md` |
+
+Owner actions: approve or reject the 48 proposed evidence records; review the 2 pending documents (CALems Module Blueprint, CAL Logistics Project Overview & Key Modules); supply the 2 missing CALTIMS source documents; decide on the AI Beauty Consultant removal and the 19 capability records added by `ingest_rag_project.py`; remove the credential tables from the published CAL Logistics and CALProjects documents (they are withheld from chat, but remain stored).
+
+Tests (7 December): backend SQLite 535 run, OK (37 skipped); PostgreSQL in the UAT container 535 run, OK (13 skipped, voice env unset); new `products/test_product_intelligence.py` P01–P22 (24 tests); `makemigrations --check` clean; Vitest 73/73; `tsc` clean; lint warnings only (pre-existing); production build OK; Playwright Chrome projects 25/25 against UAT (desktop, speech file, silence file, mobile). Firefox not verified (host crash at launch). No live provider call, no real email. Updated tests replace the old visitor-facing review warning and "overview only" state with the new behaviour; their protections (no unreviewed claims, verbatim approved evidence, financial refusal, readiness never overstated) are kept.

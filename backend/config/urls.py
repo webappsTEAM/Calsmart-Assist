@@ -27,6 +27,8 @@ from apps.conversations.views import (
 )
 from apps.consultations.views import ConsultationStateView
 from apps.products.views import ProductListView, ProductDetailView
+from apps.products.admin_views import (ProductKnowledgeReadinessView, ProductKnowledgeDetailView,
+                                       CapabilityEvidenceReviewView, ProductDocumentApplicabilityView)
 from apps.proposals.views import GenerateProposalView, DownloadProposalPdfView
 from apps.notifications.views import SendProposalEmailView
 from apps.demos.views import DemoRequestView
@@ -99,15 +101,22 @@ def readiness_check(request):
     except Exception:
         db_ok = False
 
+    # Staff login, OTP and anonymous sessions fail closed without the shared
+    # rate-limit store, so an unreachable store makes the instance not ready.
+    from apps.core import rate_limit
+    rl_backend, rl_ok = rate_limit.status()
+    ready = db_ok and rl_ok
+
     event = ExpoEvent.objects.filter(is_active=True).order_by('created_at').first() if db_ok else None
     kiosk = KioskConfig.objects.filter(is_active=True).first() if db_ok else None
     payload = {
-        'status': 'healthy' if db_ok else 'unhealthy',
+        'status': 'healthy' if ready else 'unhealthy',
         'database': {'engine': db_engine, 'reachable': db_ok},
-        'application': kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CALDIM IntelliSolve AI',
+        'rate_limit_store': {'backend': rl_backend, 'reachable': rl_ok},
+        'application': kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CAL SmartAssist',
         'event': event.name if event else 'CALDIM Event',
     }
-    return JsonResponse(payload, status=200 if db_ok else 503)
+    return JsonResponse(payload, status=200 if ready else 503)
 
 
 def health_check(request):
@@ -220,6 +229,10 @@ urlpatterns = [
     path('api/v1/admin/knowledge/', KnowledgeDocumentListView.as_view(), name='knowledge_list'),
     path('api/v1/admin/knowledge/upload/', KnowledgeUploadView.as_view(), name='knowledge_upload'),
     path('api/v1/admin/knowledge/<uuid:doc_id>/', KnowledgeDocumentDetailView.as_view(), name='knowledge_detail'),
+    path('api/v1/admin/product-knowledge/', ProductKnowledgeReadinessView.as_view(), name='product_knowledge_readiness'),
+    path('api/v1/admin/product-knowledge/<uuid:product_id>/', ProductKnowledgeDetailView.as_view(), name='product_knowledge_detail'),
+    path('api/v1/admin/product-knowledge/<uuid:product_id>/shared-documents/', ProductDocumentApplicabilityView.as_view(), name='product_shared_documents'),
+    path('api/v1/admin/capability-evidence/<uuid:evidence_id>/review/', CapabilityEvidenceReviewView.as_view(), name='capability_evidence_review'),
 
     # Mobile QR, File Uploads & Temporary Retention Governance
     path('api/v1/uploads/', include('apps.uploads.urls')),

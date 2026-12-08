@@ -19,13 +19,14 @@ class Command(BaseCommand):
     help = 'Seeds verified CALDIM products, knowledge base, expo days, and realistic sample analytics.'
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.NOTICE("Seeding CALDIM IntelliSolve AI foundation data..."))
+        self.stdout.write(self.style.NOTICE("Seeding CAL SmartAssist foundation data..."))
 
         # 1. Expo Event & 5 Days
         event, _ = ExpoEvent.objects.get_or_create(
             slug='psg-alumni-expo-2026',
             defaults={
-                'name': 'PSG Alumni Expo 2026',
+                'name': 'PSG Technology & Innovation Expo 2026',
+                'booth_number': 'B45',
                 'description': 'Premier Industrial Technology Exhibition at PSG College of Technology, Coimbatore',
                 'is_active': True,
                 'start_date': date(2026, 12, 8),
@@ -261,4 +262,4 @@ class Command(BaseCommand):
             )
 
         self.stdout.write(self.style.SUCCESS("[OK] Seeded realistic Expo Visitors, Sessions, and Recommendations across Days 1-3"))
-        self.stdout.write(self.style.SUCCESS("CALDIM IntelliSolve AI database successfully initialized!"))
+        self.stdout.write(self.style.SUCCESS("CAL SmartAssist database successfully initialized!"))

@@ -20,7 +20,9 @@ import {
   RegistrationFieldConfig,
   RegistrationMode,
   VisitorRegistrationItem,
-  ConversationQueueStatus
+  ConversationQueueStatus,
+  ProductChatOpenResult,
+  ProductScope
 } from '../types';
 
 const API_BASE = '/api/v1';
@@ -539,6 +541,21 @@ class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ session_id: sessionId, topic })
     });
+    return this.parseResponse(res);
+  }
+
+  /** Create or resume this session's product-specific chat (authoritative product id). */
+  async openProductChat(productId: string): Promise<ProductChatOpenResult> {
+    const res = await fetch(`${API_BASE}/conversations/create/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ product_id: productId }),
+    });
+    return this.parseResponse(res);
+  }
+
+  async getConversationDetail(conversationId: string): Promise<{ id: string; title: string; status: string; product: ProductScope | null }> {
+    const res = await fetch(`${API_BASE}/conversations/${conversationId}/`, { headers: this.getHeaders() });
     return this.parseResponse(res);
   }
 
@@ -1109,6 +1126,10 @@ class ApiService {
     require_otp_verification: boolean;
     qr_entry_enabled: boolean;
     instructions: string;
+    booth_number?: string;
+    company_name?: string;
+    website_url?: string;
+    closing_message?: string;
   }> {
     const query = eventSlug ? `?event=${encodeURIComponent(eventSlug)}` : '';
     const res = await fetch(`${API_BASE}/expo/access-mode/${query}`, { headers: this.getHeaders() });
@@ -1479,13 +1500,14 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async uploadKnowledgeDocument(payload: { title: string; text?: string; source_type?: string; file?: File }): Promise<any> {
+  async uploadKnowledgeDocument(payload: { title: string; text?: string; source_type?: string; file?: File; product_id?: string }): Promise<any> {
     const headers = { ...this.getHeaders() };
     let body: any;
     if (payload.file) {
       const formData = new FormData();
       formData.append('title', payload.title);
       formData.append('source_type', payload.source_type || 'pdf');
+      if (payload.product_id) formData.append('product_id', payload.product_id);
       formData.append('file', payload.file);
       delete headers['Content-Type'];
       body = formData;
@@ -1520,6 +1542,47 @@ class ApiService {
     return this.parseResponse(res);
   }
 
+  // --- Product knowledge review (administrator evidence approval) ---
+  async getProductKnowledgeReadiness(): Promise<{ generated_at: string; products: any[] }> {
+    const res = await fetch(`${API_BASE}/admin/product-knowledge/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async getProductKnowledgeDetail(productId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/product-knowledge/${productId}/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async updateProductKnowledge(
+    productId: string,
+    payload: { tagline?: string; description?: string; category?: string; industries?: string[]; supported_problems?: string[] }
+  ): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/product-knowledge/${productId}/`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    return this.parseResponse(res);
+  }
+
+  async reviewCapabilityEvidence(evidenceId: string, decision: 'approve' | 'reject', notes = ''): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/capability-evidence/${evidenceId}/review/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ decision, notes }),
+    });
+    return this.parseResponse(res);
+  }
+
+  async addSharedDocument(productId: string, documentId: string, notes: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/admin/product-knowledge/${productId}/shared-documents/`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ document_id: documentId, notes }),
+    });
+    return this.parseResponse(res);
+  }
+
   // --- Transcript Jobs & Admin Upload Retention ---
   async getTranscriptJobs(): Promise<{ count: number; results: any[] }> {
     const res = await fetch(`${API_BASE}/dashboard/transcript-jobs/`, {
@@ -1528,10 +1591,11 @@ class ApiService {
     return this.parseResponse(res);
   }
 
-  async resendTranscriptJob(jobId: string): Promise<any> {
+  async resendTranscriptJob(jobId: string, confirmPossibleDuplicate = false): Promise<any> {
     const res = await fetch(`${API_BASE}/dashboard/transcript-jobs/${jobId}/resend/`, {
       method: 'POST',
       headers: this.getHeaders(),
+      body: JSON.stringify({ confirm_possible_duplicate: confirmPossibleDuplicate }),
     });
     return this.parseResponse(res);
   }

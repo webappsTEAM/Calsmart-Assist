@@ -30,6 +30,15 @@ export const ManageLimitModal: React.FC<ManageLimitModalProps> = ({
 
   if (!isOpen) return null;
 
+  // What the backend actually enforces for each ApiLimitConfig row
+  // (apps/ai/provider_quota.py). Everything else is recorded for review only.
+  const enforcementNote: Record<typeof provider, string> = {
+    gemini: 'Enforced for AI generations: request quota, token budget, per-session cap and the per-visitor daily cap.',
+    global: 'Enforced: the request quota caps total AI generations. Token budget and per-session cap on this row are recorded only (the Gemini row is enforced).',
+    smtp: 'Recorded for monitoring only; not enforced. Email sending is protected by OTP and endpoint rate limits.',
+    otp: 'Recorded for monitoring only; not enforced. OTP requests and verifications are rate limited separately.',
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -38,6 +47,7 @@ export const ManageLimitModal: React.FC<ManageLimitModalProps> = ({
       const res = await api.updateApiLimits({
         provider,
         total_quota: totalQuota,
+        token_quota: tokenQuota,
         warning_threshold_pct: warningPct,
         critical_threshold_pct: criticalPct,
         per_session_limit: perSessionLimit,
@@ -71,7 +81,7 @@ export const ManageLimitModal: React.FC<ManageLimitModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-bold text-[#191D1B]">Manage API Limits &amp; Quotas</h3>
-              <p className="text-[11px] text-[#68716D]">Enforceable backend rate limits, token budgets &amp; quotas</p>
+              <p className="text-[11px] text-[#68716D]">Provider quotas, token budgets &amp; per-session caps</p>
             </div>
           </div>
           <button
@@ -120,6 +130,9 @@ export const ManageLimitModal: React.FC<ManageLimitModalProps> = ({
               <option value="smtp">Zoho Mail Transactional SMTP</option>
               <option value="otp">SMS / Email OTP Verification Service</option>
             </select>
+            <p className="text-[10px] text-[#68716D] mt-1" data-testid="limit-enforcement-note">
+              {enforcementNote[provider]}
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -198,12 +211,17 @@ export const ManageLimitModal: React.FC<ManageLimitModalProps> = ({
                 required
               />
             <p className="text-[10px] text-[#68716D] mt-1">
-              Enforced server-side per visitor consultation session.
+              {provider === 'gemini'
+                ? 'Enforced server-side per visitor consultation session.'
+                : "Recorded only for this row; the Gemini row's cap is enforced."}
             </p>
           </div>
 
           <div className="p-3 bg-[#E8F8F0] border border-emerald-200 rounded-xl flex items-center justify-between">
-            <span className="text-xs font-semibold text-emerald-900">Email &amp; Dashboard Alert Notifications</span>
+            <span className="text-xs font-semibold text-emerald-900">
+              Alert preference
+              <span className="block text-[10px] font-normal text-[#68716D]">Recorded only; no automatic email or dashboard alerts are sent in this release.</span>
+            </span>
             <input
               type="checkbox"
               checked={alertsEnabled}

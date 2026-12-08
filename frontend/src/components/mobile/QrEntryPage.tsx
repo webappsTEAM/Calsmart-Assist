@@ -308,7 +308,7 @@ export const QrEntryPage: React.FC<QrEntryPageProps> = ({
       <header className="sticky top-0 z-30 bg-[#05291E] text-white px-4 py-3 shadow-xs">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
           <div>
-            <div className="font-extrabold text-sm tracking-tight">CALDIM IntelliSolve AI</div>
+            <div className="font-extrabold text-sm tracking-tight">CAL SmartAssist</div>
             <div className="text-[11px] text-white/80">{config.event.name}</div>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-white/15 text-[10px] font-bold flex items-center gap-1">
@@ -586,7 +586,7 @@ export const QrEntryPage: React.FC<QrEntryPageProps> = ({
               }
               className="w-full py-3 px-4 rounded-xl bg-[#126D65] hover:bg-[#104E49] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>Continue to IntelliSolve AI Consultation</span>
+              <span>Continue to CAL SmartAssist Consultation</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

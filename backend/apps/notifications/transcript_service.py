@@ -27,6 +27,7 @@ from apps.notifications.report_ai_service import (
     generate_structured_consultation_report,
     get_effective_report_config,
     is_meaningful_conversation,
+    report_scope,
 )
 from apps.notifications.report_pdf_service import render_consultation_report_pdf_bytes
 from apps.sessions_app.models import VisitorSession
@@ -36,10 +37,15 @@ from apps.visitors.models import VisitorIdentity
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REPORT_SUBJECT = 'Your Personalized CALDIM IntelliSolve AI Consultation Report'
+from apps.notifications.email_content import (REPORT_BODY_HTML_V2, REPORT_BODY_TEXT_V2, REPORT_SUBJECT_V2,
+                                              REPORT_VARIABLES_V2, build_email_blocks)
+
+# Legacy (v1) default, kept only to recognise an untouched default template.
+LEGACY_REPORT_SUBJECT = 'Your Personalized CAL SmartAssist Consultation Report'
+DEFAULT_REPORT_SUBJECT = LEGACY_REPORT_SUBJECT
 DEFAULT_REPORT_BODY_TEXT = (
     "Dear {{visitor_name}},\n\n"
-    "Thank you for connecting with CALDIM IntelliSolve AI.\n\n"
+    "Thank you for connecting with CAL SmartAssist.\n\n"
     "Based on our recent conversation, we have prepared a personalized consultation report covering your business requirements, identified challenges, suggested solutions and relevant CALDIM products, where applicable.\n\n"
     "Please find your consultation report attached to this email.\n\n"
     "Explore our products and solutions:\n"
@@ -60,7 +66,7 @@ DEFAULT_REPORT_BODY_HTML = (
     "</div>"
     "<div style=\"padding: 24px; font-size: 14px; line-height: 1.55;\">"
     "<p>Dear <strong>{{visitor_name}}</strong>,</p>"
-    "<p>Thank you for connecting with CALDIM IntelliSolve AI.</p>"
+    "<p>Thank you for connecting with CAL SmartAssist.</p>"
     "<p>Based on our recent conversation, we have prepared a personalized consultation report covering your business requirements, identified challenges, suggested solutions and relevant CALDIM products, where applicable.</p>"
     "<p>Please find your consultation report attached to this email.</p>"
     "<div style=\"background:#ECF7F2;border:1.5px solid #126D65;border-left:5px solid #0B3D2E;border-radius:8px;padding:14px 16px;margin:18px 0;\">"
@@ -79,15 +85,20 @@ DEFAULT_REPORT_BODY_HTML = (
 
 def _get_branding_and_policy():
     event = ExpoEvent.objects.filter(is_active=True).order_by('created_at').first()
+    from apps.expo.branding import event_branding
+    expo = event_branding(event)
     kiosk = KioskConfig.objects.filter(is_active=True).first()
     report_cfg = get_effective_report_config()
     from apps.uploads.lifecycle import get_effective_retention_policy
     policy = get_effective_retention_policy()
     return {
-        'brand_name': report_cfg.company_branding or (kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CALDIM IntelliSolve AI'),
+        'brand_name': report_cfg.company_branding or (kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CAL SmartAssist'),
         'report_title': report_cfg.report_title or 'Business Consultation Report',
         'company_website': report_cfg.company_website or 'https://caldimproducts.com/',
-        'event_name': event.name if event else 'CALDIM Exhibition',
+        'event_name': expo.event_name,
+        'booth_number': expo.booth_number,
+        'event_company': expo.company_name,
+        'event': expo,
         'support_email': report_cfg.support_contact or (kiosk.support_email if (kiosk and kiosk.support_email) else getattr(settings, 'EMAIL_HOST_USER', 'support@caldimengg.in')),
         'retention_hours': int(policy.retention_hours or 120),
         'retention_days': policy.retention_days,
@@ -99,7 +110,7 @@ def _get_branding_and_policy():
 def ensure_default_transcript_template() -> EmailTemplate:
     """
     Ensures default consultation report email template exists.
-    Upgrades unmodified v1 legacy template safely while strictly preserving admin-customized templates (§7).
+    Upgrades unmodified v1 legacy template safely while strictly preserving admin-customized templates (Â§7).
     """
     vars_list = [
         'brand_name',
@@ -119,10 +130,10 @@ def ensure_default_transcript_template() -> EmailTemplate:
         name='consultation_transcript_report',
         defaults={
             'category': 'consultation_report',
-            'subject': DEFAULT_REPORT_SUBJECT,
-            'body_text': DEFAULT_REPORT_BODY_TEXT,
-            'body_html': DEFAULT_REPORT_BODY_HTML,
-            'variables': vars_list,
+            'subject': REPORT_SUBJECT_V2,
+            'body_text': REPORT_BODY_TEXT_V2,
+            'body_html': REPORT_BODY_HTML_V2,
+            'variables': REPORT_VARIABLES_V2,
             'is_active': True,
             'version': 1,
         },
@@ -130,16 +141,19 @@ def ensure_default_transcript_template() -> EmailTemplate:
     # Safely upgrade untouched v1 default template without touching admin customizations (version > 1 or edited subject)
     if not created and tpl.version == 1 and (
         tpl.subject.strip() in (
-            'Your consultation report — {{brand_name}}',
+            'Your consultation report â€” {{brand_name}}',
             'Your consultation report - {{brand_name}}',
         )
-        or (tpl.subject.strip() == DEFAULT_REPORT_SUBJECT and '{{support_email}}' not in (tpl.body_html or ''))
+        or (tpl.subject.strip() == LEGACY_REPORT_SUBJECT and '{{support_email}}' not in (tpl.body_html or ''))
+        # The untouched v1 default (subject and bodies exactly as shipped).
+        or (tpl.subject.strip() == LEGACY_REPORT_SUBJECT and (tpl.body_html or '') == DEFAULT_REPORT_BODY_HTML
+            and (tpl.body_text or '') == DEFAULT_REPORT_BODY_TEXT)
     ):
         tpl.category = 'consultation_report'
-        tpl.subject = DEFAULT_REPORT_SUBJECT
-        tpl.body_text = DEFAULT_REPORT_BODY_TEXT
-        tpl.body_html = DEFAULT_REPORT_BODY_HTML
-        tpl.variables = vars_list
+        tpl.subject = REPORT_SUBJECT_V2
+        tpl.body_text = REPORT_BODY_TEXT_V2
+        tpl.body_html = REPORT_BODY_HTML_V2
+        tpl.variables = REPORT_VARIABLES_V2
         tpl.save(update_fields=['category', 'subject', 'body_text', 'body_html', 'variables', 'updated_at'])
     return tpl
 
@@ -206,7 +220,7 @@ def enqueue_transcript_report_job(
 
     conv = Conversation.objects.filter(session=session).order_by('-updated_at').first()
 
-    meaningful, _ = is_meaningful_conversation(conv)
+    meaningful, _, _scope = report_scope(conv)
     if not meaningful:
         return None, 'skipped_empty_conversation'
 
@@ -266,9 +280,10 @@ def enqueue_transcript_report_job(
 def _get_session_uploaded_docs(job: TranscriptEmailJob):
     if not job.conversation:
         return []
+    from apps.notifications.report_ai_service import session_report_conversations
     return list(
         UploadedDocument.objects.filter(
-            conversation=job.conversation,
+            conversation__in=session_report_conversations(job.conversation),
             visitor=job.visitor,
         ).exclude(status='deleted').order_by('created_at')
     )
@@ -320,6 +335,9 @@ def generate_consultation_report_pdf(job: TranscriptEmailJob) -> bytes:
         'session_date': sess_date,
         'duration': duration,
         'consultation_reference': job.consultation_reference,
+        'event_name': branding['event_name'],
+        'booth_number': branding['booth_number'],
+        'event_company': branding['event_company'],
     }
     return render_consultation_report_pdf_bytes(
         report=job.structured_report_json,
@@ -348,6 +366,25 @@ def recover_stale_report_jobs(stale_minutes: int = 10) -> int:
         status='processing',
         worker_claimed_at__lt=cutoff,
     )
+    # A worker that crashed after starting SMTP transmission may already have
+    # delivered the email. Retrying could send a duplicate, so the outcome is
+    # recorded as unknown and left for staff review instead.
+    in_flight = stale_qs.filter(
+        notification__delivery_attempts__status='dispatching').values_list('id', flat=True).distinct()
+    unknown_ids = list(in_flight)
+    if unknown_ids:
+        now = timezone.now()
+        TranscriptEmailJob.objects.filter(id__in=unknown_ids, status='processing').update(
+            status='failed', completed_at=now, updated_at=now,
+            last_error='Delivery outcome unknown: worker stopped during SMTP dispatch. Not retried automatically to avoid a duplicate email; staff review required.')
+        EmailDeliveryAttempt.objects.filter(notification__transcript_jobs__id__in=unknown_ids,
+                                            status='dispatching').update(status='outcome_unknown')
+        for job_id in unknown_ids:
+            SystemNotification.objects.create(
+                category='email_failure', title='Consultation Report Delivery Outcome Unknown',
+                message='A report worker stopped during SMTP dispatch. Verify delivery before any manual resend.',
+                related_resource_type='TranscriptEmailJob', related_resource_id=str(job_id))
+        stale_qs = stale_qs.exclude(id__in=unknown_ids)
     count = stale_qs.update(
         status='retry_scheduled',
         next_attempt_at=timezone.now(),
@@ -383,7 +420,7 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
         job.save(update_fields=['status', 'last_error', 'completed_at', 'updated_at'])
         return False
 
-    meaningful, _ = is_meaningful_conversation(job.conversation)
+    meaningful, _, _scope = report_scope(job.conversation)
     if not meaningful:
         job.report_generation_status = 'skipped_empty'
         job.status = 'cancelled'
@@ -489,14 +526,30 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
         'document_retention_block': doc_notice_copy,
         'document_retention_html': doc_notice_html,
         'support_email': branding['support_email'],
+        'booth_number': branding['booth_number'],
+        'event_company': html.escape(branding['event_company']),
+        'event_subject_suffix': f" | {branding['event_name']}" if branding['event_name'] else '',
     }
+    # The email carries exactly one attachment (the PDF); the logo is shown
+    # only from the configured public HTTPS logo URL, else a CALDIM wordmark.
+    logo_url = (getattr(branding['report_config'], 'logo_url', '') or '').strip()
+    blocks = build_email_blocks(job.structured_report_json or {}, visitor, branding['event'],
+                                branding['company_website'], logo_url if logo_url.startswith('https://') else '',
+                                show_next_steps=(branding['report_config'].section_visibility or {}).get('next_steps', False))
+    text_ctx = {k: v for k, v in blocks.items() if k.endswith('_text')}
+    render_ctx.update({k: v for k, v in blocks.items() if not k.endswith('_text')})
+    render_ctx['event_name'] = html.escape(branding['event_name'])
+    render_ctx['company_website'] = html.escape(branding['company_website'])
     subject = _render_template_str(
         tpl.subject,
-        {**render_ctx, 'visitor_name': visitor.full_name or 'Visitor', 'company_name': visitor.company_name or ''},
+        {**render_ctx, 'visitor_name': visitor.full_name or 'Visitor', 'company_name': visitor.company_name or '',
+         'event_name': branding['event_name'], 'event_subject_suffix': render_ctx['event_subject_suffix']},
     )
     body_text = _render_template_str(
         tpl.body_text,
-        {**render_ctx, 'visitor_name': visitor.full_name or 'Visitor', 'company_name': visitor.company_name or 'Your Organization'},
+        {**render_ctx, **text_ctx, 'visitor_name': visitor.full_name or 'Visitor',
+         'company_name': visitor.company_name or 'Your Organization', 'event_name': branding['event_name'],
+         'event_company': branding['event_company'], 'company_website': branding['company_website']},
     )
     body_html = _render_template_str(tpl.body_html, render_ctx)
 
@@ -544,6 +597,9 @@ def process_transcript_email_job(job_id: str, worker_id: str = 'inline-worker') 
         )
         msg.attach_alternative(body_html, 'text/html')
         msg.attach(pdf_filename, pdf_bytes, 'application/pdf')
+        # Durable in-flight marker, committed before transmission (duplicate-dispatch guard).
+        attempt.status = 'dispatching'
+        attempt.save()
         msg.send(fail_silently=False)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -659,7 +715,7 @@ def dispatch_due_transcript_jobs(batch_size: int = 20, worker_id: str = 'backgro
 
 
 def cleanup_expired_consultation_reports(batch_size: int = 50) -> int:
-    """Enforces separate report retention expiry on PDF files and stored report snapshots (§6)."""
+    """Enforces separate report retention expiry on PDF files and stored report snapshots (Â§6)."""
     now = timezone.now()
     expired_jobs = list(
         TranscriptEmailJob.objects.filter(

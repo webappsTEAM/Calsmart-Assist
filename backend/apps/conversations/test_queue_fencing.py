@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 from django.db import connection, close_old_connections
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from apps.visitors.models import Visitor
 from apps.sessions_app.models import VisitorSession
@@ -12,6 +12,7 @@ from apps.conversations.models import Conversation, ConversationMessage
 from apps.conversations.queue_service import queue_service
 
 
+@override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
 class PostgreSQLQueueOwnershipTests(TransactionTestCase):
     def setUp(self):
         if connection.vendor != 'postgresql':

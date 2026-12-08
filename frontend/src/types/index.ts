@@ -1,4 +1,4 @@
-// CALDIM IntelliSolve AI — Core TypeScript Types
+// CAL SmartAssist — Core TypeScript Types
 
 export interface Visitor {
   id: string;
@@ -383,6 +383,22 @@ export interface ConversationListItem {
   message_count: number;
   industry?: string;
   has_attachments?: boolean;
+  product?: ProductScope | null;
+}
+
+export interface ProductIntroductionSection {
+  key: string;
+  title: string;
+  summary: string;
+  detail?: string;
+  sources?: string[];
+}
+
+export interface ProductIntroductionSpec {
+  title: string;
+  header?: string;
+  sections: ProductIntroductionSection[];
+  note?: string;
 }
 
 export interface ConversationMessage {
@@ -402,6 +418,10 @@ export interface ConversationMessage {
   quick_replies?: string[];
   visual_inspection?: VisualInspection;
   visual_representation?: VisualRepresentationSpec;
+  /** Structured, document-derived product introduction (product chats only). */
+  product_introduction?: ProductIntroductionSpec;
+  /** Concise plain-text narration for speech; the full answer stays in `content`. */
+  speech_text?: string;
   intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
   knowledge_sources?: string[];
   feedback?: 'helpful' | 'not_helpful' | null;
@@ -422,6 +442,28 @@ export interface ConversationMessage {
   metadata?: Record<string, any>;
   is_initial_greeting?: boolean;
   is_error?: boolean;
+  /** Deterministic introduction of a product-specific chat. */
+  is_product_introduction?: boolean;
+  /** Product a product-specific chat message belongs to (authoritative backend id). */
+  product_scope?: ProductScope | null;
+  /** Offered when a product chat is asked about a different product; never switched silently. */
+  product_switch?: ProductScope | null;
+}
+
+export interface ProductScope {
+  id: string;
+  name: string;
+  slug: string;
+  category: string;
+}
+
+export interface ProductChatOpenResult {
+  conversation_id: string;
+  title: string;
+  product: ProductScope;
+  resumed: boolean;
+  greeting: string;
+  initial_message: ConversationMessage | null;
 }
 
 export interface QueuedMessageItem {
@@ -676,6 +718,8 @@ export interface ApiLimitDetails {
   critical_threshold_pct: number;
   per_visitor_limit: number;
   per_session_limit: number;
+  token_quota?: number;
+  daily_budget_usd?: number;
   alerts_enabled: boolean;
   avg_latency_ms?: number;
   total_tokens?: number;

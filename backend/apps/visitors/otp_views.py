@@ -30,7 +30,7 @@ def _get_dynamic_branding():
     event = ExpoEvent.objects.filter(is_active=True).order_by('created_at').first()
     kiosk = KioskConfig.objects.filter(is_active=True).first()
     event_name = event.name if event else 'CALDIM Event'
-    brand_name = kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CALDIM IntelliSolve AI'
+    brand_name = kiosk.brand_name if (kiosk and kiosk.brand_name) else 'CAL SmartAssist'
     support_email = kiosk.support_email if (kiosk and kiosk.support_email) else getattr(settings, 'EMAIL_HOST_USER', 'support@caldimengg.in')
     return event_name, brand_name, support_email
 
@@ -44,20 +44,20 @@ class RequestOtpView(APIView):
             return Response({'error': 'Contact identifier is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Rate limit OTP requests per IP to prevent abuse
-        client_ip = request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() or request.META.get('REMOTE_ADDR') or '127.0.0.1'
-        ip_rl_key = f"otp_req_ip:{client_ip}"
-        ip_hits = cache.get(ip_rl_key, 0)
+        from apps.core.client_ip import client_ip as resolve_client_ip
+        client_ip = resolve_client_ip(request)
+        from apps.core import rate_limit
         max_ip_per_window = int(getattr(settings, 'OTP_IP_RATE_LIMIT', 30))
-        if ip_hits >= max_ip_per_window:
+        try:
+            decision = rate_limit.consume((rate_limit.key('otp_request:address', client_ip),), max_ip_per_window, 600)
+        except rate_limit.RateLimitUnavailable:
+            return rate_limit.unavailable_response()
+        if not decision.allowed:
             return Response(
                 {'error': 'Too many OTP requests from this device. Please wait a few minutes before retrying.'},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={'Retry-After': str(decision.retry_after_seconds)},
             )
-        if cache.add(ip_rl_key, 1, timeout=600) is False:
-            try:
-                cache.incr(ip_rl_key)
-            except Exception:
-                cache.set(ip_rl_key, ip_hits + 1, timeout=600)
 
         # Enforce email-only authentication for returning visitors and registered_auth
         if intent in ('return_visit', 'registered_auth', 'scheduled_auth'):
@@ -356,11 +356,19 @@ class VerifyOtpView(APIView):
         if not identity.otp_code or not identity.otp_expires_at or identity.otp_expires_at < now:
             return Response({'error': 'Verification code has expired. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Claim one attempt atomically: concurrent guesses (from any worker)
+        # cannot exceed OTP_MAX_ATTEMPTS because the row is only incremented
+        # while it is still below the limit.
+        from django.db.models import F
+        claimed = VisitorIdentity.objects.filter(pk=identity.pk, otp_attempts__lt=max_attempts).update(
+            otp_attempts=F('otp_attempts') + 1)
+        if not claimed:
+            return Response({'error': 'Maximum verification attempts exceeded. Please request a new OTP.'}, status=status.HTTP_400_BAD_REQUEST)
+        identity.refresh_from_db(fields=['otp_attempts'])
+
         is_valid = check_password(otp, identity.otp_code)
 
         if not is_valid:
-            identity.otp_attempts += 1
-            identity.save(update_fields=['otp_attempts'])
             remaining = max(0, max_attempts - identity.otp_attempts)
             return Response({
                 'error': f'Invalid verification code. {remaining} attempt(s) remaining.'

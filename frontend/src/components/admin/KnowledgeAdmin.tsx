@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../../services/api';
+import { ProductKnowledgeReview } from './ProductKnowledgeReview';
 
 interface KnowledgeDoc {
   id: string;
@@ -24,6 +25,8 @@ interface KnowledgeDoc {
   reviewed_by?: string;
   approved_by: string;
   review_notes?: string;
+  product_id?: string | null;
+  product_name?: string | null;
   created_at: string;
 }
 
@@ -45,9 +48,16 @@ export const KnowledgeAdmin: React.FC = () => {
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [products, setProducts] = useState<{ product_id: string; name: string }[]>([]);
+  const [productId, setProductId] = useState('');
+  const [reviewKey, setReviewKey] = useState(0);
 
   useEffect(() => {
     fetchDocs();
+    api
+      .getProductKnowledgeReadiness()
+      .then((data) => setProducts(data.products || []))
+      .catch(() => setProducts([]));
   }, []);
 
   const fetchDocs = async () => {
@@ -73,6 +83,7 @@ export const KnowledgeAdmin: React.FC = () => {
         text: selectedFile ? undefined : textContent,
         source_type: sourceType,
         file: selectedFile || undefined,
+        product_id: productId || undefined,
       });
       if (data && data.success) {
         setUploadSuccess(
@@ -82,6 +93,7 @@ export const KnowledgeAdmin: React.FC = () => {
         setTextContent('');
         setSelectedFile(null);
         await fetchDocs();
+        setReviewKey((k) => k + 1);
       }
     } catch (e: any) {
       setErrorMsg(e?.message || 'Failed to upload knowledge document.');
@@ -153,6 +165,21 @@ export const KnowledgeAdmin: React.FC = () => {
                 placeholder="e.g. CAL Logistics Gateway Specification"
                 className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg px-3 py-2 text-xs text-[#191D1B] placeholder-[#9CA3AF] focus:outline-none focus:border-[#126D65]"
               />
+            </div>
+
+            <div>
+              <label htmlFor="knowledge-product" className="block text-[11px] font-semibold text-[#191D1B] mb-1">Product</label>
+              <select
+                id="knowledge-product"
+                value={productId}
+                onChange={(e) => setProductId(e.target.value)}
+                className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-lg px-3 py-2 text-xs text-[#191D1B] focus:outline-none focus:border-[#126D65]"
+              >
+                <option value="">Not product-specific (general)</option>
+                {products.map((p) => (
+                  <option key={p.product_id} value={p.product_id}>{p.name}</option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -238,6 +265,7 @@ export const KnowledgeAdmin: React.FC = () => {
                           {doc.status.replace('_', ' ')}
                         </span>
                         <span className="text-[10px] font-mono text-[#68716D]">v{doc.version || 1}</span>
+                        <span className="text-[10px] text-[#68716D]">{doc.product_name ? `Product: ${doc.product_name}` : 'General'}</span>
                       </div>
                       <p className="text-[11px] text-[#68716D]">
                         Format: <strong className="text-[#191D1B]">{doc.source_type.toUpperCase()}</strong> • Author: {doc.uploaded_by || 'Staff'}
@@ -334,6 +362,13 @@ export const KnowledgeAdmin: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <ProductKnowledgeReview
+        key={reviewKey}
+        onTransitionDocument={async (docId, action) => {
+          await handleTransition(docId, action);
+        }}
+      />
     </div>
   );
 };

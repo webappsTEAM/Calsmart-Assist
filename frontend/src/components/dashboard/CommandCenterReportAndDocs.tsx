@@ -24,7 +24,7 @@ export const CommandCenterReportAndDocs: React.FC = () => {
   // Consultation Reports config state (§10)
   const [autoReportsEnabled, setAutoReportsEnabled] = useState(true);
   const [reportTitle, setReportTitle] = useState('Business Consultation Report');
-  const [companyBranding, setCompanyBranding] = useState('CALDIM IntelliSolve AI');
+  const [companyBranding, setCompanyBranding] = useState('CAL SmartAssist');
   const [logoUrl, setLogoUrl] = useState('');
   const [companyWebsite, setCompanyWebsite] = useState('https://caldimproducts.com/');
   const [supportContact, setSupportContact] = useState('support@caldimengg.in');
@@ -80,7 +80,7 @@ export const CommandCenterReportAndDocs: React.FC = () => {
       if (repRes) {
         setAutoReportsEnabled(repRes.auto_reports_enabled !== false);
         setReportTitle(repRes.report_title || 'Business Consultation Report');
-        setCompanyBranding(repRes.company_branding || 'CALDIM IntelliSolve AI');
+        setCompanyBranding(repRes.company_branding || 'CAL SmartAssist');
         setLogoUrl(repRes.logo_url || '');
         setCompanyWebsite(repRes.company_website || 'https://caldimproducts.com/');
         setSupportContact(repRes.support_contact || 'support@caldimengg.in');

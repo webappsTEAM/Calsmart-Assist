@@ -1,6 +1,35 @@
 # Calsmart final release readiness — master continuation
 
-## Decision
+## Decision — final software completion (2026-12-07)
+
+| Decision | Verdict |
+|---|---|
+| **LOCAL SOFTWARE COMPLETION** | **COMPLETE.** B1 (shared Redis rate limit, fail closed) and B2 (enforced CSP on the nginx build) are implemented and verified. The quota acceptance check found and fixed a dropped token-budget setting and UI text that overstated enforcement. A compose worker-path defect and a `.mjs` MIME defect were found and fixed. |
+| **EXTERNAL UAT READINESS** | **READY.** Final images were rebuilt and verified: full suites 454 tests (SQLite, PostgreSQL, container) exit 0; Chrome, Firefox and WebKit CSP suites; voice browser suite; `check --deploy`; audits. |
+| **PRODUCTION RELEASE** | **NO-GO.** Remaining gates are all external or owner actions: `CALSMART_FINAL_OWNER_HANDOVER.md` §C (C1–C5), §D (D1–D3), §E (E1–E6). |
+
+Nothing was committed, pushed, merged or deployed. No live provider quota was used, no real email was sent, and voice remains disabled by default.
+
+## Decision — final acceptance and owner handover (2026-12-06)
+
+**Software completion: substantially complete, not fully complete. Production: NO-GO.** The authoritative status is `CALSMART_FINAL_OWNER_HANDOVER.md`, sections A–E. Two locally implementable hardening items remain open: B1, the per-process rate-limit cache, and B2, the missing CSP. External verification, admin data review and deployment prerequisites are outstanding. Nothing was committed, pushed, merged or deployed. No live provider quota was used, no real email was sent, and voice remains disabled by default.
+
+Changes since the previous closure:
+- Per-session, per-visitor and global quota reservations are enforced atomically. Uncertain outcomes count against every limit. PostgreSQL concurrency tests pq01–pq03 cover this.
+- Non-lexical grounding: evidence isolation and phrase-level evidence-restatement detection. A false positive on generic payroll advice was fixed (g21).
+- An outcome-unknown report resend requires explicit, audited staff confirmation (W11).
+- Spoofable `X-Forwarded-For` rate-limit keys were fixed (P01–P04). A staff login brute-force limit was added (P05–P06).
+- New TLS settings: HSTS and the proxy SSL header, each opt-in through environment variables.
+- Migration data-preservation test M01. An isolated PostgreSQL reverse/reapply now covers `staff.0008`.
+- WebKit was run in the Linux Playwright container. It verifies only the unsupported-browser fallback, because that build has no `MediaRecorder`.
+
+Final verification matrix: `CALSMART_FINAL_TEST_REPORT.md`. The superseded per-requirement table that stood here (it marked per-visitor/session limits and WebKit as blocked) is replaced by the handover.
+
+## Decision (previous continuation)
+
+**2026-12-06 — STG-05..STG-13 continuation: production remains NO-GO.** The staged-turn and queue architecture is now implemented and verified locally: write-free generation, complete immutable result, coordinated commit-time revalidation, atomic fenced persistence, regeneration parity, renewable database-time leases with stale-worker fencing, and provider usage recorded outside business rollback. On PostgreSQL 16, a same-conversation enqueue completed in 9–22 ms while a mocked provider was blocked; the locked-mode baseline was 1,587 ms. The remaining blockers are STG-02A/02B grounding of customer-visible narratives and reports, DATA-01 administrator evidence review, the authentication/security closure audit, voice device/provider UAT, WebKit browser coverage, and staging/deployment approval. See `CALSMART_MASTER_IMPLEMENTATION_TRACKER.md` and `CALSMART_IMPLEMENTATION_CONTINUATION.md`.
+
+### Earlier decisions
 
 STG-02A grounding continuation: product-consultation responses use controlled rendering and the report product feature list no longer backfills ungrounded capability names. General-intent generated narratives and report summaries are not yet fully grounded; the complete STG-02A acceptance suite and regression closure remain outstanding. STG-02 and ARCH-01 are not accepted. Product evidence in the local catalog requires administrator review. Production remains NO-GO. See `CALSMART_MASTER_IMPLEMENTATION_TRACKER.md` and `CALSMART_PRODUCT_CAPABILITY_EVIDENCE_REVIEW.md`.
 

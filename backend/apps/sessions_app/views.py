@@ -238,10 +238,8 @@ class EndSessionView(APIView):
 
 
 def _get_client_ip(request) -> str:
-    xff = request.META.get('HTTP_X_FORWARDED_FOR')
-    if xff:
-        return xff.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR') or '127.0.0.1'
+    from apps.core.client_ip import client_ip
+    return client_ip(request)
 
 
 class AnonymousSessionView(APIView):
@@ -269,17 +267,6 @@ class AnonymousSessionView(APIView):
         max_per_window = int(getattr(settings, 'ANONYMOUS_SESSION_RATE_LIMIT', 15))
         max_active_per_ip_hour = int(getattr(settings, 'ANONYMOUS_ACTIVE_PER_IP_HOURLY_CAP', 30))
 
-        rl_key = f"anon_session_rl:{ip}"
-        hits = cache.get(rl_key, 0)
-        if hits >= max_per_window:
-            return Response(
-                {
-                    'error': 'Too many consultation sessions started from this device in a short period. Please wait a moment before starting a new session.',
-                    'retry_after_seconds': window_seconds,
-                },
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-            )
-
         one_hour_ago = dj_timezone.now() - timedelta(hours=1)
         active_anon_recent = VisitorSession.objects.filter(
             ip_address=ip,
@@ -296,11 +283,22 @@ class AnonymousSessionView(APIView):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
-        if cache.add(rl_key, 1, timeout=window_seconds) is False:
-            try:
-                cache.incr(rl_key)
-            except Exception:
-                cache.set(rl_key, hits + 1, timeout=window_seconds)
+        # Shared atomic window limit (apps/core/rate_limit.py); checked after the
+        # active-session cap so refused requests are not counted, as before.
+        from apps.core import rate_limit
+        try:
+            decision = rate_limit.consume((rate_limit.key('anonymous_session:address', ip),),
+                                          max_per_window, window_seconds)
+        except rate_limit.RateLimitUnavailable:
+            return rate_limit.unavailable_response()
+        if not decision.allowed:
+            return Response(
+                {
+                    'error': 'Too many consultation sessions started from this device in a short period. Please wait a moment before starting a new session.',
+                    'retry_after_seconds': window_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
 
         now_utc = dj_timezone.now()
         visitor = Visitor.objects.create(
@@ -355,7 +353,7 @@ class AnonymousSessionView(APIView):
         )
 
         greeting = (
-            "Hi there! Welcome to CALDIM IntelliSolve AI at PSG Alumni Expo 2026. "
+            "Hi there! Welcome to CAL SmartAssist at PSG Alumni Expo 2026. "
             "Feel free to ask anything—whether you're exploring our solutions, looking for ideas, or have a question about how our platforms work."
         )
         ConversationMessage.objects.create(

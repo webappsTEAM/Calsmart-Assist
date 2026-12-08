@@ -1,5 +1,5 @@
 """
-CALDIM IntelliSolve AI — Production Database Restoration Utility
+CAL SmartAssist — Production Database Restoration Utility
 Supports dual-mode: PostgreSQL (via pg_restore / DATABASE_URL) and SQLite.
 Enforces SHA256 integrity verification before replacing production data.
 """

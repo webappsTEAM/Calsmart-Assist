@@ -150,7 +150,7 @@ class VisitorIntentClassifier:
     CALDIM_PRODUCT_MENTIONS = [
         'cal logistics', 'callogistics', 'calems', 'cal ems', 'caltims', 'cal tims',
         'caltrack', 'cal track', 'calbuy', 'cal buy', 'texora', 'intellisolve',
-        'ai beauty consultant', 'beauty consultant', 'calcart', 'cal cart', 'calrims', 'cal rims',
+        'calcart', 'cal cart', 'calrims', 'cal rims',
     ]
 
     def _band(self, score: float) -> str:

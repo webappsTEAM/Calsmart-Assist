@@ -60,6 +60,8 @@ def _serialize_knowledge_doc(doc: KnowledgeDocument, include_revisions: bool = F
         'status': doc.status,
         'version': doc.version,
         'chunks_count': doc.chunks.count(),
+        'product_id': str(doc.product_id) if doc.product_id else None,
+        'product_name': doc.product.name if doc.product_id else None,
         'uploaded_by': doc.uploaded_by,
         'submitted_by': doc.submitted_by,
         'reviewed_by': doc.reviewed_by,
@@ -90,7 +92,7 @@ class KnowledgeDocumentListView(APIView):
     permission_classes = [IsStaffManagerOrAdmin]
 
     def get(self, request):
-        docs = KnowledgeDocument.objects.all().order_by('-created_at')
+        docs = KnowledgeDocument.objects.select_related('product').order_by('-created_at')
         return Response([_serialize_knowledge_doc(d) for d in docs])
 
 
@@ -151,8 +153,21 @@ class KnowledgeUploadView(APIView):
         if source_type not in dict(KnowledgeDocument.SOURCE_TYPES):
             source_type = 'txt'
 
+        product = None
+        product_id = str(request.data.get('product_id') or '').strip()
+        if product_id:
+            from django.core.exceptions import ValidationError
+            from apps.products.models import Product
+            try:
+                product = Product.objects.filter(id=product_id, is_active=True).first()
+            except (ValidationError, ValueError):
+                product = None
+            if product is None:
+                return Response({'error': 'Selected product was not found.'}, status=status.HTTP_400_BAD_REQUEST)
+
         checksum = hashlib.sha256(raw_text.encode('utf-8')).hexdigest()
         doc = KnowledgeDocument.objects.create(
+            product=product,
             title=title,
             source_type=source_type,
             raw_text=raw_text,

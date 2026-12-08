@@ -324,11 +324,14 @@ def _sanitize_visual_schema(visual):
 
 def _has_undeclared_catalog_reference(payload, catalog_product_names):
     """Conservatively catch named catalog references outside declared claims."""
-    patterns = [re.compile(r'(?<!\w)' + re.escape(name.strip()) + r'(?!\w)', re.IGNORECASE)
-                for name in catalog_product_names if isinstance(name, str) and len(name.strip()) >= 3]
+    # STG-02B: shares the narrative detector, so CAL-prefixed brand tokens,
+    # company offering statements and first-person offerings are caught too.
+    from apps.ai.narrative_grounding import OfferingReferenceDetector
+    detector = OfferingReferenceDetector(tuple(name for name in catalog_product_names
+                                               if isinstance(name, str) and len(name.strip()) >= 3))
     def walk(value):
         if isinstance(value, str):
-            return any(pattern.search(value) for pattern in patterns)
+            return detector.references(value)
         if isinstance(value, list):
             return any(walk(item) for item in value)
         if isinstance(value, dict):

@@ -1,7 +1,7 @@
 import threading
 from unittest.mock import patch
 from django.db import connection, close_old_connections
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from apps.consultations.models import ConsultationState
 from apps.conversations.models import Conversation, ConversationMessage
@@ -11,6 +11,7 @@ from apps.visitors.models import Visitor
 
 
 class SessionClosureRaceTests(TransactionTestCase):
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     def test_closed_session_cannot_commit_generated_business_state(self):
         if connection.vendor != 'postgresql':
             self.skipTest('Requires PostgreSQL independent row locks')
@@ -94,6 +95,7 @@ class SessionClosureRaceTests(TransactionTestCase):
         self.assertFalse(VisitorConsent.objects.filter(visitor=visitor).exists())
         self.assertFalse(ConversationMessage.objects.filter(conversation=conversation, role='assistant').exists())
 
+    @override_settings(QUEUE_EXECUTION_MODE='locked')  # legacy rollback-mode coverage
     def test_failed_provider_does_not_write_fallback_after_closure(self):
         if connection.vendor != 'postgresql':
             self.skipTest('Requires PostgreSQL independent row locks')

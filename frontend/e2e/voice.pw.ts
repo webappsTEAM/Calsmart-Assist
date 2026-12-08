@@ -29,7 +29,10 @@ test('real MediaRecorder preserves the typed draft and never auto-sends', async 
   const input = page.getByLabel('Consultation message input');
   await expect(input).toBeVisible();
   await input.fill('Existing draft');
-  const supported = await page.evaluate(() => Boolean(window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof window.MediaRecorder === 'function'));
+  const supported = await page.evaluate(() => Boolean(window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function' && (typeof window.MediaRecorder === 'function' || typeof window.AudioContext?.prototype?.createScriptProcessor === 'function')));
+  testInfo.annotations.push({ type: 'media-recording', description: supported ? 'supported' : 'unsupported-fallback' });
+  const capabilities = await page.evaluate(() => ({ secure: window.isSecureContext, getUserMedia: typeof navigator.mediaDevices?.getUserMedia, mediaRecorder: typeof window.MediaRecorder }));
+  console.log(`[${testInfo.project.name}] media-recording: ${supported ? 'supported' : 'unsupported-fallback'} ${JSON.stringify(capabilities)}`);
   await page.getByRole('button', { name: 'Voice input', exact: true }).click();
   if (!supported) {
     await expect(page.getByText(/Microphone recording requires a secure origin and a supported browser/)).toBeVisible();
@@ -39,7 +42,8 @@ test('real MediaRecorder preserves the typed draft and never auto-sends', async 
     return;
   }
   await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
-  await page.waitForTimeout(800);
+  // Stop once voice activity detection has heard the fake microphone (silence is never sent).
+  await expect(page.getByText('Listening…', { exact: true })).toBeVisible({ timeout: 10000 });
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(input).toHaveValue('Existing draft synthetic speech');
   expect(transcriptions).toBe(1);
@@ -49,12 +53,15 @@ test('real MediaRecorder preserves the typed draft and never auto-sends', async 
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(input).toHaveValue('Existing draft synthetic speech');
   expect(transcriptions).toBe(1);
+  await page.getByRole('button', { name: 'Voice options' }).click();
   const fallback = page.getByLabel(/Allow browser speech services/);
   await expect(fallback).not.toBeChecked();
+  await expect(page.getByText(/Instant browser recognition/)).toHaveCount(0);
   await fallback.check();
-  await expect(page.getByRole('button', { name: 'Browser mic' })).toBeVisible();
-  const autoplay = page.getByLabel('Automatically speak replies to voice messages');
+  await expect(page.getByText(/Instant browser recognition/).first()).toBeVisible();
+  const autoplay = page.getByLabel(/Automatically speak responses/);
   await expect(autoplay).not.toBeChecked();
+  await page.getByRole('button', { name: 'Close voice options' }).click();
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect.poll(() => sends).toBe(1);
 });

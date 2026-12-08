@@ -67,7 +67,7 @@ class GenerateProposalView(APIView):
         body_style = ParagraphStyle('Body', parent=styles['Normal'], fontSize=10, textColor=colors.HexColor('#334155'), leading=14, spaceAfter=8)
 
         story = []
-        story.append(Paragraph("CALDIM IntelliSolve AI — Executive Proposal", title_style))
+        story.append(Paragraph("CAL SmartAssist — Executive Proposal", title_style))
         story.append(Paragraph(f"Client: <b>{visitor.company_name}</b> | Attn: {visitor.full_name} ({visitor.designation}) | Date: {datetime.now().strftime('%B %d, %Y')}", subtitle_style))
         story.append(HRFlowable(width="100%", thickness=2, color=colors.HexColor('#1477f0'), spaceAfter=15))
 

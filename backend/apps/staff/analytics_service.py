@@ -13,7 +13,7 @@ from apps.expo.models import ExpoEvent, ExpoEventDay
 
 class CommandCenterAnalyticsService:
     """
-    Truthful, verifiable aggregation engine for the CALDIM IntelliSolve AI Command Center.
+    Truthful, verifiable aggregation engine for the CAL SmartAssist Command Center.
     Guarantees that 100% of KPIs, charts, percentages, API metrics, and feeds originate
     directly from actual database records with zero artificial baselines or fake fallbacks.
     """

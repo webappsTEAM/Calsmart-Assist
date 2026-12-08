@@ -4,9 +4,14 @@ from apps.core.models import BaseModel
 
 
 class ExpoEvent(BaseModel):
-    name = models.CharField(max_length=255, default='PSG Alumni Expo 2026')
+    name = models.CharField(max_length=255, default='PSG Technology & Innovation Expo 2026')
+    # The slug is an identifier only; existing events keep their original slug.
     slug = models.SlugField(unique=True, default='psg-alumni-expo-2026')
-    description = models.TextField(blank=True, default='CALDIM AI Business Consulting & Product Showcase at PSG Alumni Expo')
+    description = models.TextField(blank=True, default='CALDIM AI Business Consulting & Product Showcase at PSG Technology & Innovation Expo')
+    # Authoritative branding for visitor emails, reports and the closing message.
+    booth_number = models.CharField(max_length=32, blank=True, default='')
+    company_name = models.CharField(max_length=120, blank=True, default='CALDIM')
+    website_url = models.URLField(blank=True, default='https://caldimproducts.com/')
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
     timezone = models.CharField(max_length=64, default='Asia/Kolkata')

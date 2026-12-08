@@ -31,6 +31,10 @@ class Conversation(BaseModel):
     intent_summary = models.CharField(max_length=100, blank=True, default='')
     completed_at = models.DateTimeField(null=True, blank=True)
     topic_summary = models.TextField(blank=True, default='')
+    # Product-specific chat scope. Set once at creation and never changed for a
+    # conversation that has messages; null means a general consultation.
+    product = models.ForeignKey('products.Product', on_delete=models.PROTECT, null=True, blank=True,
+                                related_name='scoped_conversations')
     
     # FIFO Queue and Serialization Tracking
     current_sequence_counter = models.PositiveIntegerField(default=0)
@@ -82,6 +86,11 @@ class QueuedMessage(BaseModel):
     worker_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
     lease_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
     next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # STG-11/12: durable ownership token, monotonically increasing fencing
+    # generation and independently committed heartbeat (database time).
+    lease_token = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    fencing_generation = models.PositiveBigIntegerField(default=0)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
     dead_lettered_at = models.DateTimeField(null=True, blank=True)
     
     # Linked conversation messages

@@ -6,6 +6,10 @@ from datetime import timedelta
 from .models import VoiceQuota, VoiceReservation
 
 
+# Every transcription request is accounted at least this many seconds.
+MIN_STT_SECONDS = 10
+
+
 class QuotaExceeded(Exception):
     pass
 
@@ -72,3 +76,23 @@ def reserve(session_id, kind, units, request_id, fingerprint=''):
         row.counters = data
         row.save(update_fields=['counters'])
         VoiceReservation.objects.create(request_id=request_id, session_id=session_id, kind=kind, units=units, fingerprint=fingerprint)
+
+
+def stt_status(session_id):
+    """Read-only remaining speech-to-text allowance for one session (no lock, advisory).
+
+    Reservations remain the enforcement point; this only lets the client choose
+    between segmented live dictation and a single complete-recording request.
+    """
+    now = timezone.now()
+    day, hour = now.strftime('%Y-%m-%d'), now.strftime('%Y-%m-%dT%H')
+    row = VoiceQuota.objects.filter(pk='global').first()
+    data = row.counters if row else {}
+    minute_used = VoiceReservation.objects.filter(kind='stt', created_at__gt=now - timedelta(minutes=1)).count()
+    seconds = min(settings.VOICE_SESSION_STT_SECONDS - data.get(f'stt:session:{session_id}:{day}', 0),
+                  settings.VOICE_STT_DAILY_SECONDS - data.get(f'stt:seconds:{day}', 0),
+                  settings.VOICE_STT_HOURLY_SECONDS - data.get(f'stt:hour:{hour}', 0))
+    return {'seconds_remaining': max(0, seconds),
+            'requests_remaining': max(0, settings.VOICE_STT_DAILY_REQUESTS - data.get(f'stt:requests:{day}', 0)),
+            'minute_requests_remaining': max(0, settings.VOICE_STT_MINUTE_REQUESTS - minute_used),
+            'min_seconds_per_request': MIN_STT_SECONDS}

@@ -1,4 +1,4 @@
-# CALDIM IntelliSolve AI — Developer Setup & Operator Runbook
+# CAL SmartAssist — Developer Setup & Operator Runbook
 
 **Primary Event:** PSG Alumni Expo 2026  
 **Hardware:** Laptop / Desktop with Exhibition Touch Monitor  

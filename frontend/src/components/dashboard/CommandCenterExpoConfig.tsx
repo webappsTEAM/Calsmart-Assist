@@ -72,7 +72,7 @@ export const CommandCenterExpoConfig: React.FC = () => {
   const [walkInInstructions, setWalkInInstructions] = useState('');
 
   // Kiosk Safeguards & Dynamic Branding State
-  const [brandName, setBrandName] = useState('CALDIM IntelliSolve AI');
+  const [brandName, setBrandName] = useState('CAL SmartAssist');
   const [supportEmail, setSupportEmail] = useState('');
   const [inactivitySeconds, setInactivitySeconds] = useState(60);
   const [idleCountdownSeconds, setIdleCountdownSeconds] = useState(15);
@@ -157,7 +157,7 @@ export const CommandCenterExpoConfig: React.FC = () => {
     setQrEntryEnabled(res.qr_entry_enabled !== false);
     setRegisteredInstructions(res.registered_instructions || '');
     setWalkInInstructions(res.walk_in_instructions || '');
-    setBrandName(res.brand_name || 'CALDIM IntelliSolve AI');
+    setBrandName(res.brand_name || 'CAL SmartAssist');
     setSupportEmail(res.support_email || '');
     setInactivitySeconds(res.kiosk_inactivity_seconds || 60);
     setIdleCountdownSeconds(res.idle_countdown_seconds || 15);
@@ -268,7 +268,7 @@ export const CommandCenterExpoConfig: React.FC = () => {
       qrEntryEnabled !== (savedConfig.qr_entry_enabled !== false) ||
       registeredInstructions !== (savedConfig.registered_instructions || '') ||
       walkInInstructions !== (savedConfig.walk_in_instructions || '') ||
-      brandName !== (savedConfig.brand_name || 'CALDIM IntelliSolve AI') ||
+      brandName !== (savedConfig.brand_name || 'CAL SmartAssist') ||
       supportEmail !== (savedConfig.support_email || '') ||
       inactivitySeconds !== (savedConfig.kiosk_inactivity_seconds || 60) ||
       idleCountdownSeconds !== (savedConfig.idle_countdown_seconds || 15) ||
@@ -618,7 +618,7 @@ export const CommandCenterExpoConfig: React.FC = () => {
               <span>1. Visitor Registration &amp; Access Mode</span>
             </h3>
             <p className="text-xs text-[#68716D] mt-0.5">
-              Select how visitors enter the CALDIM IntelliSolve AI consultation experience. Settings for both modes are preserved when switching.
+              Select how visitors enter the CAL SmartAssist consultation experience. Settings for both modes are preserved when switching.
             </p>
           </div>
           {registrationMode !== activeSavedMode && (

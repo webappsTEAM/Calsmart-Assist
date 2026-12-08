@@ -1,4 +1,4 @@
-# Frontend Dockerfile for CALDIM IntelliSolve AI
+# Frontend Dockerfile for CAL SmartAssist
 FROM node:22-alpine AS build
 
 WORKDIR /app

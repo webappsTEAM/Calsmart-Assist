@@ -11,7 +11,6 @@ const SLUG_IMAGE_MAP: Record<string, string> = {
   calems: workforceImg,
   caltims: manufacturingImg,
   calbuy: procurementImg,
-  'ai-beauty-consultant': visionAiImg,
   calcart: procurementImg,
   calrims: workforceImg,
   'asset-management': maintenanceImg,
@@ -28,7 +27,6 @@ const PRODUCT_WEBSITE_URL_MAP: Record<string, string> = {
   calbuy: 'https://caldimproducts.com/products/calbuy',
   calems: 'https://caldimproducts.com/products/calems',
   calcart: 'https://caldimproducts.com/products/calcart',
-  'ai-beauty-consultant': 'https://caldimproducts.com/products/ai-beauty-consultant',
   'asset-management': 'https://caldimproducts.com/products/assetmanagement',
   'cal-asset-management': 'https://caldimproducts.com/products/assetmanagement',
   assetmanagement: 'https://caldimproducts.com/products/assetmanagement',
@@ -116,7 +114,6 @@ export function matchRecommendationToCatalogProduct(
       (pSlug === 'calems' && recNorm.includes('calems')) ||
       (pSlug === 'calbuy' && recNorm.includes('calbuy')) ||
       (pSlug === 'callogistics' && recNorm.includes('logistics')) ||
-      (pSlug === 'aibeautyconsultant' && (recNorm.includes('beauty') || recNorm.includes('consultant'))) ||
       (pSlug === 'calcart' && (recNorm.includes('cart') || recNorm.includes('commerce'))) ||
       (pSlug === 'calrims' && (recNorm.includes('rims') || recNorm.includes('recruit') || recNorm.includes('talent'))) ||
       (pSlug.includes('asset') && (recNorm.includes('assetmanagement') || recNorm.includes('calasset') || recNorm.includes('equipmentlifecycle')))
@@ -155,7 +152,7 @@ export function resolveProductPhoto(product?: Product, recommendationName?: stri
     if (key.includes('calems') || key.includes('workforce')) return workforceImg;
     if (key.includes('caltims') || key.includes('tool')) return manufacturingImg;
     if (key.includes('calbuy') || key.includes('procurement')) return procurementImg;
-    if (key.includes('vision') || key.includes('beauty')) return visionAiImg;
+    if (key.includes('vision')) return visionAiImg;
     if (key.includes('asset') || key.includes('maintenance') || key.includes('ped') || key.includes('materialhandling') || key.includes('tvsped') || key.includes('tvs')) return maintenanceImg;
   }
 

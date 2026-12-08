@@ -42,6 +42,8 @@ def record_consent_change(
     resolved_purpose = purpose or default_purposes.get(consent_type, consent_type)
 
     with transaction.atomic():
+        from apps.visitors.coordination import lock_visitor_context
+        lock_visitor_context(visitor.pk)  # STG-08 shared coordination lock
         consent, created = VisitorConsent.objects.update_or_create(
             visitor=visitor,
             consent_type=consent_type,

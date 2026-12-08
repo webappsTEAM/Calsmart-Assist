@@ -1,0 +1,528 @@
+{
+  "_about": "DATA-01 evidence proposals for administrator review. Each entry locates an exact passage by start/end anchors in a product document; the prepare_capability_evidence command extracts the verbatim text from the database document. 'end': null means the end of the start line. Nothing here approves a capability.",
+  "documents": {
+    "beauty": "AI Beauty Consultant — Enterprise System Architecture & Knowledge Base",
+    "asset": "CAL Asset Management — Enterprise Equipment Lifecycle, DAG Approval Matrix & Multi-Plant Operations Portal",
+    "logistics": "CAL Logistics — Integrated Warehouse Management & Supply Chain Execution Command Center",
+    "logistics_overview": "CAL Logistics — Project Overview & Key Modules",
+    "calbuy": [
+      "CALBUY Procurement AI — Tech Stack & Module Architecture",
+      "CALBUY — Tech Stack & Modules Reference"
+    ],
+    "calcart": "Cal Cart — Enterprise Modular Commerce Engine & Knowledge Base",
+    "calems": "CALems — Enterprise Master Blueprint & Employee Lifecycle Suite",
+    "calems_blueprint": "CALems — Complete Module Blueprint & Deep-Dive Encyclopedia",
+    "calrims": "CALRIMS — AI-Powered Talent Acquisition & Recruitment Operating System",
+    "calrims_reference": [
+      "CALRIMS — Tech Stack & Modules Reference Guide",
+      "CALRIMS — Tech Stack & Modules Reference"
+    ],
+    "caltims": "CALTIMS — Enterprise Workforce, Geofence Attendance & 7th CPC Government Payroll OS",
+    "caltims_reference": [
+      "CALTIMS — Tech Stack & Module Architecture Guide",
+      "CALTIMS — Tech Stack & Modules Reference"
+    ]
+  },
+  "proposals": [
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "468-Point 3D Face Mesh & Multi-Spectral Skin Diagnostics",
+      "document": "beauty",
+      "start": "* **MediaPipe 3D Face Landmarking:**",
+      "end": "to guarantee frontal alignment.",
+      "assessment": "partial",
+      "limitations": "The passage documents 468-point 3D landmark detection. The capability record's eight named skin metrics and its LAB / K-Means / HSV-CLAHE methods were not found as stated in the product documentation."
+    },
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "B2B Salon Marketplace & Smart Slot Locking Engine",
+      "document": "beauty",
+      "start": "Equips salon owners with modern enterprise tools",
+      "end": "AI-driven no-show risk reduction.",
+      "assessment": "partial",
+      "limitations": "A 10-minute hold period and automated waitlist escalation are not stated in the documentation."
+    },
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "Ingredient Safety & Conflict Scanner (OCR)",
+      "document": "beauty",
+      "start": "* **OCR Label Parsing:**",
+      "end": "multiple overlapping peeling acids).",
+      "assessment": "supported",
+      "limitations": "The OCR engine is not named in this passage."
+    },
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "Model Memory Guard & Dynamic Fallback Engine",
+      "document": "beauty",
+      "start": "Designed with operational resilience as a primary architectural pillar",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "A specific memory threshold (< 1 GB) and 'zero downtime' are not stated in the documentation."
+    },
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "Predictive No-Show ML Engine",
+      "document": "beauty",
+      "start": "* **Predictive No-Show Risk Engine (`_calculate_noshow_score`):**",
+      "end": "to protect salon revenue.",
+      "assessment": "partial",
+      "limitations": "Documented as a rule-based points model with SMS or email reminders. XGBoost/LightGBM models, weather inputs and WhatsApp deposit prompts are not documented."
+    },
+    {
+      "product": "ai-beauty-consultant",
+      "capability": "Virtual Try-On & Digital Makeover Studio",
+      "document": "beauty",
+      "start": "* **AR Lip Color Simulation:**",
+      "end": "chromatic hue shifts for instant virtual try-on.",
+      "assessment": "partial",
+      "limitations": "Documented: lip colour, foundation shade matching and hair colour. Blush and eyeshadow rendering are not documented."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Enterprise 7-Stage DAG Workflow Approval Matrix",
+      "document": "asset",
+      "start": "The system replaces manual, paper-based, and fragmented departmental tracking",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "The documentation describes a deployment for a specific manufacturing client; applicability to other organisations requires confirmation."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Equipment Request Lifecycle & Asset Bridging",
+      "document": "asset",
+      "start": "* Captures initial material handling requirements across 7 standardized request types",
+      "end": "unique alphanumeric tracking identifiers (`mhRequestId`).",
+      "assessment": "partial",
+      "limitations": "Direct bridging to an asset registry is not stated in this passage."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Physical Asset Tagging & Equipment Lifecycle Management",
+      "document": "asset",
+      "start": "* **Automated Sequential Physical Asset Tagging:**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "The tag format shown is client-specific."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Predictive Lead Time Estimation & Rule-Based AI Engine",
+      "document": "asset",
+      "start": "* **Multi-Parameter Predictive Lead-Time Engine:**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "Predicted durations and confidence scores are estimates, not commitments."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Secure 5-Stage CAD File Upload Pipeline & ClamAV Antivirus",
+      "document": "asset",
+      "start": "* **Zero-Trust 5-Stage ClamAV File Security Pipeline:**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "asset-management",
+      "capability": "Technical Quality Review & 10-Point SOP Checklist Engine",
+      "document": "asset",
+      "start": "* **10-Point Technical SOP Quality Checklist:**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "asset-management",
+      "capability": "Vendor Registry, Capacity Loading & Monthly QCD Scoring",
+      "document": "asset",
+      "start": "* Maintains the master registry of approved fabrication vendors",
+      "end": "against configured capacity thresholds.",
+      "assessment": "partial",
+      "limitations": "Monthly QCD scoring and trend analytics are not part of this passage."
+    },
+    {
+      "product": "asset-management",
+      "capability": "Visual Workflow Studio (XYFlow / React Flow DAG)",
+      "document": "asset",
+      "start": "| **Workflow & Graph Execution** |",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "3D Warehouse Digital Twin",
+      "document": "logistics_overview",
+      "start": "3D Warehouse Digital Twin: Interactive warehouse visualization",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Real-time rack and bin status is not stated in this passage."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Dynamic Putaway Logic & Directed Pick Execution",
+      "document": "logistics",
+      "start": "Directed-putaway task generation by SKU volume",
+      "end": "operator confirmation via RF/\nbarcode scan.",
+      "assessment": "partial",
+      "limitations": "This passage covers putaway only; picking is evidenced separately under Warehouse Execution & Picking."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Fleet, Transportation & GPS Telematics",
+      "document": "logistics",
+      "start": "Vehicle asset registry (trucks, LCVs, trailers)",
+      "end": "route\nhistory.",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Gate Management, Dock Scheduling & Digital Token System",
+      "document": "logistics",
+      "start": "Gate arrival check-in with digital gate passes",
+      "end": "unloading and\ndeparture.",
+      "assessment": "partial",
+      "limitations": "Gate OCR/ANPR and pre-booked dock appointments are not documented."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Material Traceability",
+      "document": "logistics_overview",
+      "start": "Material Traceability: Tracks batches, heat numbers",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Multi-Facility Warehouse Structuring & 3D Spatial Digital Twin",
+      "document": "logistics",
+      "start": "Hierarchical modeling — Campus",
+      "end": "tier-by-tier load distribution on hover.",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Outbound Staging, Dispatch Verification & E-Way Bill Integration",
+      "document": "logistics",
+      "start": "Outbound bay assignment and truck-loading verification",
+      "end": "E-Way bill compliance and tax-invoice attachment.",
+      "assessment": "partial",
+      "limitations": "The documentation states E-Way bill compliance and attachment, not automated E-Way bill generation."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "QC Hold, Laboratory Sampling & Heat-Number Traceability",
+      "document": "logistics",
+      "start": "Automated QC inspection orders on GRN posting",
+      "end": "Quarantined / Damaged.",
+      "assessment": "partial",
+      "limitations": "Heat-number traceability is not part of this passage; it is evidenced under Material Traceability."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Quality Control & QC Hold",
+      "document": "logistics",
+      "start": "automatic quarantine posting that books stock under QC_HOLD",
+      "end": "until quality clearance.",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Receiving, Weighbridge Integration & Advance Ship Notices (ASN)",
+      "document": "logistics",
+      "start": "Weighbridge intake of net/gross/tare weight",
+      "end": "evaluate dock productivity.",
+      "assessment": "partial",
+      "limitations": "ASN reconciliation and discrepancy claims are documented in a separate section (Inbound Discrepancy Gate) and are not part of this passage."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "TMS & GPS Fleet Tracking",
+      "document": "logistics",
+      "start": "Multi-drop route sequencing to minimize kilometers",
+      "end": "GPS coordinates and delivery photo.",
+      "assessment": "partial",
+      "limitations": "Vehicle and driver assignment, live geofence tracking and automated dispatch execution are not documented."
+    },
+    {
+      "product": "cal-logistics",
+      "capability": "Warehouse Execution & Picking",
+      "document": "logistics",
+      "start": "Wave planning by carrier, departure time and route",
+      "end": "to prevent picking errors.",
+      "assessment": "partial",
+      "limitations": "RF terminal handling-unit workflows are not stated in this passage."
+    },
+    {
+      "product": "calbuy",
+      "capability": "RFQ & Comparative Matrix",
+      "document": "calbuy",
+      "start": "Builds side-by-side vendor evaluations",
+      "end": "rather than auto-awarded.",
+      "assessment": "supported",
+      "limitations": "The documentation notes a Source-to-PO operational boundary for several analytics and agent modules."
+    },
+    {
+      "product": "calbuy",
+      "capability": "Supplier Scorecard",
+      "document": "calbuy",
+      "start": "Manages vendor profiles, plant locations",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "The scorecard criteria in the capability record (delivery timeliness, rejected PPM, price adherence) are not documented."
+    },
+    {
+      "product": "calcart",
+      "capability": "Concurrency-Safe Inventory & Stock Reservation",
+      "document": "calcart",
+      "start": "* **Concurrency-Safe Inventory & Anti-Overselling Pipeline:**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "PostgreSQL advisory locks are not stated; the passage documents row-level locking."
+    },
+    {
+      "product": "calcart",
+      "capability": "Double-Entry Stored-Value Financial Ledgers",
+      "document": "calcart",
+      "start": "* **Double-Entry Stored-Value Ledger (GAP-14 / GAP-13):**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "calcart",
+      "capability": "Indian Statutory GST & Fiscal Invoicing Engine",
+      "document": "calcart",
+      "start": "* **Statutory Indian GST Compliance Engine (GAP-11):**",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "Statutory compliance of a specific deployment requires separate verification."
+    },
+    {
+      "product": "calcart",
+      "capability": "Multi-Tenant Store Engine & Two-Phase Custom Domains",
+      "document": "calcart",
+      "start": "* Implements two-phase custom domain verification",
+      "end": null,
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "calcart",
+      "capability": "Razorpay Cryptographic Payment Pipeline",
+      "document": "calcart",
+      "start": "| **Payments & Gateway** |",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Automatic refunds on failure are not stated in this passage."
+    },
+    {
+      "product": "calcart",
+      "capability": "Reverse Logistics & Return Lifecycle FSM",
+      "document": "calcart",
+      "start": "* **Reverse Logistics & Flexible Return Routing (GAP-13 / GAP-14):**",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Depot inspection grading and automated exchange-order generation are not stated in this passage."
+    },
+    {
+      "product": "calems",
+      "capability": "AI Anomaly & Suspicious Activity Detection Engine",
+      "document": "calems",
+      "start": "• Surveillance against 4 major operational irregularities:",
+      "end": "impossible time windows.",
+      "assessment": "partial",
+      "limitations": "Documented irregularities are missing punches, salary-slip discrepancies, abnormal shifts and phantom swipes. Muster-roll changes and anomalous expense claims are not documented."
+    },
+    {
+      "product": "calems",
+      "capability": "Attendance & GPS Geofencing",
+      "document": "calems_blueprint",
+      "start": "- On mobile, it reads GPS coordinates",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Biometric clock-in and late check-in analytics are documented elsewhere (Live Attendance) and are not part of this passage."
+    },
+    {
+      "product": "calems",
+      "capability": "Core Employee Management & Digital Profile (Employee360)",
+      "document": "calems",
+      "start": "• Serves as the single source of truth for all human capital records",
+      "end": "with upload verification workflows.",
+      "assessment": "supported",
+      "limitations": "ESI identifiers are not listed in this passage."
+    },
+    {
+      "product": "calems",
+      "capability": "Dynamic CTC & Automated Payroll",
+      "document": "calems",
+      "start": "• Automated Monthly Run Calculator:",
+      "end": "below statutory limit (₹21,000).",
+      "assessment": "supported",
+      "limitations": "Password-protected payslips are not part of this passage. Statutory rates must be verified for the payroll period."
+    },
+    {
+      "product": "calems",
+      "capability": "LERA AI Co-Pilot",
+      "document": "calems_blueprint",
+      "start": "Frontline employees frequently have questions regarding policies",
+      "end_line_containing": "**Human-in-the-Loop Governance**",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "calems",
+      "capability": "Live Attendance, Biometrics & Shift Management",
+      "document": "calems",
+      "start": "• Multi-channel check-in/check-out:",
+      "end": "3 late marks = 0.5 Day Leave\ndeduction).",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "calems",
+      "capability": "Office360, Live Presence & Desk Geo-Monitoring",
+      "document": "calems",
+      "start": "• Live Presence Floorboard:",
+      "end": "and exact timestamp.",
+      "assessment": "partial",
+      "limitations": "Desk geo-fencing and live occupancy telemetry are not documented."
+    },
+    {
+      "product": "calems",
+      "capability": "Shift & 24/7 Roster Management",
+      "document": "calems",
+      "start": "• Shift configuration & roster engine:",
+      "end": "0.5 Day Leave\ndeduction).",
+      "assessment": "partial",
+      "limitations": "A peer-swap workflow with lead approval is not documented."
+    },
+    {
+      "product": "calems",
+      "capability": "Visual Workflow Studio (DAG)",
+      "document": "calems_blueprint",
+      "start": "Hardcoding business approval processes into software",
+      "end_line_containing": "Real-time evaluation of branching logic",
+      "assessment": "supported",
+      "limitations": ""
+    },
+    {
+      "product": "calrims",
+      "capability": "AI Resume Parsing & Multi-Dimensional Screening",
+      "document": "calrims",
+      "start": "* Uses structured JSON schema LLM prompting against the job description",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Screening free of recruiter bias is not established by the documentation; AI scoring should be reviewed by recruiters."
+    },
+    {
+      "product": "calrims",
+      "capability": "Automated Offer Letter & Dynamic Template Pipeline",
+      "document": "calrims_reference",
+      "start": "- **What It Does:** Automates post-selection workflows: renders HTML offer templates",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "A digital-signature workflow is not stated in this passage."
+    },
+    {
+      "product": "calrims",
+      "capability": "Digital Onboarding & Employee ID Card Generator",
+      "document": "calrims_reference",
+      "start": "| **Server PDF & Sanitization** |",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "The passage documents PDF rendering for offer letters and ID cards only. Self-service document upload, automated photo capture and QR verification are not stated."
+    },
+    {
+      "product": "calrims",
+      "capability": "Live AI Multi-Stage Interview & Proctoring Room",
+      "document": "calrims",
+      "start": "* **Active Proctoring & Anti-Cheat Monitoring:**",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "This passage covers proctoring; the aptitude and AI interview rounds are documented in the same module but outside this passage."
+    },
+    {
+      "product": "calrims",
+      "capability": "Sandboxed Multi-Language Coding Execution Engine",
+      "document": "calrims",
+      "start": "| **Code Execution** |",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Test-case verification and complexity analysis are not stated in this passage."
+    },
+    {
+      "product": "caltims",
+      "capability": "Core Corporate CTC Payroll & Retrospective Arrears",
+      "document": "caltims",
+      "start": "* **Automated Retrospective Arrears Engine:**",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Configurable earnings and deductions and Loss of Pay are not part of this passage."
+    },
+    {
+      "product": "caltims",
+      "capability": "Dual-Session Biometric Geofencing & Anti-Spoofing",
+      "document": "caltims",
+      "start": "* **Dual-Session Geofencing (`START_DAY` & `END_DAY`):**",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "Selfie anti-spoofing, Haversine radius checks and jitter filtering are documented in adjacent passages, not this one."
+    },
+    {
+      "product": "caltims",
+      "capability": "Indian Statutory Tax & Enterprise TDS Engine",
+      "document": "caltims_reference",
+      "start": "- **Explanation:** A full-scale Indian TDS compliance engine",
+      "end": null,
+      "assessment": "supported",
+      "limitations": "Statutory compliance of a specific deployment requires separate verification."
+    },
+    {
+      "product": "caltims",
+      "capability": "Multi-Department Exit Clearance & Gratuity Calculation",
+      "document": "caltims_reference",
+      "start": "- **Explanation:** Implements Indian statutory compliance: state-wise Professional Tax",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "IT/Admin/HR asset sign-off is not stated in this passage."
+    },
+    {
+      "product": "caltims",
+      "capability": "Timesheet Management & Dynamic Shift Rostering",
+      "document": "caltims",
+      "start": "* **Weekly & Daily Timesheet Entry Grid:**",
+      "end_line_containing": "* **Shift Rostering Master:**",
+      "assessment": "partial",
+      "limitations": "Manager approval gates and peer-swap workflows are not stated in this passage."
+    },
+    {
+      "product": "caltims",
+      "capability": "VII Central Pay Commission (VII CPC) Government Payroll",
+      "document": "caltims",
+      "start": "* **7th CPC 18-Level Pay Matrix:**",
+      "end": null,
+      "assessment": "partial",
+      "limitations": "DA, HRA (X/Y/Z), NPA and Transport Allowance are not part of this passage."
+    }
+  ],
+  "missing": [
+    {
+      "product": "caltims",
+      "capability": "Contractor Labor Roster",
+      "required": "A CALTIMS document describing multi-contractor muster-roll verification and daily gate-pass generation. The available documentation only describes contractor payouts and TDS (Form 26Q).",
+      "related_source": "CALTIMS — Tech Stack & Module Architecture Guide, section 20 'contractors (Contractor & Vendor Payouts)'"
+    },
+    {
+      "product": "caltims",
+      "capability": "Overtime Verification Engine",
+      "required": "A CALTIMS document describing pre-approved and post-shift overtime validation against line output. The available documentation only describes overtime logging in timesheets and overtime multipliers in payroll policy.",
+      "related_source": "CALTIMS — Enterprise Workforce document, 'Weekly & Daily Timesheet Entry Grid'"
+    }
+  ]
+}

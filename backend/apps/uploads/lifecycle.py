@@ -202,7 +202,9 @@ def cleanup_expired_visitor_documents(batch_size: int = 50) -> Dict[str, int]:
         UploadedDocument.objects.filter(
             Q(expires_at__lte=now) & (
                 Q(status__in=['active', 'expired']) |
-                Q(status='deletion_failed', deletion_attempts__lt=max_retries, updated_at__lte=retry_delay_cutoff)
+                Q(status='deletion_failed', deletion_attempts__lt=max_retries, updated_at__lte=retry_delay_cutoff) |
+                # A worker that stopped mid-deletion leaves 'deleting'; recover it after the retry delay.
+                Q(status='deleting', updated_at__lte=retry_delay_cutoff)
             )
         ).order_by('expires_at')[:batch_size].values_list('id', flat=True)
     )
@@ -210,8 +212,9 @@ def cleanup_expired_visitor_documents(batch_size: int = 50) -> Dict[str, int]:
     for doc_id in candidate_ids:
         with transaction.atomic():
             claimed = UploadedDocument.objects.filter(
+                Q(status__in=['active', 'expired', 'deletion_failed']) |
+                Q(status='deleting', updated_at__lte=retry_delay_cutoff),
                 id=doc_id,
-                status__in=['active', 'expired', 'deletion_failed'],
             ).update(status='deleting', updated_at=now)
         if not claimed:
             continue

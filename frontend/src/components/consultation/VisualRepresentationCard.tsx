@@ -530,7 +530,7 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
             {/* Modal Bottom Footer */}
             <div className="px-5 py-2.5 border-t border-[#DDE2DE] bg-[#FBFBFA] flex items-center justify-between text-xs text-[#8E9893]">
               <span>Tip: Use in-canvas controls to pan, zoom, fit to screen, and export diagrams &bull; Press Esc to close</span>
-              <span>CALDIM IntelliSolve AI Solution Presentation Engine</span>
+              <span>CAL SmartAssist Solution Presentation Engine</span>
             </div>
           </div>
         </div>
