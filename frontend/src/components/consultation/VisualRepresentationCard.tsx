@@ -173,7 +173,7 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
     : allTabs.filter(t => t.key === activeTabKey || ['workflow', 'architecture', 'modules', 'features', 'roadmap'].includes(t.key));
 
   // Evidence badge formatting
-  const evidenceBadgeText = currentTabSpec.evidence_badge || visual.evidence_badge || 'Verified Solution Blueprint';
+  const evidenceBadgeText = currentTabSpec.evidence_badge || visual.evidence_badge || 'Proposed Solution';
   const isVerifiedDoc = visual.is_verified || currentTabSpec.is_verified || evidenceBadgeText.includes('Verified');
 
   const renderActiveTabContent = () => {
@@ -332,8 +332,8 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
                   <tr className="bg-[#F7F7F4] border-b border-[#DDE2DE] text-[#191D1B] font-bold">
                     <th className="py-2.5 px-3 w-1/4">Evaluation Parameter</th>
                     <th className="py-2.5 px-3 w-1/4 text-[#8E9893]">Current Manual Process</th>
-                    <th className="py-2.5 px-3 w-1/4 text-[#126D65] bg-[#E8F2F0]/50 font-bold">CALDIM Proposed Solution</th>
-                    <th className="py-2.5 px-3 w-1/4 text-[#191D1B]">Operational Impact</th>
+                    <th className="py-2.5 px-3 w-1/4 text-[#126D65] bg-[#E8F2F0]/50 font-bold">Proposed Solution</th>
+                    <th className="py-2.5 px-3 w-1/4 text-[#191D1B]">Expected Change</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAEFED]">
@@ -356,20 +356,17 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
       <KeyOutcomesPanel metrics={visual.metrics} title={visual.outcomes_label} />
 
       {/* 5b. Key Solution Highlights & Recommended Approach (2 Columns matching Reference Image) */}
+      {(Boolean(visual.key_highlights?.length) || Boolean(visual.recommended_approach?.product_name)) && (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1">
         {/* Left Column: Key Solution Highlights */}
+        {Boolean(visual.key_highlights?.length) && (
         <div className="p-3.5 rounded-xl border border-[#DDE2DE] bg-white space-y-2.5 shadow-2xs">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#126D65]" />
             <h4 className="text-xs font-bold text-[#191D1B]">Key Solution Highlights</h4>
           </div>
           <ul className="space-y-1.5 text-xs text-[#323B36]">
-            {(visual.key_highlights && visual.key_highlights.length > 0 ? visual.key_highlights : [
-              'End-to-end automation from receiving to dispatch',
-              'Real-time inventory and material traceability',
-              'Optimized storage and picking operations',
-              'Integration with ERP, QC and production systems'
-            ]).map((hl, idx) => (
+            {visual.key_highlights!.map((hl, idx) => (
               <li key={idx} className="flex items-start gap-2">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#126D65] mt-1.5 shrink-0" />
                 <span className="font-medium leading-relaxed">{hl}</span>
@@ -377,39 +374,40 @@ export const VisualRepresentationCard: React.FC<VisualRepresentationCardProps> =
             ))}
           </ul>
         </div>
+        )}
 
         {/* Right Column: Recommended System Approach */}
+        {visual.recommended_approach?.product_name && (
         <div className="p-3.5 rounded-xl border border-[#DDE2DE] bg-white space-y-2.5 flex flex-col justify-between shadow-2xs">
           <div>
             <div className="flex items-center gap-2 mb-2">
               <Layers className="w-4 h-4 text-[#126D65]" />
               <h4 className="text-xs font-bold text-[#191D1B]">Recommended System Approach</h4>
             </div>
-            <p className="text-[11px] text-[#68716D] leading-relaxed">
-              Standard modular industrial deployment configured for your facility's operational throughput.
-            </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap pt-2">
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold shadow-2xs">
               <Check className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{visual.recommended_approach?.product_name || 'CALDIM - CAL Logistics (WMS)'}</span>
+              <span>{visual.recommended_approach.product_name}</span>
             </div>
-            {(visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet') && (
+            {visual.recommended_approach.extension_label && (
               <>
                 <span className="text-[11px] text-[#8E9893] font-medium">or</span>
                 <button
                   type="button"
-                  onClick={() => onSelectPrompt && onSelectPrompt(`Explore ${visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet'}`)}
+                  onClick={() => onSelectPrompt && onSelectPrompt(`Explore ${visual.recommended_approach?.extension_label}`)}
                   className="px-3 py-1.5 rounded-lg border border-[#DDE2DE] bg-[#F7F7F4] hover:bg-white text-xs font-semibold text-[#191D1B] transition-colors cursor-pointer"
                 >
-                  {visual.recommended_approach?.extension_label || 'Extend with TMS & Fleet'}
+                  {visual.recommended_approach.extension_label}
                 </button>
               </>
             )}
           </div>
         </div>
+        )}
       </div>
+      )}
 
       {/* 5c. Explore Further Row (Matching Reference Image) */}
       <div className="p-3 rounded-xl border border-[#DDE2DE] bg-[#FBFBFA] space-y-2">

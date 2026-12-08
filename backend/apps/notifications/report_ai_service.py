@@ -536,7 +536,38 @@ def validate_and_ground_report(
         })
         seen_prod_ids.add(pid_str)
 
+    # General consultation: requirements, proposed modules and product suitability from the
+    # controlled recommendation engine (approved evidence decides "confirmed" vs "candidate").
+    from apps.ai.solution_recommendation import report_section
+    solution = report_section(msgs)
+    if solution:
+        by_id = {p['product_id']: p for p in solution['products']}
+        for vp in validated_products:
+            fit = by_id.get(vp['product_id'])
+            if fit:
+                vp['suitability'] = fit['suitability_label']
+                vp['requirements_addressed'] = fit['requirements_addressed']
+                vp['missing'] = fit['missing']
+        for fit in solution['products']:
+            prod = catalog_by_id.get(fit['product_id'])
+            if fit['product_id'] in seen_prod_ids or not prod or prod.status != 'approved' or len(validated_products) >= 5:
+                continue
+            site_url = (prod.website_url or '').strip()
+            if not site_url.startswith(('http://', 'https://')):
+                site_url = config.company_website or 'https://caldimproducts.com/'
+            validated_products.append({
+                'product_id': str(prod.id), 'product_name': prod.name,
+                'verified_description': 'Product suitability requires staff review.',
+                'relevant_features': [], 'addresses_problem_id': '',
+                'how_it_helps': 'Relates to: ' + ', '.join(fit['requirements_addressed']) + '.',
+                'website_url': site_url, 'suitability': fit['suitability_label'],
+                'requirements_addressed': fit['requirements_addressed'], 'missing': fit['missing'],
+            })
+            seen_prod_ids.add(fit['product_id'])
+
     next_steps = grounder.items(_clean_list(raw_report.get('recommended_next_steps'), 6, 280))
+    if solution:
+        next_steps = solution['next_steps'] + [s for s in next_steps if s not in solution['next_steps']]
     if not next_steps:
         next_steps = [
             "Review the proposed operational solutions and constraints with your internal stakeholders.",
@@ -562,6 +593,7 @@ def validate_and_ground_report(
         'recommended_next_steps': next_steps,
         'document_findings': consultation_summary['document_findings'],
         'limitations': limitations,
+        'solution_consultation': solution or {},
         'narrative_grounding': {'product_claims': 'verified_section_only', 'removed_units': grounder.removed},
     }
 

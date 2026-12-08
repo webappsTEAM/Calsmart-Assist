@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Lock, LogOut, ShieldCheck, AlertCircle, UserCheck } from 'lucide-react';
+import { Lock, LogOut, ShieldCheck, AlertCircle, UserCheck, Eye, EyeOff } from 'lucide-react';
 import { api } from '../../services/api';
 
 export interface StaffIdentity {
@@ -28,6 +28,7 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({ children }) => {
   const [checking, setChecking] = useState(true);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -139,15 +140,26 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({ children }) => {
 
             <div>
               <label className="block text-xs font-semibold text-[#191D1B] mb-1">Password</label>
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
-                className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl px-3.5 py-2.5 text-sm text-[#191D1B] focus:outline-none focus:border-[#126D65]"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full bg-[#F7F7F4] border border-[#DDE2DE] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[#191D1B] focus:outline-none focus:border-[#126D65]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#68716D] hover:text-[#191D1B] focus:outline-none"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <button

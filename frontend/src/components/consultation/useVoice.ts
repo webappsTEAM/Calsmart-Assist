@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_SEGMENT, DEFAULT_VAD, DictationSession, encodeWav, type FinishReason, type Segment, type SegmentOptions, type VadOptions } from './dictation';
 import { appendFinal, begin, cancelValue, dedupeOverlap, setInterim, sync, type LiveDraft } from './liveDraft';
-import { detectScriptLanguage, languageName, resolveVoice } from './voiceOutput';
+import { detectScriptLanguage, isIndianEnglish, languageName, recognitionLocale, resolveVoice } from './voiceOutput';
+import { correctTranscript, replaceLast, type Correction, type CorrectionRule } from './speechCorrection';
 
 type State = 'idle' | 'permission' | 'recording' | 'processing';
 type Mode = 'live' | 'single' | 'browser' | 'recorder';
 type RecognitionResult = ArrayLike<{ transcript: string }> & { isFinal?: boolean };
+type Vocabulary = { corrections: CorrectionRule[]; phrases: { phrase: string; boost: number }[] };
+export type SpeechFix = Correction & { applied: boolean };
 type BrowserRecognition = {
   lang: string; interimResults: boolean; continuous: boolean;
+  maxAlternatives?: number; phrases?: unknown;
   onresult: ((event: { resultIndex?: number; results: ArrayLike<RecognitionResult> }) => void) | null;
   onerror: ((event: { error?: string }) => void) | null; onend: (() => void) | null;
   start: () => void; stop: () => void; abort: () => void;
@@ -19,6 +23,16 @@ const recognitionConstructor = () => {
   const browser = window as unknown as { SpeechRecognition?: new () => BrowserRecognition; webkitSpeechRecognition?: new () => BrowserRecognition };
   return browser.SpeechRecognition || browser.webkitSpeechRecognition;
 };
+/** Contextual biasing exists only in some browsers; without it recognition runs unchanged. */
+function biasRecognition(instance: BrowserRecognition, phrases: Vocabulary['phrases']) {
+  const Phrase = (window as unknown as { SpeechRecognitionPhrase?: new (phrase: string, boost: number) => unknown }).SpeechRecognitionPhrase;
+  if (!Phrase || !('phrases' in instance) || !phrases.length) return false;
+  try { instance.phrases = phrases.map(p => new Phrase(p.phrase, p.boost)); return true; } catch { return false; }
+}
+const languageKey = (token: string) => `caldim_voice_language:${token}`;
+function readLanguage(token: string) {
+  try { return (token && sessionStorage.getItem(languageKey(token))) || 'auto'; } catch { return 'auto'; }
+}
 const pcmCaptureSupported = () => typeof window.AudioContext === 'function' && typeof window.AudioContext.prototype?.createScriptProcessor === 'function';
 const QUOTA_MESSAGE = 'Voice transcription limit reached for now. Recognised words are kept; please type the rest.';
 const SESSION_MESSAGE = 'Your session has expired. Start a new session to use voice input.';
@@ -58,7 +72,15 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
   const [heard, setHeard] = useState(false);
-  const [language, setLanguage] = useState('auto');
+  const [language, setLanguageState] = useState(() => readLanguage(token));
+  const setLanguage = useCallback((code: string) => {
+    setLanguageState(code);
+    try { if (token) sessionStorage.setItem(languageKey(token), code); } catch { /* storage unavailable */ }
+  }, [token]);
+  const vocabulary = useRef<Vocabulary>({ corrections: [], phrases: [] });
+  const phrasesRejected = useRef(false);
+  const [fixes, setFixes] = useState<SpeechFix[]>([]);
+  const [voiceNote, setVoiceNote] = useState('');
   const [languages, setLanguages] = useState<string[]>(['auto', 'en', 'ta', 'hi']);
   const [detectedLanguage, setDetectedLanguage] = useState('');
   const [playing, setPlaying] = useState('');
@@ -92,7 +114,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
   const draftAccess = useRef(draft);
   useLayoutEffect(() => { draftAccess.current = draft; });
 
-  useEffect(() => { setFallbackConsentState(readConsent(token)); setBrowserLive(false); }, [token]);
+  useEffect(() => { setFallbackConsentState(readConsent(token)); setBrowserLive(false); setLanguageState(readLanguage(token)); }, [token]);
   useEffect(() => { if (!fallbackConsent) setBrowserLive(false); }, [fallbackConsent]);
 
   // Browser voices load asynchronously; keep the list current.
@@ -162,7 +184,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/v1/voice/config/', { headers: { 'X-Session-Token': token }, signal: controller.signal })
+    fetch((import.meta.env.BASE_URL || '/') + 'api/v1/voice/config/', { headers: { 'X-Session-Token': token }, signal: controller.signal })
       .then(r => r.ok ? r.json() : Promise.reject()).then(config => {
         if (controller.signal.aborted) return;
         setEnabled(Boolean(config.enabled));
@@ -183,22 +205,62 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     return () => { controller.abort(); cancel(); clearAudio(); liveDraft.current = null; };
   }, [token, conversationId, cancel, clearAudio]);
 
+  // Published names and correction rules for this conversation. Local data; no AI request.
+  const loadVocabulary = useCallback((signal?: AbortSignal) => {
+    const query = new URLSearchParams({ language, ...(conversationId ? { conversation_id: conversationId } : {}) });
+    void Promise.resolve(fetch(`${import.meta.env.BASE_URL || '/'}api/v1/voice/vocabulary/?${query}`, { headers: { 'X-Session-Token': token }, signal }))
+      .then(r => (r?.ok ? r.json() : null)).then(data => {
+        if (signal?.aborted || !Array.isArray(data?.corrections)) return;
+        vocabulary.current = { corrections: data.corrections, phrases: Array.isArray(data.phrases) ? data.phrases : [] };
+      }).catch(() => { /* recognition works without the vocabulary */ });
+  }, [token, conversationId, language]);
+  const voiceUsable = enabled || fallbackAvailable;
+  useEffect(() => {
+    vocabulary.current = { corrections: [], phrases: [] };
+    setFixes([]);
+    if (!voiceUsable) return;
+    const controller = new AbortController();
+    loadVocabulary(controller.signal);
+    return () => controller.abort();
+  }, [voiceUsable, loadVocabulary]);
+
+  /** Correct newly finalised words only; existing input text is never rewritten. */
+  const corrected = useCallback((text: string, heardAlternatives: string[] = []) => {
+    const result = correctTranscript(text, vocabulary.current.corrections, heardAlternatives);
+    const added = [...result.applied.map(f => ({ ...f, applied: true })), ...result.suggestions.map(f => ({ ...f, applied: false }))];
+    if (added.length) setFixes(previous => [...previous, ...added].slice(-3));
+    return result.text;
+  }, []);
+  /** Undo an applied correction, or accept a suggested one. Only the user triggers this. */
+  const resolveFix = (index: number, accept: boolean) => {
+    const fix = fixes[index];
+    if (!fix) return;
+    if (accept) {
+      const [from, to] = fix.applied ? [fix.to, fix.from] : [fix.from, fix.to];
+      const value = replaceLast(draftAccess.current.get(), from, to);
+      draftAccess.current.set(value);
+    }
+    setFixes(previous => previous.filter((_, i) => i !== index));
+  };
+
   const recognitionSupported = Boolean(typeof window !== 'undefined' && recognitionConstructor());
   const serverInput = enabled && serverTranscription;
   const useBrowser = fallbackAvailable && fallbackConsent && recognitionSupported && (browserLive || !serverInput);
   const inputAvailable = serverInput || useBrowser;
 
   // --- Browser live recognition (only with consent; audio goes to the browser's service).
-  const browserStart = () => {
-    if (!fallbackAvailable || !fallbackConsent || busy.current || state !== 'idle') return;
+  const browserStart = (retry = false) => {
+    if (!fallbackAvailable || !fallbackConsent || (!retry && (busy.current || state !== 'idle'))) return;
     const Constructor = recognitionConstructor();
     if (!Constructor) { setError('This browser does not support live speech recognition. Use the microphone for server transcription.'); return; }
     abort.current?.abort(); abort.current = null; stopPlayback(); setError(''); setNotice('');
     const version = ++generation.current;
     const instance = new Constructor(); recognition.current = instance;
     // The browser recognises one configured language; it does not detect languages itself.
-    instance.lang = language === 'auto' ? (navigator.language || 'en-IN') : `${language}-IN`;
-    instance.interimResults = true; instance.continuous = true;
+    instance.lang = recognitionLocale(language, navigator.language);
+    instance.interimResults = true; instance.continuous = true; instance.maxAlternatives = 3;
+    const biased = !phrasesRejected.current && biasRecognition(instance, vocabulary.current.phrases);
+    if (!retry) { setFixes([]); loadVocabulary(); }
     liveDraft.current = begin(draftAccess.current.get());
     const finalised = new Set<number>();
     let stoppedByUser = false;
@@ -208,7 +270,12 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       for (let i = event.resultIndex ?? 0; i < event.results.length; i++) {
         const result = event.results[i]; const text = (result[0]?.transcript || '').trim();
         if (result.isFinal) {
-          if (!finalised.has(i) && text) { finalised.add(i); writeDraft(d => appendFinal(d, text)); }
+          if (!finalised.has(i) && text) {
+            finalised.add(i);
+            const others = Array.from(result).slice(1).map(a => a?.transcript || '');
+            const fixed = corrected(text, others);
+            writeDraft(d => appendFinal(d, fixed));
+          }
         } else interim = `${interim} ${text}`.trim();
       }
       writeDraft(d => setInterim(d, interim));
@@ -218,9 +285,19 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       if (version !== generation.current) return;
       const code = event?.error || '';
       if (code === 'aborted') return;
+      if (code === 'phrases-not-supported' && biased) {
+        // This recognizer rejects contextual phrases: start again without them.
+        phrasesRejected.current = true;
+        instance.onend = null; instance.abort(); recognition.current = null;
+        if (timer.current) clearInterval(timer.current);
+        timer.current = null;
+        browserStart(true);
+        return;
+      }
       setError(code === 'not-allowed' || code === 'service-not-allowed' ? 'Microphone permission denied or browser speech services are blocked.'
         : code === 'no-speech' ? 'No speech detected.'
         : code === 'audio-capture' ? 'No microphone was found.'
+        : code === 'language-not-supported' ? `Browser recognition does not support ${languageName(language)}. Choose another language or use server transcription.`
         : code === 'network' ? 'The browser speech service could not be reached. Turn off instant browser recognition to use server transcription.'
         : 'Browser speech recognition stopped unexpectedly.');
     };
@@ -228,7 +305,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       if (version !== generation.current) return;
       // Keep words that were still unconfirmed when recognition ended (user can edit them).
       const d = liveDraft.current;
-      if (d?.interim) writeDraft(x => appendFinal(x, x.interim));
+      if (d?.interim) { const fixed = corrected(d.interim); writeDraft(x => appendFinal(x, fixed)); }
       if (!stoppedByUser && !finalised.size && !d?.interim) setError(prev => prev || 'No speech detected.');
       if (timer.current) clearInterval(timer.current);
       timer.current = null; recognition.current = null; busy.current = false; setState('idle'); setMode(''); setSeconds(0);
@@ -258,7 +335,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     form.append('language', language);
     Object.entries(extra).forEach(([k, v]) => form.append(k, v));
     const controller = abort.current || new AbortController(); abort.current = controller;
-    const res = await fetch('/api/v1/voice/transcribe/', { method: 'POST', headers: { 'X-Session-Token': token }, body: form, signal: controller.signal });
+    const res = await fetch((import.meta.env.BASE_URL || '/') + 'api/v1/voice/transcribe/', { method: 'POST', headers: { 'X-Session-Token': token }, body: form, signal: controller.signal });
     const data = await res.json().catch(() => ({}));
     if (version === generation.current && data.stt_quota) quota.current = data.stt_quota;
     return { status: res.status, ok: res.ok, data };
@@ -275,6 +352,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     if (!plan) { setError(QUOTA_MESSAGE); return; }
     busy.current = true; abort.current?.abort(); abort.current = null; stopPlayback(); setError(''); setNotice(''); setState('permission');
     const version = ++generation.current;
+    setFixes([]); loadVocabulary();
     let media: MediaStream;
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -315,11 +393,12 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       const samples = fallbackFrom !== null ? session.audioFrom(fallbackFrom) : segment.samples;
       try {
         const { status, ok, data } = await transcribeAudio(encodeWav(samples, ctx.sampleRate), 'segment.wav', version,
-          { recording_id: recordingId, segment_index: String(segment.index) });
+          { recording_id: recordingId, segment_index: String(segment.index), ...(lastText ? { previous_text: lastText.slice(-200) } : {}) });
         if (version !== generation.current) return;
         if (ok) {
           const text = dedupeOverlap(lastText, String(data.transcript || ''), segment.overlap ? 1 : 2);
-          if (text) { writeDraft(d => appendFinal(d, text)); lastText = `${lastText} ${text}`.trim(); }
+          // Overlap removal compares what the provider heard; correction applies to what is shown.
+          if (text) { const fixed = corrected(text); writeDraft(d => appendFinal(d, fixed)); lastText = `${lastText} ${text}`.trim(); }
           if (data.language) setDetectedLanguage(String(data.language));
           if (fallbackFrom !== null) setNotice('');
           return;
@@ -384,7 +463,8 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
         const { ok, status, data } = await transcribeAudio(new Blob(chunks, { type: instance.mimeType }), 'recording', version, {});
         if (version !== generation.current) return;
         if (ok) {
-          writeDraft(d => appendFinal(d, String(data.transcript || '')));
+          const fixed = corrected(String(data.transcript || ''));
+          writeDraft(d => appendFinal(d, fixed));
           if (data.language) setDetectedLanguage(String(data.language));
         } else setError(status === 429 ? QUOTA_MESSAGE : status === 401 ? SESSION_MESSAGE : data.error || 'Transcription failed.');
       } catch (e) { if (version === generation.current && (e as { name?: string })?.name !== 'AbortError') setError(e instanceof Error ? e.message : 'Transcription failed.'); }
@@ -415,7 +495,9 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     // The reply's own script decides the voice; the speech-input language is only an input preference.
     const code = detectScriptLanguage(text);
     const available = voices.length ? voices : window.speechSynthesis.getVoices();
-    const { voice } = resolveVoice(available, `${code}-IN`, outputVoice);
+    const { voice, match } = resolveVoice(available, `${code}-IN`, outputVoice);
+    setVoiceNote(voice && code === 'en' && match === 'language' && !isIndianEnglish(voice.lang)
+      ? `No Indian English voice is available on this device. Reading with ${voice.name} (${voice.lang}).` : '');
     if (!voice) {
       setVoiceChoiceNeeded(true);
       setError(`No ${languageName(code)} voice is installed in this browser. Choose an available voice in Voice options, or add one in your device's speech settings.`);
@@ -459,7 +541,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       else { audio.current.pause(); setPaused(true); }
       return;
     }
-    cancel(); stopPlayback(); setError(''); setLoading(messageId);
+    cancel(); stopPlayback(); setError(''); setVoiceNote(''); setLoading(messageId);
     const version = generation.current;
     const controller = new AbortController(); abort.current = controller;
     // Speak the reply in the language of its own script (English for Latin text), whatever
@@ -470,7 +552,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
       if (cachedMessage.current !== cacheKey) {
         clearAudio();
         setLoading(messageId);
-        const res = await fetch('/api/v1/voice/synthesize/', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token }, signal: controller.signal,
+        const res = await fetch((import.meta.env.BASE_URL || '/') + 'api/v1/voice/synthesize/', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token }, signal: controller.signal,
           body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, request_id: crypto.randomUUID(), language: speechLanguage, variant }) });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Speech unavailable.');
@@ -503,7 +585,7 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     state, mode, error, notice, clearError: () => { setError(''); setNotice(''); }, seconds, level, heard,
     language, setLanguage, languages, detectedLanguage,
     start, stop, cancel, discard, play, autoPlay, stopPlayback, pausePlayback, resumePlayback, speakText,
-    browserStart, browserStop, browserSpeak, browserPlaying, playing, paused, loading,
-    voices, outputVoice, setOutputVoice, voiceChoiceNeeded,
+    browserStart: () => browserStart(), browserStop, browserSpeak, browserPlaying, playing, paused, loading,
+    voices, outputVoice, setOutputVoice, voiceChoiceNeeded, voiceNote, fixes, resolveFix,
   };
 }

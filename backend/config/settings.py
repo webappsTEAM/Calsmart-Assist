@@ -75,6 +75,8 @@ INSTALLED_APPS = [
 VOICE_ENABLED = os.getenv('VOICE_ENABLED', 'false').lower() == 'true'
 VOICE_BROWSER_FALLBACK_ENABLED = os.getenv('VOICE_BROWSER_FALLBACK_ENABLED', 'false').lower() == 'true'
 GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
+# Company name added to the speech vocabulary (product names come from the catalog).
+VOICE_COMPANY_NAME = os.getenv('VOICE_COMPANY_NAME', 'CALDIM')
 GROQ_STT_MODEL = os.getenv('GROQ_STT_MODEL', 'whisper-large-v3-turbo')
 VOICE_MAX_RECORD_SECONDS = int(os.getenv('VOICE_MAX_RECORD_SECONDS', '30'))
 VOICE_MAX_UPLOAD_BYTES = int(os.getenv('VOICE_MAX_UPLOAD_BYTES', '5242880'))

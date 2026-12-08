@@ -276,15 +276,26 @@ class DynamicVisualizationEngineTests(TestCase):
         self.assertEqual(spec_consult['evidence_badge'], 'Proposed Solution Architecture')
         self.assertFalse(spec_consult['is_verified'])
 
-        # Explicit CALDIM product inquiry -> Verified Product Information
+        # A product inquiry gets the same template, so it must not be labelled verified either.
         spec_product = VisualizationOrchestrator.orchestrate(
             self.visitor,
             self.conversation,
             user_message="Tell me about CAL Logistics capabilities",
             is_product_inquiry=True
         )
-        self.assertEqual(spec_product['evidence_badge'], 'Verified Product Information')
-        self.assertTrue(spec_product['is_verified'])
+        self.assertEqual(spec_product['evidence_badge'], 'Proposed Solution Architecture')
+        self.assertFalse(spec_product['is_verified'])
+        self.assertNotIn('Official Documentation', str(spec_product))
+
+    def test_09b_templates_carry_no_figures_or_product_recommendations(self):
+        for domain_message in ('warehouse inventory', 'payroll attendance', 'machine maintenance', 'energy meters'):
+            for requested in ('workflow', 'comparison', 'use_cases', 'modules', 'architecture', 'features'):
+                spec = VisualizationOrchestrator.orchestrate(self.visitor, self.conversation,
+                                                             user_message=domain_message, requested_type=requested)
+                for key in ('metrics', 'key_highlights', 'recommended_approach'):
+                    self.assertNotIn(key, spec)
+                text = str(spec)
+                self.assertNotRegex(text, r'\d+(\.\d+)?%|(?i:sub-?(milli)?(second|minute)|high-throughput)|(?i:guarantees|verified capabilit|realized performance|high-availability|24/7)|0\.3 ?s|CAL (Logistics|Workforce|Track|EMS)')
 
     def test_10_persistence_and_conversation_isolation(self):
         """Verify visualization specifications persist in GeneratedDiagram and do not leak."""

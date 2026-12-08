@@ -1,6 +1,7 @@
 import math
 import base64
 import hashlib
+import logging
 import uuid
 import requests
 from django.conf import settings
@@ -11,7 +12,20 @@ from apps.sessions_app.models import VisitorSession
 from apps.conversations.models import Conversation, ConversationMessage
 from .providers import (decode_audio, transcribe, synthesize, speech_text, split_speech, InvalidAudio, NoSpeech, ProviderUnavailable,
                         transcription_configured, speech_configured, STT_LANGUAGES, TTS_LANGUAGES)
+from .vocabulary import build_vocabulary, build_prompt, is_prompt_echo, phrases
 from .quota import reserve, admit_decode, stt_status, QuotaExceeded, DuplicateVoiceRequest, MIN_STT_SECONDS
+
+
+logger = logging.getLogger(__name__)
+
+
+def transcription_prompt(conversation, language, previous_text):
+    """Vocabulary is an aid: transcription continues without it if it cannot be built."""
+    try:
+        return build_prompt(build_vocabulary(conversation, language), language, previous_text)
+    except Exception:
+        logger.exception('Speech vocabulary unavailable')
+        return ''
 
 
 def session_for(request):
@@ -70,6 +84,35 @@ class ConfigView(APIView):
                          'stt_quota': stt_status(session.id) if on else None})
 
 
+class VocabularyView(APIView):
+    """Published names, correction rules and phrase hints for the visitor's recognizer."""
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        session = session_for(request)
+        if not session:
+            return Response({'error': 'Active session required.'}, status=401)
+        language = request.query_params.get('language', 'auto')
+        if language not in STT_LANGUAGES:
+            return Response({'error': 'Unsupported language.'}, status=400)
+        conversation = None
+        cid = request.query_params.get('conversation_id', '')
+        if cid:
+            try:
+                conversation = Conversation.objects.filter(id=uuid.UUID(cid), session=session,
+                                                           visitor=session.visitor).first()
+            except ValueError:
+                conversation = None
+            if conversation is None:
+                return Response({'error': 'Conversation unavailable.'}, status=403)
+        vocabulary = build_vocabulary(conversation, language)
+        response = Response({'company': vocabulary['company'], 'corrections': vocabulary['corrections'],
+                             'phrases': phrases(vocabulary)})
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+
 class TranscribeView(APIView):
     authentication_classes = []
     permission_classes = []
@@ -105,7 +148,10 @@ class TranscribeView(APIView):
             audio, seconds = decode_audio(upload)
             fingerprint = hashlib.sha256(language.encode() + b'\0' + audio).hexdigest()
             reserve(session.id, 'stt', max(MIN_STT_SECONDS, math.ceil(seconds)), rid, fingerprint)
-            text, detected = transcribe(audio, language)
+            prompt = transcription_prompt(conversation, language, request.data.get('previous_text', ''))
+            text, detected = transcribe(audio, language, prompt)
+            if is_prompt_echo(text, prompt):
+                text = ''
             quota = stt_status(session.id)
             if not text:
                 return Response({'error': 'No speech detected.', 'stt_quota': quota}, status=422)

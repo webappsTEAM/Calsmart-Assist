@@ -239,12 +239,14 @@ class CreateUploadSessionView(APIView):
             user_agent=request.META.get('HTTP_USER_AGENT', '')
         )
 
-        # Build Mobile Upload URL pointing to client reachable over network
-        network_ip = get_network_ip(request)
-        # Port 8000 serves the frontend SPA directly through Django and is permitted by Windows Firewall on Wi-Fi.
-        # Can be customized with FRONTEND_PORT in .env (e.g. 5173 for Vite dev server)
-        port = os.getenv('FRONTEND_PORT', '8000')
-        upload_url = f"http://{network_ip}:{port}/mobile-upload?session_id={upload_session.id}&token={raw_token}"
+        # Build Mobile Upload URL (prefer PUBLIC_BASE_URL in production behind reverse proxy)
+        public_base = os.getenv('PUBLIC_BASE_URL', '').strip().rstrip('/')
+        if public_base:
+            upload_url = f"{public_base}/mobile-upload?session_id={upload_session.id}&token={raw_token}"
+        else:
+            network_ip = get_network_ip(request)
+            port = os.getenv('FRONTEND_PORT', '8000')
+            upload_url = f"http://{network_ip}:{port}/mobile-upload?session_id={upload_session.id}&token={raw_token}"
 
         qr_data_url = generate_qr_data_url(upload_url)
 

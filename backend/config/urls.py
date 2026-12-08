@@ -27,6 +27,7 @@ from apps.conversations.views import (
 )
 from apps.consultations.views import ConsultationStateView
 from apps.products.views import ProductListView, ProductDetailView
+from apps.voice.admin_views import SpeechVocabularyView
 from apps.products.admin_views import (ProductKnowledgeReadinessView, ProductKnowledgeDetailView,
                                        CapabilityEvidenceReviewView, ProductDocumentApplicabilityView)
 from apps.proposals.views import GenerateProposalView, DownloadProposalPdfView
@@ -200,6 +201,8 @@ urlpatterns = [
     path('api/v1/demos/request/', DemoRequestView.as_view(), name='demo_request'),
 
     # Staff Dashboard / Expo Command Center
+    path('api/v1/dashboard/speech-vocabulary/', SpeechVocabularyView.as_view(), name='dashboard_speech_vocabulary'),
+    path('api/v1/dashboard/speech-vocabulary/<uuid:entry_id>/', SpeechVocabularyView.as_view(), name='dashboard_speech_vocabulary_detail'),
     path('api/v1/dashboard/metrics/', DashboardMetricsView.as_view(), name='dashboard_metrics'),
     path('api/v1/dashboard/visitors/', DashboardVisitorsView.as_view(), name='dashboard_visitors'),
     path('api/v1/dashboard/visitors/<uuid:visitor_id>/', DashboardVisitorDetailView.as_view(), name='dashboard_visitor_detail'),

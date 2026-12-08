@@ -2,6 +2,7 @@
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   auto: 'Auto', en: 'English', ta: 'Tamil', hi: 'Hindi', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam',
+  mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', ur: 'Urdu',
 };
 export const languageName = (code?: string | null) => (code ? LANGUAGE_NAMES[code] || code : '');
 
@@ -19,6 +20,20 @@ export function detectScriptLanguage(text: string): string {
   }
   return best;
 }
+
+/** Label in the language preference list: English recognition is tuned to Indian English. */
+export const preferenceName = (code: string) => (code === 'en' ? 'English — India' : code === 'auto' ? 'Auto detect' : languageName(code));
+
+/**
+ * Locale for browser recognition, which takes exactly one language and cannot detect it.
+ * With Auto, an English browser is set to Indian English; other browser languages are kept.
+ */
+export function recognitionLocale(preference: string, browserLanguage: string): string {
+  if (preference !== 'auto') return `${preference}-IN`;
+  return !browserLanguage || /^en\b/i.test(browserLanguage) ? 'en-IN' : browserLanguage;
+}
+
+export const isIndianEnglish = (lang: string) => lang.replace('_', '-').toLowerCase() === 'en-in';
 
 type VoiceLike = Pick<SpeechSynthesisVoice, 'voiceURI' | 'name' | 'lang' | 'default' | 'localService'>;
 export type VoiceMatch<V extends VoiceLike> = { voice: V | null; match: 'user' | 'exact' | 'language' | null };

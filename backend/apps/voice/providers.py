@@ -23,11 +23,12 @@ class NoSpeech(InvalidAudio):
 
 
 # Languages offered for speech input (Whisper large-v3-turbo supports all of them).
-STT_LANGUAGES = ('auto', 'en', 'ta', 'hi', 'te', 'kn', 'ml')
+STT_LANGUAGES = ('auto', 'en', 'ta', 'hi', 'te', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'ur')
 # Google Cloud Standard TTS locales the application accepts; each still needs a
 # verified voice in VOICE_TTS_VOICE_MAP before it can be used.
 TTS_LANGUAGES = ('en-IN', 'ta-IN', 'hi-IN', 'te-IN', 'kn-IN', 'ml-IN')
-_LANGUAGE_NAMES = {'english': 'en', 'tamil': 'ta', 'hindi': 'hi', 'telugu': 'te', 'kannada': 'kn', 'malayalam': 'ml'}
+_LANGUAGE_NAMES = {'english': 'en', 'tamil': 'ta', 'hindi': 'hi', 'telugu': 'te', 'kannada': 'kn', 'malayalam': 'ml',
+                   'marathi': 'mr', 'bengali': 'bn', 'gujarati': 'gu', 'punjabi': 'pa', 'urdu': 'ur'}
 
 
 def has_speech(pcm, frame_samples=480, min_frames=5):
@@ -84,10 +85,12 @@ def decode_audio(upload):
     return out.getvalue(), seconds
 
 
-def transcribe(audio, language):
+def transcribe(audio, language, prompt=''):
     if not settings.GROQ_API_KEY or settings.GROQ_STT_MODEL != 'whisper-large-v3-turbo':
         raise ProviderUnavailable()
-    data = {'model': settings.GROQ_STT_MODEL, 'response_format': 'verbose_json'}
+    data = {'model': settings.GROQ_STT_MODEL, 'response_format': 'verbose_json', 'temperature': '0'}
+    if prompt:
+        data['prompt'] = prompt  # spelling and domain context only
     if language != 'auto':
         data['language'] = language
     response = requests.post('https://api.groq.com/openai/v1/audio/transcriptions',

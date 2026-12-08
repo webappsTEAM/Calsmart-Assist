@@ -131,27 +131,27 @@ class ConversationContextResolver:
 
         # Assign domain product, process, and default touchpoints
         if domain_key == DomainType.WORKFORCE:
-            primary_product = 'CAL Workforce' if is_product_inquiry else 'Automated Workforce & Payroll Architecture'
+            primary_product = 'Automated Workforce & Payroll Architecture'
             core_process = 'Employee Attendance, Shift Hours & Payroll Automation'
             default_touchpoints = ['Biometric Face/Fingerprint Terminals', 'Supervisor Web Portal', 'Employee Mobile App']
             default_external_systems = ['Central ERP (SAP / Tally)', 'Statutory Compliance (PF/ESI/TDS) Portal']
         elif domain_key == DomainType.WAREHOUSE:
-            primary_product = 'CAL Logistics' if is_product_inquiry else 'Automated Warehouse & Inventory Architecture'
+            primary_product = 'Automated Warehouse & Inventory Architecture'
             core_process = 'Inventory Tracking & Warehouse Fulfillment'
             default_touchpoints = ['Rugged Handheld Barcode Scanners', 'RFID Dock Gates', 'Supervisor Web Portal']
             default_external_systems = ['Central ERP (SAP / Tally)', 'e-Way Bill & GST Portal']
         elif domain_key == DomainType.MAINTENANCE:
-            primary_product = 'CAL Track' if is_product_inquiry else 'Predictive Asset Maintenance & CMMS Architecture'
+            primary_product = 'Predictive Asset Maintenance & CMMS Architecture'
             core_process = 'Asset Health, Condition Monitoring & Predictive Maintenance'
             default_touchpoints = ['IoT Edge Telemetry Sensors', 'Mobile Technician App', 'Supervisor Web Portal']
             default_external_systems = ['Central ERP (SAP / Tally)', 'SCADA / PLC OPC-UA Ingestion']
         elif domain_key == DomainType.ENERGY:
-            primary_product = 'CAL EMS' if is_product_inquiry else 'Industrial Energy & Power Optimization Architecture'
+            primary_product = 'Industrial Energy & Power Optimization Architecture'
             core_process = 'Energy Monitoring & Power Optimization'
             default_touchpoints = ['RS-485 Modbus Energy Meters', 'Edge Gateway', 'Energy Dashboard']
             default_external_systems = ['Central ERP (SAP / Tally)', 'Utility Billing & ESG Carbon Portal']
         else:
-            primary_product = 'CALDIM Enterprise Platform' if is_product_inquiry else 'Enterprise Systems Integration & Process Architecture'
+            primary_product = 'Enterprise Systems Integration & Process Architecture'
             core_process = 'Enterprise Workflow & Digital Integration'
             default_touchpoints = ['API Webhook Gateways', 'Edge Data Buffers', 'Supervisor Web Portal']
             default_external_systems = ['Central ERP (SAP / Tally)', 'Legacy Database']
@@ -254,24 +254,11 @@ class EvidenceValidator:
         """
         Applies strict evidence tags and ensures estimates are never marked completed.
         """
-        # Determine grounding badge
-        if is_caldim_product_inquiry:
-            tab_data['evidence_badge'] = 'Verified Product Information'
-            tab_data['grounding_source'] = f'{product_name} Official Documentation'
-            tab_data['is_verified'] = True
-        else:
-            if tab_data.get('type') == 'roadmap':
-                tab_data['evidence_badge'] = 'Estimated Outcome'
-                tab_data['grounding_source'] = 'CALDIM Engineering Implementation Assessment'
-                tab_data['is_verified'] = False
-            elif tab_data.get('type') == 'architecture':
-                tab_data['evidence_badge'] = 'Proposed Solution Architecture'
-                tab_data['grounding_source'] = 'Enterprise Systems Design Benchmark'
-                tab_data['is_verified'] = False
-            else:
-                tab_data['evidence_badge'] = 'Illustrative Workflow'
-                tab_data['grounding_source'] = 'Standard Industrial Solution Framework'
-                tab_data['is_verified'] = False
+        # Generated tabs are templates: a product inquiry does not make them verified documentation.
+        badges = {'roadmap': 'Estimated Outcome', 'architecture': 'Proposed Solution Architecture'}
+        tab_data['evidence_badge'] = badges.get(tab_data.get('type'), 'Illustrative Workflow')
+        tab_data['grounding_source'] = 'General solution template'
+        tab_data['is_verified'] = False
 
         # Guard Roadmap phases: never allow estimates to be marked as completed
         if tab_data.get('phases'):
@@ -358,7 +345,7 @@ class StructuredDiagramGenerator:
   subgraph Outbound ["4. Packing & ERP Reconciliation"]
     K --> L["Cartonization & Manifest Audit"]
     L --> M["Automated Gate Pass & e-Way Bill"]
-    M --> N["Sub-Second {erp_str} Sync"]
+    M --> N["{erp_str} Sync"]
   end
   style A fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
   style E fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
@@ -411,7 +398,7 @@ class StructuredDiagramGenerator:
                     "dependencies": ["3D Warehouse Map"]
                 },
                 {
-                    "id": "N", "label": f"Sub-Second {erp_str} Sync",
+                    "id": "N", "label": f"{erp_str} Sync",
                     "operation": "Transactional stock balance reconciliation and ledger update",
                     "inputs": ["Signed Outbound Manifest"],
                     "outputs": ["Updated Central ERP Stock Balance"],
@@ -443,7 +430,7 @@ class StructuredDiagramGenerator:
   subgraph Disbursement ["4. Payroll & Statutory Filing"]
     K --> L["Gross-to-Net Pay Computation"]
     L --> M["PF, ESI & Tax Deductions"]
-    M --> N["Sub-Second {erp_str} Payroll Sync"]
+    M --> N["{erp_str} Payroll Sync"]
   end
   style A fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
   style E fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
@@ -462,7 +449,7 @@ class StructuredDiagramGenerator:
                 },
                 {
                     "id": "D", "label": "Shift Rule Check Gate",
-                    "condition": "Grace Period (15 mins) & Shift Roster",
+                    "condition": "Grace Period & Shift Roster",
                     "operation": "Validates clock event against active department roster",
                     "inputs": ["Shift Roster Master", "Raw Clock Event"],
                     "outputs": ["Valid Shift Record or Exception Flag"],
@@ -477,14 +464,14 @@ class StructuredDiagramGenerator:
                 },
                 {
                     "id": "J", "label": "Manager Approval Decision",
-                    "condition": "Discrepancy > 30 mins or Unscheduled Overtime",
+                    "condition": "Time Discrepancy or Unscheduled Overtime",
                     "operation": "One-click approval or discrepancy rejection by department head",
                     "inputs": ["Pending Timesheets", "Attendance Exceptions"],
                     "outputs": ["Approved Time Ledger or Disputed Item"],
                     "dependencies": ["Supervisor Delegation Hierarchy"]
                 },
                 {
-                    "id": "N", "label": f"Sub-Second {erp_str} Payroll Sync",
+                    "id": "N", "label": f"{erp_str} Payroll Sync",
                     "operation": "Reconciliation of verified hours with payroll payout batches",
                     "inputs": ["Final Approved Time Ledger"],
                     "outputs": ["Disbursed Payslips & Bank Transfer File"],
@@ -523,7 +510,7 @@ class StructuredDiagramGenerator:
             wf_mermaid = f"""flowchart TD
   subgraph Ingestion ["1. High-Precision Power Ingestion"]
     A["Multi-Function Energy Meters"] --> B["RS-485 Modbus Edge Gateway"]
-    B --> C["Sub-Minute Power Stream (kW, kVA, PF)"]
+    B --> C["Power Stream (kW, kVA, PF)"]
     C --> D{{"Peak Demand Threshold Check"}}
     D -- Normal --> E["Baseline Energy Ledger"]
     D -- Peak Alert --> F["Automated Load Shedding Alert"]
@@ -538,8 +525,8 @@ class StructuredDiagramGenerator:
   style F fill:#FDF3F2,stroke:#DC2626,stroke-width:2px,color:#B91C1C
   style I fill:#DDF0ED,stroke:#104E49,stroke-width:2px,color:#104E49"""
             wf_nodes = [
-                {"id": "A", "label": "Energy Meter Stream", "operation": "Sub-minute power capture", "inputs": ["Modbus Signals"], "outputs": ["kW / kWh Data"]},
-                {"id": "D", "label": "Peak Demand Gate", "condition": "85% Contract Demand", "operation": "Alert dispatch", "inputs": ["Active kW"], "outputs": ["Load Shift Alert"]},
+                {"id": "A", "label": "Energy Meter Stream", "operation": "Periodic power capture", "inputs": ["Modbus Signals"], "outputs": ["kW / kWh Data"]},
+                {"id": "D", "label": "Peak Demand Gate", "condition": "Near Contract Demand Limit", "operation": "Alert dispatch", "inputs": ["Active kW"], "outputs": ["Load Shift Alert"]},
                 {"id": "I", "label": "ESG Carbon Ledger", "operation": "Scope 1 & 2 carbon calculation", "inputs": ["Grid Factor", "kWh"], "outputs": ["ESG Report"]}
             ]
         else:
@@ -558,7 +545,7 @@ class StructuredDiagramGenerator:
   end
   subgraph Integration ["3. Integration & Sync"]
     H --> I["REST/WebSocket Broadcast Gateway"]
-    I --> J["Sub-Second {erp_str} Sync"]
+    I --> J["{erp_str} Sync"]
     J --> K["Operational Dashboard Refresh"]
   end
   style A fill:#E8F2F0,stroke:#126D65,stroke-width:2px,color:#104E49
@@ -595,16 +582,16 @@ class StructuredDiagramGenerator:
             "type": "workflow",
             "title": "End-to-End Warehouse Automation Workflow" if domain == 'warehouse' else f"End-to-End {ctx['core_process']} Workflow",
             "subtitle": "From Material Receipt to Dispatch with Real-time Inventory Control" if domain == 'warehouse' else f"Automated Operational Flow Designed for {company}",
-            "description": f"Engineered for {company}: coordinates edge capture via {tp_str}, automated validation gates, dynamic processing, and sub-second {erp_str} synchronization.",
+            "description": f"Engineered for {company}: coordinates edge capture via {tp_str}, automated validation gates, dynamic processing, and {erp_str} synchronization.",
             "format": "mermaid",
             "mermaid_code": wf_mermaid,
             "nodes": wf_nodes,
             "stages": wf_stages if domain == 'warehouse' else None,
-            "closed_loop_label": "Closed-Loop with Real-time Visibility" if domain == 'warehouse' else None,
+            "closed_loop_label": "Closed-loop feedback" if domain == 'warehouse' else None,
             "key_takeaways": [
                 f"Replaces paper records and manual spreadsheets with rugged {tp_str}",
                 "Automates validation gates to catch exceptions in real time before downstream impact",
-                f"Guarantees seamless, sub-second reconciliation with {erp_str}"
+                f"Reconciles transactions with {erp_str}"
             ]
         }
 
@@ -672,13 +659,13 @@ class StructuredDiagramGenerator:
             {
                 "name": f"3. {domain.capitalize()} Execution Engines",
                 "badge": "Core Engine",
-                "description": "High-throughput business execution and transactional processing logic",
+                "description": "Business execution and transactional processing logic",
                 "items": [f"{domain.capitalize()} Logic Engine", "Rule & Verification Gate", "Audit Journal", "Alert Dispatcher"]
             },
             {
                 "name": "4. Enterprise Data & State Storage",
                 "badge": "Persistence",
-                "description": "ACID transactional relational storage and sub-millisecond cache",
+                "description": "ACID transactional relational storage and in-memory cache",
                 "items": ["PostgreSQL ACID Database", "Redis In-Memory Bus", "Encrypted Document Store", "Automated Daily Snapshots"]
             },
             {
@@ -692,14 +679,14 @@ class StructuredDiagramGenerator:
         architecture_tab = {
             "type": "architecture",
             "title": f"{product} Multi-Tier Enterprise Architecture",
-            "subtitle": f"High-Availability System Topology Configured for {company}",
+            "subtitle": f"Proposed System Topology for {company}",
             "description": f"Structured 5-tier architecture connecting shop-floor touchpoints ({tp_str}), resilient edge buffers, {product} execution services, and bi-directional {erp_str} pipelines.",
             "format": "mermaid",
             "mermaid_code": arch_mermaid,
             "layers": arch_layers,
             "key_takeaways": [
-                "Zero data loss via local edge buffer when network connection drops",
-                "Sub-second API latency with Redis state cache and asynchronous worker queues",
+                "Local edge buffer holds entries while the network is down",
+                "State cache and asynchronous worker queues",
                 f"Bi-directional transactional synchronization with {erp_str}"
             ]
         }
@@ -716,7 +703,7 @@ class StructuredDiagramGenerator:
                     "description": "Manages multi-tier rack locations, directed putaway, wave picking, and cycle counting.",
                     "submodules": [
                         {"name": "Directed 3D Putaway Matrix", "details": "ABC velocity and weight-optimized slotting.", "standalone": False, "dependencies": ["Location Master"]},
-                        {"name": "Shortest-Path Wave Picking", "details": "Dijkstra routing reducing travel distance by 45%.", "standalone": False, "dependencies": ["Warehouse Map"]},
+                        {"name": "Shortest-Path Wave Picking", "details": "Route sequencing to shorten travel.", "standalone": False, "dependencies": ["Warehouse Map"]},
                         {"name": "Perpetual Cycle Counting", "details": "Discrepancy-triggered verification without operational shutdown.", "standalone": True, "dependencies": []}
                     ]
                 },
@@ -728,7 +715,7 @@ class StructuredDiagramGenerator:
                     "submodules": [
                         {"name": "Vehicle & Driver Dispatch", "details": "Driver assignment, manifest creation, and GPS pairing.", "standalone": False, "dependencies": ["WMS Core"]},
                         {"name": "Dynamic Route Planning", "details": "Multi-stop vehicle load consolidation and route optimization.", "standalone": False, "dependencies": ["GPS Telematics"]},
-                        {"name": "Digital Proof of Delivery (e-POD)", "details": "Sign-on-glass confirmation and instant gate pass closure.", "standalone": True, "dependencies": []}
+                        {"name": "Digital Proof of Delivery (e-POD)", "details": "Sign-on-glass confirmation and gate pass closure.", "standalone": True, "dependencies": []}
                     ]
                 },
                 {
@@ -760,7 +747,7 @@ class StructuredDiagramGenerator:
                     "badge": "Core Module",
                     "description": "Contactless capture, geofenced mobile clocking, and roster validation.",
                     "submodules": [
-                        {"name": "Biometric & Kiosk Punch Synchronization", "details": "Instant edge push of clock events to central cloud ledger.", "standalone": True, "dependencies": []},
+                        {"name": "Biometric & Kiosk Punch Synchronization", "details": "Edge push of clock events to central cloud ledger.", "standalone": True, "dependencies": []},
                         {"name": "Dynamic Shift Roster Engine", "details": "Rotational shift patterns, break assignments, and grace period policies.", "standalone": True, "dependencies": []},
                         {"name": "Exception & Late Punch Gate", "details": "Flags missed clock events and triggers supervisor escalation.", "standalone": True, "dependencies": ["Shift Roster"]}
                     ]
@@ -796,7 +783,7 @@ class StructuredDiagramGenerator:
                     "description": "Complete registry of plant machinery, critical components, and operating manuals.",
                     "submodules": [
                         {"name": "Machine Hierarchy Tree", "details": "Parent-child machine mapping down to sub-assemblies.", "standalone": True, "dependencies": []},
-                        {"name": "QR/RFID Machine Tagging", "details": "Instant technician scan for machine history and manuals.", "standalone": True, "dependencies": []}
+                        {"name": "QR/RFID Machine Tagging", "details": "Technician scan for machine history and manuals.", "standalone": True, "dependencies": []}
                     ]
                 },
                 {
@@ -826,7 +813,7 @@ class StructuredDiagramGenerator:
                     "id": "meters",
                     "name": "Smart Meter Ingestion Grid",
                     "badge": "Telemetry",
-                    "description": "Sub-minute Modbus/RS-485 meter polling across plant feeders.",
+                    "description": "Modbus/RS-485 meter polling across plant feeders.",
                     "submodules": [
                         {"name": "Feeder Telemetry Stream", "details": "Captures kW, kVAR, power factor, and harmonics.", "standalone": True, "dependencies": []},
                         {"name": "Peak Demand Monitor", "details": "Real-time contract demand warning to avoid penalties.", "standalone": True, "dependencies": []}
@@ -871,7 +858,7 @@ class StructuredDiagramGenerator:
                     "badge": "Connectivity",
                     "description": f"Connects {company} touchpoints to {erp_str}.",
                     "submodules": [
-                        {"name": "REST & WebSocket Connector", "details": "Sub-second bidirectional sync for transactional events.", "standalone": True, "dependencies": []},
+                        {"name": "REST & WebSocket Connector", "details": "Two-way transactional event sync.", "standalone": True, "dependencies": []},
                         {"name": "Offline Resilience Queue", "details": "Local edge buffer storing transactions during network disruptions.", "standalone": True, "dependencies": []}
                     ]
                 },
@@ -891,13 +878,13 @@ class StructuredDiagramGenerator:
             "type": "modules",
             "title": f"{product} Functional Module Hierarchy",
             "subtitle": f"Enterprise Architecture Breakdown Tailored for {company}",
-            "description": f"Verified capability pillars and submodules supporting {ctx['core_process']}. Click any module to inspect dependencies and operations.",
+            "description": f"Proposed capability pillars and submodules for {ctx['core_process']}. Click any module to inspect dependencies and operations.",
             "format": "tree",
             "pillars": pillars,
             "key_takeaways": [
                 "Modular architecture allows progressive deployment without operational downtime",
                 "Granular submodules ensure explicit separation of operational responsibilities",
-                "Zero data silos with shared master data across all active pillars"
+                "Shared master data across all active pillars"
             ]
         }
 
@@ -912,7 +899,7 @@ class StructuredDiagramGenerator:
                         {
                             "name": "Automated 3-Way PO Matching",
                             "module": "Inbound Receipt",
-                            "purpose": "Verifies supplier delivery note against ERP purchase orders to detect invoice discrepancies instantly.",
+                            "purpose": "Verifies supplier delivery note against ERP purchase orders to detect invoice discrepancies.",
                             "inputs": ["ASN / Invoice JSON", "Pallet Scan"],
                             "outputs": ["Verified GRN", "Variance Report"],
                             "dependencies": ["ERP Purchase Order Master"]
@@ -933,7 +920,7 @@ class StructuredDiagramGenerator:
                         {
                             "name": "Dijkstra Shortest-Path Picker Guidance",
                             "module": "Outbound Fulfillment",
-                            "purpose": "Guides pickers along non-reversing, shortest-distance paths to reduce warehouse walking travel time by up to 45%.",
+                            "purpose": "Guides pickers along non-reversing, shortest-distance paths to reduce walking travel.",
                             "inputs": ["Consolidated Wave Orders", "Picker Location Coordinates"],
                             "outputs": ["Step-by-Step Navigation Sequence"],
                             "dependencies": ["3D Aisle Map"]
@@ -957,7 +944,7 @@ class StructuredDiagramGenerator:
                         {
                             "name": "Contactless Biometric Face Recognition",
                             "module": "Time & Attendance",
-                            "purpose": "Performs 0.3s identity verification to prevent buddy clocking and eliminate physical queues at shift gates.",
+                            "purpose": "Performs identity verification at shift gates to deter buddy clocking.",
                             "inputs": ["Live Face Vector", "Device Camera Stream"],
                             "outputs": ["Authenticated Clock Event"],
                             "dependencies": ["Biometric Terminal Hardware"]
@@ -984,7 +971,7 @@ class StructuredDiagramGenerator:
                             "dependencies": ["Manager Delegation Hierarchy"]
                         },
                         {
-                            "name": f"Sub-Second {erp_str} Payroll Payout Feed",
+                            "name": f"{erp_str} Payroll Payout Feed",
                             "module": "Hours & Overtime",
                             "purpose": "Directly pushes finalized payable hours and deductions into ERP payroll modules with full cryptographic audit trails.",
                             "inputs": ["Final Approved Hours Ledger"],
@@ -1002,7 +989,7 @@ class StructuredDiagramGenerator:
                         {
                             "name": "Transactional Event Ingestion",
                             "module": "Process Engine",
-                            "purpose": f"Receives operational updates from {tp_str} with sub-second validation.",
+                            "purpose": f"Receives operational updates from {tp_str} with validation on receipt.",
                             "inputs": ["Sensor Reading / Event"],
                             "outputs": ["Verified Event Record"],
                             "dependencies": []
@@ -1010,7 +997,7 @@ class StructuredDiagramGenerator:
                         {
                             "name": f"Bi-Directional {erp_str} Bridge",
                             "module": "Integration Gateway",
-                            "purpose": "Guarantees state synchronization between front-line operations and backend corporate systems.",
+                            "purpose": "Synchronizes state between front-line operations and backend corporate systems.",
                             "inputs": ["Approved Process Transaction"],
                             "outputs": ["Synchronized ERP Record"],
                             "dependencies": ["ERP Connector"]
@@ -1036,12 +1023,12 @@ class StructuredDiagramGenerator:
             "type": "features",
             "title": f"{product} Core Functional Capabilities",
             "subtitle": f"Structured Enterprise Feature Cards for {company}",
-            "description": f"Verified capability cards detailing operational purposes, module associations, inputs, outputs, and dependencies.",
+            "description": f"Proposed capability cards detailing operational purposes, module associations, inputs, outputs, and dependencies.",
             "format": "cards",
             "feature_groups": feature_groups,
             "key_takeaways": [
                 "Every feature is backed by deterministic inputs and measurable operational outputs",
-                "Eliminates manual re-entry errors across operational boundaries",
+                "Reduces manual re-entry across operational boundaries",
                 "Enforces full enterprise auditability for all transactions"
             ]
         }
@@ -1055,9 +1042,9 @@ class StructuredDiagramGenerator:
                     "actor": "Warehouse Inbound Supervisor",
                     "role_badge": "Dock Operations",
                     "existing_problem": "Pallets arrive with vendor packing slips; staff manually verify quantities on paper, leading to 2-hour receiving bottlenecks and unrecorded stock discrepancies.",
-                    "proposed_process": f"Supervisor scans inbound supplier barcode with {tp_str}; system automatically verifies PO line items in sub-seconds and triggers directed 3D bin putaway.",
+                    "proposed_process": f"Supervisor scans inbound supplier barcode with {tp_str}; system automatically verifies PO line items and triggers directed 3D bin putaway.",
                     "system_interaction": "Truck Dock Scan -> PO Verification RFC -> Directed Bin Allocation -> Handheld Confirmation",
-                    "expected_outcome": "Dock-to-stock turnaround reduced from 3 hours to 25 minutes with 99.8% PO verification accuracy."
+                    "expected_outcome": "Shorter dock-to-stock handling with each receipt checked against its purchase order."
                 },
                 {
                     "actor": "Order Picking Operator",
@@ -1065,15 +1052,15 @@ class StructuredDiagramGenerator:
                     "existing_problem": "Pickers wander between distant warehouse aisles following paper printouts, frequently picking wrong batch variants and doubling back on their routes.",
                     "proposed_process": "Rugged handheld scanner provides shortest-path route sequencing with barcode scan confirmation at each bin location.",
                     "system_interaction": "Wave Pick Order -> Shortest Path Routing Engine -> Barcode Verification -> Outbound Manifest Update",
-                    "expected_outcome": "Picker walking distance reduced by 45%; picking errors reduced to near-zero."
+                    "expected_outcome": "Less walking and fewer picking errors."
                 },
                 {
                     "actor": "Finance & Plant Controller",
                     "role_badge": "Executive Leadership",
                     "existing_problem": "Monthly stock takes reveal unexplained inventory drift between ERP accounting balances and physical warehouse shelf quantities.",
-                    "proposed_process": "Perpetual cycle counting and immediate dispatch ledger reconciliation ensure ERP and physical bin counts remain 100% matched.",
-                    "system_interaction": "Dispatch Gate Scan -> Real-Time Inventory Ledger -> Sub-Second ERP Balance Update",
-                    "expected_outcome": "Eliminates quarterly inventory write-offs; achieves continuous 99.9% inventory ledger accuracy."
+                    "proposed_process": "Perpetual cycle counting and immediate dispatch ledger reconciliation keep ERP records and physical bin counts aligned.",
+                    "system_interaction": "Dispatch Gate Scan -> Real-Time Inventory Ledger -> ERP Balance Update",
+                    "expected_outcome": "Differences are found and corrected earlier."
                 }
             ]
         elif domain == 'workforce':
@@ -1082,17 +1069,17 @@ class StructuredDiagramGenerator:
                     "actor": "Plant Operations Supervisor",
                     "role_badge": "Shop Floor",
                     "existing_problem": "Shift changeovers create 20-minute bottlenecks at manual swipe machines; buddy clocking inflates unverified overtime costs.",
-                    "proposed_process": f"Workers clock in via {tp_str} under 0.3 seconds; automated shift latch immediately validates roster compliance.",
+                    "proposed_process": f"Workers clock in via {tp_str} ; an automated shift check validates roster compliance.",
                     "system_interaction": "Biometric Punch -> Roster Validation Gate -> Real-Time Shift Dashboard",
-                    "expected_outcome": "Eliminates clocking queues entirely; prevents unauthorized buddy punching."
+                    "expected_outcome": "Shorter clocking queues and verified identity."
                 },
                 {
                     "actor": "Payroll & HR Administrator",
                     "role_badge": "HR & Finance",
-                    "existing_problem": "Takes 4 days at end-of-month to chase supervisors, consolidate manual paper attendance registers, and calculate overtime formulas.",
+                    "existing_problem": "Takes days at end-of-month to chase supervisors, consolidate manual paper attendance registers, and calculate overtime formulas.",
                     "proposed_process": "Supervisors approve daily exceptions via mobile dashboard; finalized hours feed directly into payroll computation.",
                     "system_interaction": "Exception Notification -> Manager Mobile Approval -> Automated Gross-to-Net Pay Computation -> ERP Export",
-                    "expected_outcome": "Payroll preparation cycle compressed from 4 days to 2 hours."
+                    "expected_outcome": "A shorter payroll preparation cycle."
                 }
             ]
         else:
@@ -1103,15 +1090,15 @@ class StructuredDiagramGenerator:
                     "existing_problem": f"Manual coordination between floor staff and {erp_str} creates delays and unrecorded operational variances.",
                     "proposed_process": f"Automated digital orchestration via {product} provides real-time transaction processing.",
                     "system_interaction": "Floor Event -> Validation Engine -> Real-Time Ledger Update -> ERP Sync",
-                    "expected_outcome": "Sub-second operational visibility with elimination of manual paper reporting."
+                    "expected_outcome": "Current operational visibility with less paper reporting."
                 },
                 {
                     "actor": "Enterprise IT Lead",
                     "role_badge": "Systems & Integration",
                     "existing_problem": "Custom point-to-point scripts break frequently during ERP version updates.",
-                    "proposed_process": "Standardized REST/WebSocket API gateway with transactional retry guarantees.",
+                    "proposed_process": "Standardized REST/WebSocket API gateway with transactional retries.",
                     "system_interaction": "Gateway Health Check -> Resilient Edge Buffer -> Automated Retry Queue",
-                    "expected_outcome": "Zero message loss with automated reconnection recovery."
+                    "expected_outcome": "Messages are retried after reconnection."
                 }
             ]
 
@@ -1125,7 +1112,7 @@ class StructuredDiagramGenerator:
             "key_takeaways": [
                 "Directly targets documented pain points identified during the consultation",
                 "Provides role-specific benefits across floor operators, supervisors, and executive leadership",
-                "Establishes clear, measurable operational ROI benchmarks"
+                "Sets measurable baselines for later comparison"
             ]
         }
 
@@ -1172,7 +1159,7 @@ class StructuredDiagramGenerator:
                 "description": f"Configuration of {product} business logic, validation rules, and end-to-end integration testing in staging environment.",
                 "status": "planned",
                 "activities": [
-                    f"Deployment of {product} on high-availability cluster",
+                    f"Deployment of {product} in the staging environment",
                     device_config_scope,
                     f"End-to-end sandbox testing of transactional sync with {erp_str}"
                 ],
@@ -1211,13 +1198,13 @@ class StructuredDiagramGenerator:
                 "status": "planned",
                 "activities": [
                     "Cutover of all active operational zones to digital platform",
-                    "Establishment of 24/7 dedicated go-live hypercare support",
+                    "Agreement on go-live support arrangements",
                     "Executive presentation of realized operational speed and accuracy metrics"
                 ],
                 "deliverables": [
                     "Final Project Completion Certificate",
                     "SLA Support & Escalation Matrix",
-                    "Operational Baseline vs Realized Performance Benchmark"
+                    "Operational baseline compared with measured results"
                 ],
                 "dependencies": ["UAT Sign-off from Phase 3"],
                 "risks": ["Peak operational volume requiring initial on-site hypercare engineering"]
@@ -1228,13 +1215,13 @@ class StructuredDiagramGenerator:
             "type": "roadmap",
             "title": f"{product} Implementation & Rollout Roadmap",
             "subtitle": f"Phased Engineering Timeline Planned for {company}",
-            "description": f"Structured 4-phase rollout methodology ensuring zero operational downtime for {company}. Every phase contains explicit activities, deliverables, and risk mitigation.",
+            "description": f"Structured 4-phase rollout methodology planned to limit disruption for {company}. Every phase contains explicit activities, deliverables, and risk mitigation.",
             "format": "roadmap",
             "phases": phases,
             "key_takeaways": [
                 "Dual-run pilot phase protects live business operations during system cutover",
                 "Strict milestone gates require formal sign-off before advancing to subsequent phases",
-                "Comprehensive hypercare support guarantees rapid operator adoption"
+                "Hypercare period during operator adoption"
             ]
         }
 
@@ -1319,29 +1306,29 @@ class VisualizationOrchestrator:
             mermaid_code = ""
             if domain == 'workforce':
                 comparison_data = [
-                    {"parameter": "Shift Punch Capture", "current_manual": "Manual register / swipe card with buddy punching", "caldim_proposed": "Contactless biometric with sub-second roster validation", "impact": "Zero Buddy Clocking"},
-                    {"parameter": "Overtime & Grace Calculation", "current_manual": "Spreadsheet formulas calculated monthly", "caldim_proposed": "Automated daily overtime calculation matrix", "impact": "100% Policy Adherence"},
-                    {"parameter": "Supervisor Timesheet Approval", "current_manual": "Paper signature chase taking 3-4 days", "caldim_proposed": "One-click mobile approval with exception highlighting", "impact": "90% Faster Approval"},
-                    {"parameter": "Payroll Reconciliation", "current_manual": "Manual data entry into accounting software", "caldim_proposed": "Sub-second REST API payroll sync with full audit trail", "impact": "Zero Calculation Lag"}
+                    {"parameter": "Attendance Capture", "current_manual": "Manual register or swipe card", "caldim_proposed": "Digital capture checked against the roster", "impact": "Entries can be verified"},
+                    {"parameter": "Overtime Calculation", "current_manual": "Spreadsheet formulas", "caldim_proposed": "Rules applied to recorded hours", "impact": "Consistent application of policy"},
+                    {"parameter": "Timesheet Approval", "current_manual": "Paper signatures", "caldim_proposed": "Online approval with exceptions highlighted", "impact": "Approval status is visible"},
+                    {"parameter": "Payroll Reconciliation", "current_manual": "Manual re-entry into accounting", "caldim_proposed": "Approved hours passed to payroll", "impact": "Less re-entry and an audit trail"},
                 ]
             elif domain == 'maintenance':
                 comparison_data = [
-                    {"parameter": "Breakdown Reporting", "current_manual": "Operator phone calls / whiteboards", "caldim_proposed": "Instant IoT anomaly alert / mobile ticket dispatch", "impact": "Immediate Escalation"},
-                    {"parameter": "Preventive Scheduling", "current_manual": "Calendar estimates without runtime data", "caldim_proposed": "Runtime operating hours-based work order triggers", "impact": "35% MTBF Improvement"},
-                    {"parameter": "Spare Parts Allocation", "current_manual": "Physical crib searches and stockouts", "caldim_proposed": "Automatic reservation and inventory deduction", "impact": "Zero Spares Delay"}
+                    {"parameter": "Breakdown Reporting", "current_manual": "Phone calls and whiteboards", "caldim_proposed": "Logged tickets assigned to technicians", "impact": "Open work is visible"},
+                    {"parameter": "Preventive Scheduling", "current_manual": "Calendar estimates", "caldim_proposed": "Schedules based on asset history and usage", "impact": "Planned rather than reactive work"},
+                    {"parameter": "Spare Parts Allocation", "current_manual": "Physical searches", "caldim_proposed": "Parts reserved against work orders", "impact": "Usage is recorded"},
                 ]
             elif domain == 'energy':
                 comparison_data = [
-                    {"parameter": "Power Consumption Tracking", "current_manual": "Monthly utility bill review", "caldim_proposed": "Sub-minute Modbus meter telemetry stream", "impact": "Real-Time Visibility"},
-                    {"parameter": "Peak Demand Mitigation", "current_manual": "Penalty fees incurred unknowingly", "caldim_proposed": "Predictive load-shedding alerts at 85% threshold", "impact": "Zero Demand Penalties"}
+                    {"parameter": "Consumption Tracking", "current_manual": "Monthly utility bill review", "caldim_proposed": "Regular meter readings", "impact": "Usage can be reviewed sooner"},
+                    {"parameter": "Peak Demand", "current_manual": "Noticed after billing", "caldim_proposed": "Alerts near an agreed limit", "impact": "Chance to act before the limit"},
                 ]
             else:
                 comparison_data = [
-                    {"parameter": "Inward PO Verification", "current_manual": "Paper delivery note check (2-3 hrs)", "caldim_proposed": "Automated barcode match (<3 sec)", "impact": "98% Faster"},
-                    {"parameter": "Putaway & Slotting", "current_manual": "Forklift driver memory", "caldim_proposed": "WMS Directed 3D slotting by ABC velocity", "impact": "30% Space Gain"},
-                    {"parameter": "Order Picking Speed", "current_manual": "Wandering pickers on paper lists", "caldim_proposed": "Shortest-path wave picking sequence", "impact": "45% Travel Cut"},
-                    {"parameter": "Inventory Accuracy", "current_manual": "85-90% with quarterly write-offs", "caldim_proposed": "99.8% with real-time perpetual counting", "impact": "+10-15% Accuracy"},
-                    {"parameter": "ERP Reconciliation", "current_manual": "End-of-day spreadsheet data entry", "caldim_proposed": "Sub-second REST/WebSocket ledger sync", "impact": "Zero Lag"}
+                    {"parameter": "Inward Verification", "current_manual": "Paper delivery note check", "caldim_proposed": "Barcode match against the purchase order", "impact": "Mismatches are flagged at receipt"},
+                    {"parameter": "Putaway", "current_manual": "Operator memory", "caldim_proposed": "Suggested storage locations", "impact": "Item locations are recorded"},
+                    {"parameter": "Order Picking", "current_manual": "Paper pick lists", "caldim_proposed": "Sequenced picking tasks", "impact": "Picking progress is visible"},
+                    {"parameter": "Inventory Accuracy", "current_manual": "Periodic manual counts", "caldim_proposed": "Cycle counting against recorded movements", "impact": "Differences are found earlier"},
+                    {"parameter": "ERP Reconciliation", "current_manual": "End-of-day data entry", "caldim_proposed": "Transactions passed through an integration", "impact": "Less re-entry"},
                 ]
         elif primary_type == 'er_diagram':
             spec_format = 'mermaid'
@@ -1388,46 +1375,12 @@ class VisualizationOrchestrator:
             mermaid_code = active_spec.get("mermaid_code", "")
 
         # AI Consultative Introduction
-        if is_product_inquiry:
-            ai_intro = (
-                f"Based on your inquiry regarding **{product}**, here is the approved operational blueprint "
-                f"for **{company}**. It covers the end-to-end {proc}, verified multi-tier system topology, "
-                f"modular capability tree, and phased rollout roadmap."
-            )
-        else:
-            ai_intro = (
-                f"Based on our technical consultation for **{company}**, here is the proposed automated solution "
-                f"addressing **{proc}**. You can explore the interactive process flow, system architecture, "
-                f"modular capability hierarchy, real-world use cases, and phased implementation schedule below."
-            )
-
-        grounding_label = "Verified Product Information" if is_product_inquiry else "Proposed Solution Architecture"
-
-        follow_ups = [
-            f"🏛️ Explore System Architecture",
-            f"📦 Inspect Detailed Module Hierarchy",
-            f"⚙️ View Key Operational Features & Inputs",
-            f"👥 Review Department Use Cases",
-            f"🗺️ View Phased Implementation Roadmap"
-        ]
-
-        # Domain consistency validation
-        is_valid, violations = DomainConsistencyValidator.validate_spec(domain, active_spec)
-        if not is_valid:
-            logger.warning(f"DomainConsistencyValidator detected cross-domain violations in {domain}: {violations}.")
-            ai_intro = (
-                f"Based on your inquiry regarding **{product}**, here is the approved operational blueprint "
-                f"for **{company}**. It covers the end-to-end {proc}, verified multi-tier system topology, "
-                f"modular capability tree, and phased rollout roadmap."
-            )
-        else:
-            ai_intro = (
-                f"Based on our technical consultation for **{company}**, here is the proposed automated solution "
-                f"addressing **{proc}**. You can explore the interactive process flow, system architecture, "
-                f"modular capability hierarchy, real-world use cases, and phased implementation schedule below."
-            )
-
-        grounding_label = "Verified Product Information" if is_product_inquiry else "Proposed Solution Architecture"
+        ai_intro = (
+            f"Here is a proposed solution outline for **{company}** covering **{proc}**. It is a general outline "
+            f"for discussion. You can explore the process flow, architecture, modules, "
+            f"use cases and an indicative implementation schedule below."
+        )
+        grounding_label = "Proposed Solution Architecture"
 
         follow_ups = [
             "🏛️ Explore System Architecture",
@@ -1437,231 +1390,10 @@ class VisualizationOrchestrator:
             "🗺️ View Phased Implementation Roadmap"
         ]
 
-        if domain == 'warehouse':
-            metrics = [
-                {
-                    "label": "Inventory Accuracy",
-                    "value": "99.9%",
-                    "change": "+14%",
-                    "source": "Barcode & RFID Directed Putaway",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Order Cycle Time",
-                    "value": "40% Faster",
-                    "change": "-40%",
-                    "source": "Wave & Shortest-Path Picking",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                },
-                {
-                    "label": "Stockout Incidents",
-                    "value": "Near Zero",
-                    "change": "-95%",
-                    "source": "Perpetual Inventory & Safety Stock Alerts",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Warehouse Productivity",
-                    "value": "+35%",
-                    "change": "+35%",
-                    "source": "Automated Material Movement & WMS Guidance",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                }
-            ]
-            key_highlights = [
-                "End-to-end automation from receiving to dispatch",
-                "Real-time inventory and material traceability",
-                "Optimized storage and picking operations",
-                "Integration with ERP, QC and production systems"
-            ]
-            recommended_approach = {
-                "product_name": "CALDIM - CAL Logistics (WMS)",
-                "extension_label": "Extend with TMS & Fleet"
-            }
-        elif domain == 'workforce':
-            metrics = [
-                {
-                    "label": "Punch Verification",
-                    "value": "<0.3s",
-                    "change": "Instant",
-                    "source": "Biometric Face/Fingerprint Capture",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Payroll Prep Time",
-                    "value": "2 Hours",
-                    "change": "-95%",
-                    "source": "Automated Overtime & Shift Aggregation",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                },
-                {
-                    "label": "Buddy Clocking",
-                    "value": "0%",
-                    "change": "-100%",
-                    "source": "Biometric Anti-Spoofing Gate",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Payroll ERP Sync",
-                    "value": "<1 sec",
-                    "change": "Real-Time",
-                    "source": f"REST/RFC {ctx['external_systems'][0]} Sync",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                }
-            ]
-            key_highlights = [
-                "Contactless biometric punch capture with zero buddy clocking",
-                "Automated shift, overtime, and break computation matrix",
-                "Multi-tier supervisor approval with mobile self-service",
-                "Sub-second gross-to-net payroll reconciliation with ERP"
-            ]
-            recommended_approach = {
-                "product_name": "CALDIM - CAL Workforce (HRMS)",
-                "extension_label": "Extend with Biometric Hardware"
-            }
-        elif domain == 'maintenance':
-            metrics = [
-                {
-                    "label": "Failure Detection",
-                    "value": "<5 sec",
-                    "change": "Real-Time",
-                    "source": "IoT Vibration Anomaly Telemetry",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Unplanned Downtime",
-                    "value": "-45%",
-                    "change": "+35% MTBF",
-                    "source": "Predictive Work Order Dispatch",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                },
-                {
-                    "label": "Spares Availability",
-                    "value": "99.5%",
-                    "change": "+20%",
-                    "source": "Automated Work Order Parts Reservation",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Maintenance Sync",
-                    "value": "<1 sec",
-                    "change": "Sub-Second",
-                    "source": f"REST/RFC {ctx['external_systems'][0]} Sync",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                }
-            ]
-            key_highlights = [
-                "Predictive vibration and thermal IoT anomaly detection",
-                "Runtime hours-based automated work order triggers",
-                "Integrated spare parts reservation and crib management",
-                "Mobile technician checklist with calibration validation"
-            ]
-            recommended_approach = {
-                "product_name": "CALDIM Enterprise Operations",
-                "extension_label": "Extend with Predictive Sensor Modules"
-            }
-        elif domain == 'energy':
-            metrics = [
-                {
-                    "label": "Telemetry Ingestion",
-                    "value": "Sub-Minute",
-                    "change": "Continuous",
-                    "source": "Modbus RS-485 Energy Telemetry",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Peak Penalty Cut",
-                    "value": "-100%",
-                    "change": "Zero Penalties",
-                    "source": "Predictive Load-Shedding Gate",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "SEC SKU Accuracy",
-                    "value": "99.8%",
-                    "change": "+30%",
-                    "source": "Production Output vs kWh Correlation",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                },
-                {
-                    "label": "ESG Compliance",
-                    "value": "1-Click",
-                    "change": "-90% Time",
-                    "source": "Scope 1 & 2 Automated Calculator",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                }
-            ]
-            key_highlights = [
-                "Sub-minute Modbus RS-485 feeder power telemetry",
-                "Predictive peak demand load-shedding alerts at 85%",
-                "Specific Energy Consumption (SEC) per SKU correlation",
-                "1-Click BRSR and GRI compliant carbon accounting"
-            ]
-            recommended_approach = {
-                "product_name": "CALDIM - CALems (Energy)",
-                "extension_label": "Extend with Smart Sub-Meters"
-            }
-        else:
-            metrics = [
-                {
-                    "label": "Process Speed",
-                    "value": "10x Faster",
-                    "change": "+900%",
-                    "source": "Digital Workflow Ingestion",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                },
-                {
-                    "label": "Verification Accuracy",
-                    "value": "99.8%",
-                    "change": "+14%",
-                    "source": "Automated Validation Gates",
-                    "evidence_type": "source_supported_benchmark",
-                    "evidence_label": "Source-Supported Benchmark"
-                },
-                {
-                    "label": "Paper Record Elimination",
-                    "value": "100%",
-                    "change": "Zero Paper",
-                    "source": "Operational Standard",
-                    "evidence_type": "illustrative_example",
-                    "evidence_label": "Illustrative Example"
-                },
-                {
-                    "label": "Reconciliation Lag",
-                    "value": "<1 sec",
-                    "change": "-99%",
-                    "source": f"REST/WebSocket {ctx['external_systems'][0]} Sync",
-                    "evidence_type": "estimated_projection",
-                    "evidence_label": "Estimated Projection"
-                }
-            ]
-            key_highlights = [
-                "End-to-end digitized operational workflows",
-                "Real-time status tracking and event-driven logging",
-                "Automated business rule validation and threshold gates",
-                "Seamless bi-directional ERP and enterprise integration"
-            ]
-            recommended_approach = {
-                "product_name": "CALDIM Industrial Suite",
-                "extension_label": "Extend with Enterprise Connectors"
-            }
+        # Domain consistency validation
+        is_valid, violations = DomainConsistencyValidator.validate_spec(domain, active_spec)
+        if not is_valid:
+            logger.warning(f"DomainConsistencyValidator detected cross-domain violations in {domain}: {violations}.")
 
         presentation_spec = {
             "should_generate": True,
@@ -1676,15 +1408,11 @@ class VisualizationOrchestrator:
             "nodes": active_spec.get("nodes", []),
             "comparison_data": comparison_data,
             "key_takeaways": active_spec.get("key_takeaways", []),
-            "metrics": metrics,
-            "key_highlights": key_highlights,
-            "recommended_approach": recommended_approach,
             "follow_up_questions": follow_ups,
             "tabs_data": tabs_data,
             "ai_introduction": ai_intro,
             "evidence_badge": grounding_label,
-            "is_verified": is_product_inquiry,
-            "outcomes_label": "Evidence-Based Operational Projections"
+            "is_verified": False
         }
 
         return presentation_spec

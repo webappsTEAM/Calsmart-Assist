@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Square, X } from 'lucide-react';
 import type { useVoice } from './useVoice';
-import { languageName } from './voiceOutput';
+import { isIndianEnglish, languageName, preferenceName, recognitionLocale } from './voiceOutput';
 
 type Voice = ReturnType<typeof useVoice>;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -26,6 +26,23 @@ export function VoiceRecordingBar({ voice }: { voice: Voice }) {
       )}
       <span className="truncate flex-1 text-[#5E6763]" aria-live="polite">{label}</span>
       <button type="button" onClick={voice.discard} className="px-2 py-1 rounded-md text-[#B43C3C] hover:bg-[#FDF0F0] font-semibold cursor-pointer">Cancel</button>
+    </div>
+  );
+}
+
+/** What the recognizer corrected (with Undo) or might have misheard (with Use), plus voice notes. */
+export function VoiceFixes({ voice }: { voice: Voice }) {
+  if (!voice.fixes?.length && !voice.voiceNote) return null;
+  return (
+    <div className="flex flex-col gap-1 text-xs text-[#3F4944]" aria-live="polite">
+      {voice.fixes?.map((fix, i) => (
+        <div key={`${fix.from}-${fix.to}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border border-[#DDE2DE] bg-[#F7F9F7]">
+          <span className="flex-1">{fix.applied ? <>Heard “{fix.from}”, written as “{fix.to}”.</> : <>Did you mean “{fix.to}” instead of “{fix.from}”?</>}</span>
+          <button type="button" onClick={() => voice.resolveFix(i, true)} className="font-semibold text-[#126D65] underline cursor-pointer">{fix.applied ? 'Undo' : `Use ${fix.to}`}</button>
+          <button type="button" onClick={() => voice.resolveFix(i, false)} aria-label="Dismiss" className="text-[#68716D] cursor-pointer"><X className="w-3 h-3" /></button>
+        </div>
+      ))}
+      {voice.voiceNote && <p className="px-3 text-[11px] text-[#68716D]">{voice.voiceNote}</p>}
     </div>
   );
 }
@@ -65,7 +82,9 @@ export function VoiceOptions({ voice, autoSpeak }: OptionsProps) {
   }, [open]);
   useEffect(() => { if (voice.voiceChoiceNeeded) setOpen(true); }, [voice.voiceChoiceNeeded]);
   if (!voice.inputAvailable && !voice.fallbackAvailable && !voice.enabled) return null;
-  const chip = voice.language === 'auto' && voice.detectedLanguage ? `Auto · ${languageName(voice.detectedLanguage)}` : languageName(voice.language);
+  const chip = voice.language === 'auto'
+    ? (voice.detectedLanguage ? `Auto · ${languageName(voice.detectedLanguage)}` : 'Auto')
+    : preferenceName(voice.language);
   return (
     <div className="relative shrink-0" ref={box}>
       <button type="button" onClick={() => setOpen(o => !o)} aria-label="Voice options" aria-expanded={open} title="Voice language and options"
@@ -81,7 +100,7 @@ export function VoiceOptions({ voice, autoSpeak }: OptionsProps) {
           <label className="flex items-center justify-between gap-2">
             <span>Speech language</span>
             <select aria-label="Voice language" value={voice.language} onChange={e => voice.setLanguage(e.target.value)} disabled={voice.state !== 'idle'} className="border border-[#DDE2DE] rounded px-1.5 py-1 bg-white">
-              {voice.languages.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+              {voice.languages.map(code => <option key={code} value={code}>{preferenceName(code)}</option>)}
             </select>
           </label>
           <p className="text-[11px] text-[#68716D]">Auto lets the transcription service detect the spoken language. Speech stays in the language spoken; nothing is translated.</p>
@@ -98,7 +117,7 @@ export function VoiceOptions({ voice, autoSpeak }: OptionsProps) {
               <label className="flex items-start gap-2">
                 <input type="checkbox" className="mt-0.5" checked={voice.browserLive || !voice.serverTranscription || !voice.enabled} disabled={!voice.enabled || !voice.serverTranscription || voice.state !== 'idle'}
                   onChange={e => voice.setBrowserLive(e.target.checked)} />
-                <span>Instant browser recognition (words appear as you speak). {voice.language === 'auto' ? `Uses ${navigator.language || 'your browser language'}; it does not detect languages automatically.` : ''}</span>
+                <span>Instant browser recognition (words appear as you speak). {voice.language === 'auto' ? `Uses ${recognitionLocale('auto', navigator.language)}; it does not detect languages automatically.` : ''}</span>
               </label>
             ) : <p className="text-[11px] text-[#68716D]">Instant browser recognition is not supported in this browser; server transcription is used.</p>
           )}
@@ -110,6 +129,9 @@ export function VoiceOptions({ voice, autoSpeak }: OptionsProps) {
                 {voice.voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>)}
               </select>
             </label>
+          )}
+          {voice.fallbackAvailable && voice.fallbackConsent && voice.voices.length > 0 && !voice.voices.some(v => isIndianEnglish(v.lang)) && (
+            <p className="text-[11px] text-[#68716D]">No Indian English voice is installed on this device; another English voice is used.</p>
           )}
         </div>
       )}

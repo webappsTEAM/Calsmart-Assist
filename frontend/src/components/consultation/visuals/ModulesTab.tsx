@@ -153,7 +153,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
                                   ? 'bg-[#E8F8F0] text-[#16A34A] border-[#BBF7D0]'
                                   : 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
                               }`}>
-                                {sub.standalone ? 'Verified Standalone' : 'Requires Suite'}
+                                {sub.standalone ? 'Standalone' : 'Requires Suite'}
                               </span>
                             )}
                           </div>

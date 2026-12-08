@@ -16,16 +16,15 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
   renderError,
   onSelectPrompt
 }) => {
-  const [viewMode, setViewMode] = useState<'layers' | 'mermaid'>('layers');
+  const [viewMode, setViewMode] = useState<'layers' | 'mermaid'>(spec.layers?.length ? 'layers' : 'mermaid');
   const [selectedComponent, setSelectedComponent] = useState<{ name: string; layerName: string; layerIdx: number } | null>(null);
 
-  const layers: ArchitectureLayer[] = spec.layers || [
-    { name: "1. Touchpoints & Edge Devices", badge: "Operator Layer", items: ["Rugged Handheld Scanners", "Supervisor Web Portal", "Operator Mobile App", "Industrial Terminals"] },
-    { name: "2. Application Gateway & Security", badge: "Security & Buffer", items: ["REST / WebSocket Gateway", "RBAC Auth Service", "Offline SQLite Buffer", "SSL Encryption"] },
-    { name: "3. Business Execution Engines", badge: "Core Engine", items: ["Inbound Verification Matrix", "3D Dynamic Slotting", "Wave Pick Optimizer", "Fleet Telematics"] },
-    { name: "4. Data & State Storage", badge: "Persistence", items: ["PostgreSQL Transactional DB", "Redis In-Memory State Cache", "Encrypted Document Store", "Audit Journal"] },
-    { name: "5. External Enterprise Systems", badge: "Integration", items: ["SAP / Tally ERP Connectors", "Fleet GPS Telematics", "Thermal Label Printers", "Automated Conveyors"] }
-  ];
+  const layers: ArchitectureLayer[] = spec.layers || [];
+
+  // No default topology: an architecture is shown only when one was supplied.
+  if (!layers.length && !spec.mermaid_code) {
+    return <p className="text-xs text-[#68716D]">No architecture is available for this view.</p>;
+  }
 
   const getLayerIcon = (index: number) => {
     switch (index) {
@@ -82,7 +81,7 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
         <DiagramViewport
           title={spec.title || "Multi-Tier System Architecture Topology"}
           badge="LAYERED TOPOLOGY"
-          isVerified={true}
+          isVerified={Boolean(spec.is_verified)}
           heightClass="min-h-[460px] h-[520px]"
           naturalWidth={1040}
           naturalHeight={520}
@@ -140,7 +139,7 @@ export const ArchitectureTab: React.FC<ArchitectureTabProps> = ({
         <DiagramViewport
           title={spec.title || "Enterprise Architecture Diagram"}
           badge="MERMAID ARCHITECTURE"
-          isVerified={true}
+          isVerified={Boolean(spec.is_verified)}
           svgContent={svgContent}
           mermaidCode={spec.mermaid_code}
           heightClass="min-h-[420px] h-[520px]"

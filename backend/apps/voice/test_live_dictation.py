@@ -131,7 +131,7 @@ class LiveDictationViewTests(TestCase):
 
     def test_config_exposes_dictation_settings_and_quota(self, _enabled):
         body = self.client.get('/api/v1/voice/config/', **self.header).json()
-        self.assertEqual(body['languages'], ['auto', 'en', 'ta', 'hi', 'te', 'kn', 'ml'])
+        self.assertEqual(body['languages'], ['auto', 'en', 'ta', 'hi', 'te', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'ur'])
         self.assertTrue(body['live_transcription'])
         self.assertEqual(set(body['vad']), {'initial_silence_ms', 'end_silence_ms', 'pause_ms', 'min_rms', 'onset_ms'})
         self.assertGreaterEqual(body['stt_quota']['seconds_remaining'], 0)

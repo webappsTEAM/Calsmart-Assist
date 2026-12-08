@@ -562,3 +562,29 @@ Root causes of the "raw documentation" chat: the introduction and answers render
 Remaining owner actions (unchanged): approve or reject the 48 proposed evidence records; remove the credential tables stored in the published CALMISC, CAL Logistics and CALProjects documents (withheld from chat and retrieval, but still stored).
 
 Tests (8 December): backend SQLite 534 run, OK (37 skipped); PostgreSQL in the UAT container 534 run, OK (13 skipped, voice env unset); `products/test_product_intelligence.py` replaced by consultant acceptance tests C01-C21 (22 tests); `makemigrations --check` clean; Vitest 73/73; `tsc` clean; lint warnings only (pre-existing); Playwright Chrome projects 25/25 against UAT (desktop, speech file, silence file, mobile; voice-io rerun after the per-device session limit window). The "server speech not configured" browser test now forces that state, because UAT has Google TTS configured. Browser evidence (CALMISC intro, capability, architecture and detailed follow-up; CALTIMS workflow; CALTIMS at 375x812) was captured in the in-app browser; the six chat turns left only released quota reservations, i.e. no Gemini request. Plain-language pass added after review: developer vocabulary is avoided in capability summaries, code constants and camelCase identifiers are rewritten, and technical detail never repeats the customer sentence. The product-chat browser spec now reports server speech unavailable and refuses synthesis, so it never spends Google TTS quota now that UAT has server speech configured. No live provider call, no real email.
+
+## General consultation intelligence and product recommendation (2026-12-08)
+
+**Root cause.** General chat could not recommend products: the model was instructed to stay vendor-neutral and
+return no matched products, product knowledge was only retrieved for explicit product questions, product fit was
+cleared for other intents, and the grounding boundary cut replies at the first product name.
+
+**Change.** Product statements now come only from a deterministic server-side renderer applied after grounding:
+
+- `apps/ai/business_requirements.py`: requirement understanding (typos, Tamil/mixed text, corrections, integrations).
+- `apps/ai/solution_recommendation.py`: per-requirement coverage over the live catalog, published documents and
+  approved evidence; Confirmed fit / Partial fit / Candidate for evaluation / No supported fit; no percentages.
+- Product cards in general chat (`SolutionRecommendations.tsx`), report/email/PDF sections, speech text and
+  contextual suggested questions.
+- The product list in the system prompt is now read from the catalog.
+
+**Behaviour kept.** Advice and diagnosis questions ("how can we improve ...", "we have ... problems") and market
+research requests get no unsolicited recommendation. The offline engine's warehouse and payroll templates are used
+only when the request is within that area.
+
+**Changed test.** The payroll "no unsolicited promotion" test now requires that products appear only in the
+evidence-labelled section, marked as candidates.
+
+**Evidence readiness (UAT).** No product has approved capability evidence, so every real recommendation reads
+"Candidate for evaluation". To obtain "Confirmed fit", an administrator must review and approve capability
+evidence (start with CALTIMS and CALems).

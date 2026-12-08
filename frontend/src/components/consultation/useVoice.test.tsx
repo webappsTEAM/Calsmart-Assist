@@ -16,11 +16,13 @@ function makeDraft(initial = '') {
 const calls: { path: string; form?: FormData }[] = [];
 let config: Json;
 let replies: Reply[];
+let vocabulary: Json;
 function installFetch() {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
     calls.push({ path, form: init?.body instanceof FormData ? init.body : undefined });
     if (init?.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     if (path.endsWith('config/')) return { ok: true, status: 200, json: async () => config };
+    if (path.includes('vocabulary/')) return { ok: true, status: 200, json: async () => vocabulary };
     const reply = await (replies.shift() ?? { body: { transcript: 'spoken words' } });
     const status = reply.status ?? 200;
     return { ok: status < 300, status, json: async () => reply.body };
@@ -76,6 +78,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   calls.length = 0; replies = []; processor = null;
   config = { ...fastConfig };
+  vocabulary = { corrections: [], phrases: [] };
   Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
   Object.defineProperty(window, 'MediaRecorder', { value: Recorder, configurable: true });
   Object.defineProperty(window, 'AudioContext', { configurable: true, value: PcmContext });
@@ -369,7 +372,8 @@ describe('browser live recognition (consent based)', () => {
     expect(hook.current.mode).toBe('browser');
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
     expect(instance.interimResults).toBe(true);
-    expect(instance.lang).toBe(navigator.language);              // auto is not claimed as multilingual
+    expect(navigator.language).toBe('en-US');
+    expect(instance.lang).toBe('en-IN');                       // Auto on an English browser listens as Indian English
   });
 
   it('replaces interim words, finalises once and keeps words when recognition ends', async () => {
@@ -487,5 +491,89 @@ describe('speech output', () => {
     expect(calls.filter(c => c.path.endsWith('synthesize/'))).toHaveLength(1);
     unmount();
     expect(revoke).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('speech vocabulary in the recognizers', () => {
+  type Fake = {
+    lang: string; maxAlternatives: number; phrases: { phrase: string }[];
+    onresult: ((e: unknown) => void) | null; onerror: ((e: unknown) => void) | null; onend: (() => void) | null;
+  };
+  let built: Fake[];
+  beforeEach(() => {
+    built = [];
+    (window as unknown as Json).SpeechRecognition = class {
+      lang = ''; interimResults = false; continuous = false; maxAlternatives = 1; phrases: unknown[] = [];
+      onresult = null; onerror = null; onend: (() => void) | null = null;
+      constructor() { built.push(this as never); }
+      start() {} stop() { this.onend?.(); } abort() {}
+    };
+    (window as unknown as Json).SpeechRecognitionPhrase = class {
+      phrase: string; boost: number;
+      constructor(phrase: string, boost: number) { this.phrase = phrase; this.boost = boost; }
+    };
+    vocabulary = {
+      phrases: [{ phrase: 'CALDIM', boost: 3 }],
+      corrections: [{ canonical: 'CALDIM', kind: 'company', in_scope: true, aliases: [], alternatives: ['calcium'], ordinary_cues: ['food'] }],
+    };
+  });
+  afterEach(() => { delete (window as unknown as Json).SpeechRecognitionPhrase; });
+  const heard = (text: string, isFinal: boolean) => ({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal })] });
+
+  async function listening(draft = makeDraft()) {
+    const hook = await ready(draft);
+    await waitFor(() => expect(calls.some(c => c.path.includes('vocabulary/'))).toBe(true));
+    await act(async () => {});
+    act(() => hook.result.current.setFallbackConsent(true));
+    act(() => hook.result.current.setBrowserLive(true));
+    await act(async () => { await hook.result.current.start(); });
+    return hook;
+  }
+
+  it('V01/V11 biases where supported and carries on without phrases when rejected', async () => {
+    const { result } = await listening();
+    expect(built[0].phrases.map(p => p.phrase)).toEqual(['CALDIM']);
+    expect(built[0].maxAlternatives).toBe(3);
+    act(() => built[0].onerror?.({ error: 'phrases-not-supported' }));
+    expect(built).toHaveLength(2);
+    expect(built[1].phrases).toEqual([]);
+    expect(result.current.state).toBe('recording');
+    expect(result.current.error).toBe('');
+  });
+
+  it('V13/V14 corrects final words once, keeps typed text and lets the visitor undo', async () => {
+    const { result, draft } = await listening(makeDraft('Hello.'));
+    act(() => built[0].onresult?.(heard('show calcium', false)));
+    expect(draft.value).toBe('Hello. show calcium');                  // interim words are shown as heard
+    act(() => built[0].onresult?.(heard('show calcium products', true)));
+    act(() => built[0].onresult?.(heard('show calcium products', true)));
+    expect(draft.value).toBe('Hello. show CALDIM products');
+    expect(result.current.fixes).toEqual([{ from: 'calcium', to: 'CALDIM', applied: true }]);
+    draft.value = 'Hello. show CALDIM products please';
+    act(() => result.current.resolveFix(0, true));
+    expect(draft.value).toBe('Hello. show calcium products please');
+    expect(result.current.fixes).toEqual([]);
+    expect(calls.every(c => c.path.startsWith('/api/v1/voice/'))).toBe(true);   // V15: no chat request
+  });
+
+  it('applies the same correction to server transcripts and sends no extra audio', async () => {
+    const { result, draft } = await ready();
+    await waitFor(() => expect(calls.some(c => c.path.includes('vocabulary/'))).toBe(true));
+    await act(async () => {});
+    replies.push({ body: { transcript: 'tell me about calcium products', language: 'en' } });
+    await act(async () => { await result.current.start(); });
+    feed(0.1, 6); act(() => result.current.stop());
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    expect(draft.value).toBe('tell me about CALDIM products');
+    expect(transcribeCalls()).toHaveLength(1);
+  });
+
+  it('remembers the language choice for this visitor session only', async () => {
+    const first = await ready();
+    act(() => first.result.current.setLanguage('ta'));
+    first.unmount();
+    expect((await ready()).result.current.language).toBe('ta');
+    sessionStorage.clear();
+    expect((await ready()).result.current.language).toBe('auto');
   });
 });

@@ -191,7 +191,7 @@ class ConversationalIntelligenceTests(TestCase):
         self.assertEqual(v_rep.get('type'), 'workflow')
         self.assertTrue('mermaid_code' in v_rep)
         self.assertTrue(len(v_rep['mermaid_code']) > 30)
-        self.assertTrue(len(v_rep.get('metrics', [])) > 0)
+        self.assertFalse(v_rep.get('metrics'))   # no invented outcome figures
         self.assertTrue(len(v_rep.get('key_takeaways', [])) > 0)
 
         # Check database persistence in GeneratedDiagram
@@ -273,12 +273,8 @@ class ConversationalIntelligenceTests(TestCase):
                 self.assertIn('duration', phase)
                 self.assertIn('deliverables', phase)
 
-            # Check key outcomes panel metrics
-            self.assertTrue(len(spec['metrics']) >= 3)
-            for metric in spec['metrics']:
-                self.assertIn('label', metric)
-                self.assertIn('value', metric)
-                self.assertIn('source', metric)
+            # Templates carry no outcome figures: nothing measured them.
+            self.assertNotIn('metrics', spec)
 
             # Check AI introduction and follow-ups
             self.assertIn('ai_introduction', spec)
@@ -872,7 +868,11 @@ class AdaptiveOrchestrationAndSuggestionsTests(TestCase):
         self.assertIn('payroll', reply.lower())
         self.assertIn('workflow', reply.lower())
         self.assertIn('security', reply.lower())
-        self.assertNotIn('caltims', reply.lower())
+        # Products may only appear in the evidence-labelled section, never as a pitch in the solution.
+        solution_text, _, product_section = reply.partition('### Relevant CALDIM products')
+        self.assertNotIn('caltims', solution_text.lower())
+        if 'caltims' in product_section.lower():
+            self.assertIn('candidate for evaluation', product_section.lower())
         self.assertNotEqual(turn.get('product_fit', {}).get('status'), 'fit_found')
         qrs = turn.get('quick_replies', [])
         self.assertTrue(3 <= len(qrs) <= 5)

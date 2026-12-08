@@ -506,18 +506,6 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
                   <UserCheck className="w-4 h-4 text-[#0F5C4E] shrink-0" />
                   <span>Existing User</span>
                 </button>
-
-                {!activeVisitorName && onOpenQrEntry && (
-                  <button
-                    type="button"
-                    onClick={onOpenQrEntry}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 min-h-[48px] rounded-xl bg-white hover:bg-[#F1F5F3] text-[#0B5546] border border-[#C6CECA] hover:border-[#0F5C4E] text-sm font-semibold transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5C4E] focus-visible:ring-offset-2"
-                    title="Scan QR code from mobile phone"
-                  >
-                    <QrCode className="w-4 h-4 text-[#0F5C4E] shrink-0" />
-                    <span>QR Check-In</span>
-                  </button>
-                )}
               </div>
             </div>
           </div>

@@ -118,11 +118,30 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
     }
     blocks['summary_html'] = _section('Consultation Summary', f'<p style="{_P}">{_e(overview)}</p>' if overview else '')
     blocks['problem_html'] = _section('Problem Statement', _ul([p.get('title') or p.get('description') for p in problems[:4]]))
+    solution = report.get('solution_consultation') or {}
     solution_items = [s.get('recommended_solution') for s in solutions[:4]]
-    product_items = [p.get('product_name') for p in products[:4]]
-    solutions_body = _ul(solution_items)
+    if solution.get('proposed_solution'):
+        solution_items = [solution['proposed_solution']] + solution_items[:3]
+
+    def _product_line(p):
+        line = p.get('product_name') or ''
+        if p.get('suitability'):
+            line += f" — {p['suitability']}"
+        if p.get('missing'):
+            line += ' (to confirm: ' + '; '.join(p['missing'][:3]) + ')'
+        return line
+    product_items = [_product_line(p) for p in products[:4]]
+    solutions_body = ''
+    if solution.get('requirements'):
+        solutions_body += f'<p style="{_P}"><strong>Your requirements:</strong></p>' + _ul(solution['requirements'])
+    solutions_body += _ul(solution_items)
+    if solution.get('modules'):
+        solutions_body += f'<p style="{_P}"><strong>Proposed modules:</strong></p>' + _ul(solution['modules'][:8])
     if product_items:
         solutions_body += f'<p style="{_P}"><strong>Documented CALDIM products:</strong></p>' + _ul(product_items)
+        if any(p.get('suitability') and p['suitability'] != 'Confirmed fit' for p in products[:4]):
+            solutions_body += (f'<p style="{_P}font-size:13px;color:#4A5550;">Candidate products are not yet confirmed '
+                               'by reviewed product evidence; the CALDIM team will confirm suitability.</p>')
     blocks['solutions_html'] = _section('Suggested Solutions', solutions_body)
 
     explored_parts = []
@@ -161,8 +180,12 @@ def build_email_blocks(report: Dict[str, Any], visitor, branding, website: str, 
         text.append('Consultation summary:\n' + overview)
     if problems:
         text.append('Problem statement:\n' + '\n'.join(f'- {p.get("title") or p.get("description")}' for p in problems[:4]))
+    if solution.get('requirements'):
+        text.append('Your requirements:\n' + '\n'.join(f'- {r}' for r in solution['requirements']))
     if solution_items:
         text.append('Suggested solutions:\n' + '\n'.join(f'- {s}' for s in solution_items if s))
+    if solution.get('modules'):
+        text.append('Proposed modules:\n' + '\n'.join(f'- {m}' for m in solution['modules'][:8]))
     if product_items:
         text.append('Documented CALDIM products:\n' + '\n'.join(f'- {p}' for p in product_items if p))
     for item in explored:

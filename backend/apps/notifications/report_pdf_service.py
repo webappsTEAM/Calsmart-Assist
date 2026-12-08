@@ -213,6 +213,24 @@ def build_consultation_report_html(
             "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table></section>"
         )
 
+    solution = report.get('solution_consultation') or {}
+    if solution.get('requirements'):
+        parts = []
+        for label, values in (('Your Requirements', solution.get('requirements')),
+                              ('Optional Areas to Consider', solution.get('optional_areas')),
+                              ('Integrations Requested', solution.get('integrations')),
+                              ('Common Challenges', solution.get('problems')),
+                              ('Proposed Modules', solution.get('modules')),
+                              ('Proposed Workflow (not a documented product workflow)', solution.get('proposed_workflow'))):
+            if values:
+                parts.append(f"<h4>{html.escape(label)}</h4>{li_list(values)}")
+        if solution.get('proposed_solution'):
+            parts.append(f"<p>{html.escape(solution['proposed_solution'])}</p>")
+        sections_html.append(
+            "<section class='sec'>"
+            f"<h2>{len(sections_html) + 1}. Requirements &amp; Proposed Solution</h2>"
+            + ''.join(parts) + "</section>")
+
     # Section 4 — CALDIM's Available Products
     if show_products:
         sec_num = str(len(sections_html) + 1)
@@ -235,8 +253,12 @@ def build_consultation_report_html(
                     + "</div>",
                     f"<p>{pdesc}</p>",
                 ]
+                if rp.get('suitability'):
+                    block.append(f"<p><strong>Suitability:</strong> {html.escape(rp['suitability'])}</p>")
                 if phelps:
                     block.append(f"<p><strong>How It Addresses Your Requirements:</strong> {phelps}</p>")
+                if rp.get('missing'):
+                    block.append("<p><strong>Still to confirm:</strong></p>" + li_list(rp['missing'][:4]))
                 if pfeats:
                     block.append(f"<div class='sub'><strong>Verified Available Capabilities:</strong>{pfeats}</div>")
                 block.append(f"<p class='link-row'>Official Product Page: <a href='{purl_esc}'>{purl_esc}</a></p></div>")
@@ -742,13 +764,37 @@ def _render_a4_pdf_via_reportlab(
         ]))
         story.append(tbl)
 
+    solution = report.get('solution_consultation') or {}
+    if solution.get('requirements'):
+        story.append(Paragraph("Requirements & Proposed Solution", h2_style))
+        for label, values in (('Your requirements', solution.get('requirements')),
+                              ('Optional areas to consider', solution.get('optional_areas')),
+                              ('Integrations requested', solution.get('integrations')),
+                              ('Common challenges', solution.get('problems')),
+                              ('Proposed modules', solution.get('modules')),
+                              ('Proposed workflow (not a documented product workflow)', solution.get('proposed_workflow'))):
+            if values:
+                story.append(Paragraph(f"<b>{html.escape(label)}:</b>", body_style))
+                for value in values:
+                    story.append(Paragraph(f"&bull; {html.escape(str(value))}", small_style))
+        if solution.get('proposed_solution'):
+            story.append(Paragraph(html.escape(solution['proposed_solution']), body_style))
+
     if vis.get('available_products', True):
         story.append(Paragraph("CALDIM's Available Products", h2_style))
         if products:
             for rp in products:
                 purl = rp.get('website_url') or website
+                fit_lines = ''
+                if rp.get('suitability'):
+                    fit_lines += f"Suitability: {html.escape(rp['suitability'])}<br/>"
+                if rp.get('requirements_addressed'):
+                    fit_lines += f"Relates to: {html.escape(', '.join(rp['requirements_addressed']))}<br/>"
+                if rp.get('missing'):
+                    fit_lines += f"To confirm: {html.escape('; '.join(rp['missing'][:4]))}<br/>"
                 story.append(Paragraph(
                     f"<b>{html.escape(rp.get('product_name', ''))}</b> — {html.escape(rp.get('verified_description', ''))}<br/>"
+                    + fit_lines +
                     f"Capabilities: {html.escape(', '.join(rp.get('relevant_features') or []))}<br/>"
                     f"Website: <link href=\"{html.escape(purl)}\"><u><font color=\"#126D65\">{html.escape(purl)}</font></u></link>",
                     body_style,

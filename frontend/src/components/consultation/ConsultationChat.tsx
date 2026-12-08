@@ -17,9 +17,10 @@ import { ChatHistorySidebar } from './ChatHistorySidebar';
 import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
 import { RelevantProductsCard } from './RelevantProductsCard';
+import { SolutionRecommendations } from './SolutionRecommendations';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useVoice } from './useVoice';
-import { AutoSpeakOffer, MicButton, VoiceOptions, VoiceRecordingBar } from './VoiceComposer';
+import { AutoSpeakOffer, MicButton, VoiceFixes, VoiceOptions, VoiceRecordingBar } from './VoiceComposer';
 import { useAutoSpeak } from './autoSpeak';
 import { EditContextModal } from './EditContextModal';
 import { ImplementationPlanModal } from './ImplementationPlanModal';
@@ -1742,8 +1743,16 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                                 </div>
                               )}
 
+                              {m.solution_recommendations && m.solution_recommendations.length > 0 && (
+                                <SolutionRecommendations
+                                  recommendations={m.solution_recommendations}
+                                  catalogProducts={catalogProducts}
+                                  onExploreProductChat={(id) => { void handleOpenProductChat(id); }}
+                                />
+                              )}
+
                               {/* Structured Product Recommendation Shelf */}
-                              {m.recommendations && m.recommendations.length > 0 && (
+                              {!m.solution_recommendations?.length && m.recommendations && m.recommendations.length > 0 && (
                                 <RelevantProductsCard
                                   recommendations={m.recommendations}
                                   catalogProducts={catalogProducts}
@@ -2312,6 +2321,7 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                 </div>
               )}
               <VoiceRecordingBar voice={voice} />
+              <VoiceFixes voice={voice} />
               {(uploadError || voice.error) && (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">

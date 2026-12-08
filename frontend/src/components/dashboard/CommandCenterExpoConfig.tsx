@@ -39,6 +39,7 @@ import type {
   VisitorRegistrationItem,
 } from '../../types';
 import { AdminSectionCard, AdminStatusBadge } from './AdminUI';
+import { SpeechVocabularySettings } from './SpeechVocabularySettings';
 
 const COMMON_TIMEZONES = [
   'Asia/Kolkata',
@@ -1957,6 +1958,8 @@ export const CommandCenterExpoConfig: React.FC = () => {
           </div>
         </div>
       )}
+
+      <SpeechVocabularySettings />
     </div>
   );
 };

@@ -55,7 +55,7 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
   };
 
   const downloadUrl = api.resolveBackendUrl(
-    `/api/v1/proposals/${proposal.id}/download/?token=${encodeURIComponent(proposal.access_token)}`
+    `${import.meta.env.BASE_URL || '/'}api/v1/proposals/${proposal.id}/download/?token=${encodeURIComponent(proposal.access_token)}`
   );
 
   return (

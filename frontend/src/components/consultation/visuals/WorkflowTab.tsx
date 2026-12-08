@@ -142,7 +142,7 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({
         <DiagramViewport
           title={spec.title || "End-to-End Operational Workflow"}
           badge="PROCESS PIPELINE"
-          isVerified={true}
+          isVerified={Boolean(spec.is_verified)}
           heightClass="min-h-[290px] h-[330px]"
           naturalWidth={1060}
           naturalHeight={260}
@@ -190,6 +190,7 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({
             </div>
 
             {/* Closed-Loop Real-Time Visibility Feedback Bar */}
+            {spec.closed_loop_label && (
             <div className="relative pt-3 pb-1">
               <div className="w-full flex items-center gap-2">
                 <div className="h-[2px] flex-1 bg-emerald-500 rounded-full relative">
@@ -198,7 +199,7 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({
 
                 <div className="px-4 py-1.5 rounded-full border border-emerald-400 bg-emerald-50 text-emerald-800 text-[11px] font-bold flex items-center gap-2 shadow-2xs shrink-0">
                   <RotateCcw className="w-3.5 h-3.5 text-emerald-600 animate-spin-slow" />
-                  <span>{spec.closed_loop_label || "Closed-Loop with Real-time Visibility"}</span>
+                  <span>{spec.closed_loop_label}</span>
                 </div>
 
                 <div className="h-[2px] flex-1 bg-emerald-500 rounded-full relative">
@@ -206,6 +207,7 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({
                 </div>
               </div>
             </div>
+            )}
           </div>
         </DiagramViewport>
       ) : (
@@ -213,7 +215,7 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({
         <DiagramViewport
           title={spec.title || "Detailed Process Flowchart"}
           badge="MERMAID WORKFLOW"
-          isVerified={true}
+          isVerified={Boolean(spec.is_verified)}
           svgContent={svgContent}
           mermaidCode={spec.mermaid_code}
           heightClass="min-h-[380px] h-[480px]"

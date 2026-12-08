@@ -27,6 +27,11 @@ import {
 
 const API_BASE = '/api/v1';
 
+export type SpeechVocabularyEntry = {
+  id: string; canonical: string; kind: 'company' | 'product' | 'term'; aliases: string[]; alternatives: string[];
+  ordinary_cues: string[]; product_name: string; language: string; enabled: boolean;
+};
+
 export const formatRetentionCountdown = (
   expiresAt?: string | null,
   remainingSeconds?: number | null,
@@ -1097,6 +1102,20 @@ class ApiService {
     const res = await fetch(`${API_BASE}/dashboard/emails/${emailId}/retry/`, {
       method: 'POST',
       headers: this.getHeaders()
+    });
+    return this.parseResponse(res);
+  }
+
+  async getSpeechVocabulary(): Promise<{ entries: SpeechVocabularyEntry[]; published_names: string[]; languages: string[] }> {
+    const res = await fetch(`${API_BASE}/dashboard/speech-vocabulary/`, { headers: this.getHeaders() });
+    return this.parseResponse(res);
+  }
+
+  async saveSpeechVocabulary(data: Partial<SpeechVocabularyEntry>, id?: string): Promise<SpeechVocabularyEntry> {
+    const res = await fetch(`${API_BASE}/dashboard/speech-vocabulary/${id ? `${id}/` : ''}`, {
+      method: id ? 'PATCH' : 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data)
     });
     return this.parseResponse(res);
   }

@@ -401,6 +401,23 @@ export interface ProductIntroductionSpec {
   note?: string;
 }
 
+export type SolutionSuitability = 'confirmed_fit' | 'partial_fit' | 'candidate' | 'no_supported_fit';
+
+/** Evidence-based product card for a general consultation (built by the server, never by the model). */
+export interface SolutionRecommendation {
+  product_id: string;
+  product_name: string;
+  slug: string;
+  category: string;
+  overview: string;
+  suitability: SolutionSuitability;
+  suitability_label: string;
+  requirements: { id: string; label: string; level: string; level_label: string }[];
+  features: { title: string; level: string }[];
+  missing: string[];
+  approved_evidence: unknown;
+}
+
 export interface ConversationMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -424,6 +441,7 @@ export interface ConversationMessage {
   speech_text?: string;
   /** Documents the answer is based on, shown once at the end of a product-chat reply. */
   supporting_sources?: string[];
+  solution_recommendations?: SolutionRecommendation[];
   intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
   knowledge_sources?: string[];
   feedback?: 'helpful' | 'not_helpful' | null;

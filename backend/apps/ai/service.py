@@ -616,6 +616,12 @@ class AIOrchestrator:
         req_sol = intent_info.get('requested_solution') if intent_info else previous_context.get('proposed_solution') or 'System automation'
         combined_domains = intent_info.get('combined_domains', []) if intent_info else []
         allow_promo = intent_info.get('allow_product_promotion', False) if intent_info else False
+        # Catalog index from the live catalog (names and categories only; no capability text).
+        from apps.products.models import Product as _CatalogProduct
+        _catalog = list(_CatalogProduct.objects.filter(status='approved', is_active=True)
+                        .order_by('name').values_list('name', 'category'))
+        catalog_index = '\n'.join(f'  * {n}' + (f' — {c}' if c else '') for n, c in _catalog) or '  * (no approved products)'
+        catalog_index_nested = '\n'.join('   ' + line for line in catalog_index.split('\n'))
 
         intent_directive = ""
         if orchestration_intent == OrchestrationIntent.TOPIC_COMBINATION:
@@ -977,13 +983,7 @@ A product should NOT be recommended as the primary solution if its essential ind
 # 2. DOCUMENT RETRIEVAL RULES
 CALDIM product documentation is the authoritative source for claims about existing CALDIM capabilities.
 - Search the relevant product knowledge base before recommending any product:
-  * CAL Asset Management — Equipment Lifecycle, 7-Stage Approval DAG & Asset Tracking
-  * CALRIMS — Recruitment & Applicant Lifecycle Management
-  * CALTIMS — Workforce, Attendance & Payroll Management
-  * CALems — Employee Lifecycle & Operations Management
-  * CAL Logistics — Warehouse & Supply Chain Management
-  * Cal Cart — Digital Retail & Modular Commerce
-  * CALBUY — Procurement & Vendor Management
+{catalog_index}
 - Retrieve the exact modules and their descriptions.
 - Check related workflows, technical specifications, and integration dependencies.
 - Verify whether the feature actually exists. Cite the supporting source where available.
@@ -1036,12 +1036,7 @@ If the visitor mentions or operates in a specific domain (such as a medical shop
 1. DOCUMENT-FIRST ANSWERING & RETRIEVAL:
    - You are CALDIM's enterprise product and technical knowledge assistant.
    - You have access to multiple verified product knowledge bases:
-     * CALRIMS — Recruitment & Applicant Lifecycle Management
-     * CALTIMS — Workforce, Attendance & Payroll Management
-     * CALems — Employee Lifecycle & Operations Management
-     * CAL Logistics — Warehouse & Supply Chain Management
-     * Cal Cart — Commerce Management
-     * CAL Asset Management — Equipment Lifecycle, 7-Stage Approval DAG & Asset Tracking
+{catalog_index_nested}
    - Always retrieve and base answers strictly on the relevant verified documentation provided in the VERIFIED CALDIM PRODUCTS & CAPABILITIES section before generating an answer.
    - Base answers on all relevant document sections and workflow dependencies. Prefer specific source passages and module names over generic summaries.
 
@@ -1881,6 +1876,14 @@ You MUST return ONLY valid JSON matching this schema:
             system_prompt += ('\nProvide vendor-neutral guidance only. Do not describe CALDIM products, '
                               'their features or capabilities; product information is provided separately '
                               'from approved evidence when the visitor asks about products.')
+        # Business requirement understanding (general consultation only): the visitor's needs are
+        # carried across turns; relevant CALDIM products are evaluated afterwards from evidence.
+        solution_understanding = None
+        if product_scope is None and scope_response is None:
+            from apps.ai.business_requirements import understand_message
+            from apps.ai.solution_recommendation import previous_solution, solution_directive
+            solution_understanding = understand_message(user_message_text, previous_solution(recent_msgs)[0])
+            system_prompt += solution_directive(solution_understanding)
 
         # Construct multimodal contents payload
         gemini_contents = []
@@ -2002,11 +2005,15 @@ You MUST return ONLY valid JSON matching this schema:
         parsed_data = ResponseQualityValidator.validate_and_refine(
             parsed_data, user_message_text, intent_info, previous_context,
         )
+        provider_prose = bool(self.client)
         if (intent in (IntentType.PRODUCT_RECOMMENDATION, IntentType.CALDIM_PRODUCT_INQUIRY,
                        IntentType.PRODUCT_COMPARISON) or intent_info.get('allow_product_promotion')
                 or parsed_data.get('product_fit', {}).get('matched_products')):
             from apps.ai.capability_validation import render_product_consultation
             parsed_data = render_product_consultation(parsed_data, approved_catalog, user_message_text)
+            # The product route keeps fixed guidance text only; with recognised requirements the
+            # general solution is composed from the requirement vocabulary instead.
+            provider_prose = False
         else:
             # STG-02B: every non-product response is a general-guidance channel.
             # Known names include unapproved records so they cannot leak either.
@@ -2015,6 +2022,17 @@ You MUST return ONLY valid JSON matching this schema:
             known_names = approved_products + tuple(Product.objects.values_list('name', flat=True))
             parsed_data = enforce_general_narrative_boundary(parsed_data, OfferingReferenceDetector(
                 known_names, evidence_texts=product_evidence_texts(approved_catalog)))
+        # A request to study other vendors' systems is market research: no CALDIM recommendation.
+        if solution_understanding is not None and solution_understanding.requirements \
+                and not (intent_info or {}).get('requests_market_research'):
+            # Controlled product renderer (STG-02B): product statements come only from catalog,
+            # published-document and approved-evidence records, after provider prose is grounded.
+            from apps.ai.solution_recommendation import apply_to_response
+            _vis, _vis_type = self.is_explicit_visual_request(user_message_text)
+            parsed_data = apply_to_response(parsed_data, solution_understanding, user_message_text,
+                                            recent_msgs, provider_prose=provider_prose,
+                                            visual_request=_vis_type if _vis else '',
+                                            keep_offline_body=orch_intent == OrchestrationIntent.TOPIC_COMBINATION)
         if product_scope is not None:
             # Product chat shows an evidence-only answer: the selected product's
             # catalog row and administrator-approved DATA-01 passages, never
