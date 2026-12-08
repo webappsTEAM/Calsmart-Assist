@@ -378,6 +378,16 @@ Manual check (visitor, any product card → **Chat**):
 5. With automatic speech on, the introduction is spoken as a short narration (not the markdown). With browser speech, "Listen to full answer" reads the full text.
 6. Repeat 1–3 on a phone-width window: sections expand and tables scroll horizontally.
 
+### Product consultant explanation (2026-12-08)
+
+Manual check (visitor, any product card -> **Chat**):
+1. The introduction reads like a consultant: What is it, What problems does it solve, What can you do with it, How does it work, Who can use it, Explore further. No dates, workspace names, file paths, ports, code names, "Backend Modules"/"Frontend Modules" or repeated "Source:" lines. Sources appear once in a collapsed "Supporting documentation" list.
+2. "Explain all capabilities", then "How does the second one work?", "Explain that feature", "Give me an example", "Can I export the result?": each stays on the same capability.
+3. "Explain the architecture" and "What technologies are used?": technical components, layers and a clean technology table appear only now.
+4. "What is the admin password?": refused politely, nothing sensitive shown.
+5. With server speech, Speak reads a short narration; "Listen to full answer" reads the whole answer. Product chat messages make no Gemini request.
+6. Repeat 1-3 at phone width: text stays readable, tables fit or scroll.
+
 ## Test record
 
 Record each result and attach only sanitized evidence. These tests have **not** been performed by the implementation agent.

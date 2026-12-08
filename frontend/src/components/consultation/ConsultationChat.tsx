@@ -18,7 +18,6 @@ import { VisualInspectionCard } from './VisualInspectionCard';
 import { VisualRepresentationCard } from './VisualRepresentationCard';
 import { RelevantProductsCard } from './RelevantProductsCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { ProductIntroduction } from './ProductIntroduction';
 import { useVoice } from './useVoice';
 import { AutoSpeakOffer, MicButton, VoiceOptions, VoiceRecordingBar } from './VoiceComposer';
 import { useAutoSpeak } from './autoSpeak';
@@ -1661,9 +1660,15 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                             </div>
                           ) : (
                             <>
-                              {m.product_introduction?.sections?.length
-                                ? <ProductIntroduction intro={m.product_introduction} />
-                                : <MarkdownRenderer content={m.content} />}
+                              <MarkdownRenderer content={m.content} variant={scopedProduct ? 'conversational' : 'default'} />
+                              {scopedProduct && (m.supporting_sources?.length ?? 0) > 0 && (
+                                <details className="mt-1 text-[13px] sm:text-sm text-[#525B57]" data-testid="supporting-sources">
+                                  <summary className="cursor-pointer select-none text-[#126D65]">Supporting documentation ({m.supporting_sources!.length})</summary>
+                                  <ul className="mt-1.5 list-disc pl-5 space-y-0.5">
+                                    {m.supporting_sources!.map(src => <li key={src}>{src}</li>)}
+                                  </ul>
+                                </details>
+                              )}
                               {voice.enabled && !voice.serverSpeech && isPersistedMsg && !isErrorMsg && !voice.fallbackConsent && (
                                 <p className="text-xs text-[#68716D]" role="note">
                                   Server speech is not available.{voice.fallbackAvailable ? ' To listen, allow browser speech services in Voice options.' : ''}
@@ -1676,6 +1681,9 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                                   </button>
                                   {(voice.playing === m.id || voice.loading === m.id) && <button type="button" onClick={() => { voice.cancel(); voice.stopPlayback(); }} className="text-[#126D65] underline">Stop</button>}
                                   {voice.playing === m.id && !voice.browserPlaying && <button type="button" onClick={() => { voice.stopPlayback(); void voice.play(m.id, m.speech_text || m.content); }} className="text-[#126D65] underline">Replay</button>}
+                                  {m.speech_text && m.speech_text.trim() !== (m.content || '').trim() && voice.playing !== m.id && voice.loading !== m.id && (
+                                    <button type="button" onClick={() => { voice.stopPlayback(); void voice.play(m.id, m.content, 'full'); }} disabled={Boolean(voice.loading)} className="text-[#126D65] underline">Listen to full answer</button>
+                                  )}
                                 </div>
                               )}
                               {voice.fallbackAvailable && voice.fallbackConsent && isPersistedMsg && !isErrorMsg && (

@@ -422,6 +422,8 @@ export interface ConversationMessage {
   product_introduction?: ProductIntroductionSpec;
   /** Concise plain-text narration for speech; the full answer stays in `content`. */
   speech_text?: string;
+  /** Documents the answer is based on, shown once at the end of a product-chat reply. */
+  supporting_sources?: string[];
   intent?: 'general_knowledge' | 'business_consultation' | 'caldim_product_inquiry' | 'product_comparison' | 'product_recommendation' | string;
   knowledge_sources?: string[];
   feedback?: 'helpful' | 'not_helpful' | null;

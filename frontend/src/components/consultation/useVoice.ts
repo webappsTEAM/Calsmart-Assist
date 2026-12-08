@@ -452,8 +452,9 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     if (browserPlaying && 'speechSynthesis' in window) { window.speechSynthesis.resume(); setPaused(false); }
     else if (audio.current?.paused) void audio.current.play().then(() => setPaused(false)).catch(() => setError('Tap play to start audio.'));
   };
-  const play = async (messageId: string, content = '') => {
-    if (playing === messageId && audio.current) {
+  /** variant 'summary' speaks the server-composed narration when the message has one; 'full' the whole answer. */
+  const play = async (messageId: string, content = '', variant: 'summary' | 'full' = 'summary') => {
+    if (playing === messageId && audio.current && cachedMessage.current?.endsWith(`:${variant}`)) {
       if (audio.current.paused) { try { await audio.current.play(); setPaused(false); } catch { setError('Tap play to start audio.'); } }
       else { audio.current.pause(); setPaused(true); }
       return;
@@ -465,12 +466,12 @@ export function useVoice(token: string, conversationId: string, draft: DraftAcce
     // language was chosen for speech input.
     const speechLanguage = `${detectScriptLanguage(content)}-IN`;
     try {
-      const cacheKey = `${messageId}:${speechLanguage}`;
+      const cacheKey = `${messageId}:${speechLanguage}:${variant}`;
       if (cachedMessage.current !== cacheKey) {
         clearAudio();
         setLoading(messageId);
         const res = await fetch('/api/v1/voice/synthesize/', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token }, signal: controller.signal,
-          body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, request_id: crypto.randomUUID(), language: speechLanguage }) });
+          body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, request_id: crypto.randomUUID(), language: speechLanguage, variant }) });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Speech unavailable.');
         if (generation.current !== version) return;

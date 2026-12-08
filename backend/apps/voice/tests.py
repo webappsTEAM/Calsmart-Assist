@@ -61,6 +61,26 @@ class VoiceTests(TestCase):
 
     @patch('apps.voice.views.enabled', return_value=True)
     @patch('apps.voice.views.reserve')
+    @patch('apps.voice.views.synthesize', return_value=b'mp3')
+    def test_synthesis_speaks_stored_narration_by_default_and_full_answer_on_request(self, provider, reservation, _enabled):
+        message = ConversationMessage.objects.create(
+            conversation=self.conv, role='assistant', content='### Plan\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFull **answer**.',
+            metadata={'speech_text': 'A short natural narration.'})
+        payload = {'conversation_id': str(self.conv.id), 'message_id': str(message.id), 'request_id': str(uuid.uuid4())}
+        self.assertEqual(self.client.post('/api/v1/voice/synthesize/', payload, format='json', **self.header).status_code, 200)
+        provider.assert_called_once_with('A short natural narration.', 'en-IN')
+        provider.reset_mock()
+        payload.update(request_id=str(uuid.uuid4()), variant='full')
+        self.assertEqual(self.client.post('/api/v1/voice/synthesize/', payload, format='json', **self.header).status_code, 200)
+        spoken = provider.call_args[0][0]
+        self.assertIn('Full answer', spoken)
+        self.assertNotIn('**', spoken)
+        self.assertNotIn('###', spoken)
+        payload.update(request_id=str(uuid.uuid4()), variant='bogus')
+        self.assertEqual(self.client.post('/api/v1/voice/synthesize/', payload, format='json', **self.header).status_code, 400)
+
+    @patch('apps.voice.views.enabled', return_value=True)
+    @patch('apps.voice.views.reserve')
     @patch('apps.voice.views.transcribe', side_effect=requests.Timeout())
     @patch('apps.voice.views.decode_audio', return_value=(b'wav', 1))
     def test_timeout_is_sanitized(self, decode, provider, reservation, _enabled):

@@ -21,7 +21,7 @@ _TURN_KEYS = (
     'visitor_category', 'follow_up_offer_state', 'knowledge_sources', 'visual_inspection',
     'visualization_status', 'comparison_summary', 'customer_financial_statements',
     'visual_representation', 'diagram', 'cost_comparison', 'conversation_title',
-    'product_scope', 'product_switch', 'product_context', 'speech_text',
+    'product_scope', 'product_switch', 'product_context', 'speech_text', 'supporting_sources',
 )
 _FIT_STATUSES = ('fit_found', 'partial_fit', 'fit_with_customization', 'evaluating')
 _TITLE_DEFAULT_MARKERS = ('Operations Consultation',)
@@ -144,7 +144,7 @@ def plan_queue_metadata(inputs: QueueMetadataInput) -> QueueMetadataProposal:
         'knowledge_sources': turn.get('knowledge_sources', []),
     }
     for key in ('visual_inspection', 'visualization_status', 'comparison_summary', 'customer_financial_statements',
-                'product_scope', 'product_switch', 'product_context', 'speech_text'):
+                'product_scope', 'product_switch', 'product_context', 'speech_text', 'supporting_sources'):
         if turn.get(key):
             metadata[key] = turn[key]
     visual = turn.get('visual_representation')

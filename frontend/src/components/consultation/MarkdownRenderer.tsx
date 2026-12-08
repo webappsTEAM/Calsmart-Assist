@@ -17,9 +17,13 @@ import { MermaidDiagram } from './MermaidDiagram';
 
 interface MarkdownRendererProps {
   content: string;
+  /** 'conversational' is the readable product-consultant style: 15-16px body text, plain headings. */
+  variant?: 'default' | 'conversational';
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, variant = 'default' }) => {
+  const chat = variant === 'conversational';
+  const body = chat ? 'text-[15px] sm:text-base leading-7' : 'text-sm leading-relaxed';
   // Pre-process: strip robotic "Part X" prefixes only (never strip valid requirement sections)
   const cleanedContent = React.useMemo(() => {
     if (!content) return '';
@@ -33,7 +37,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
   }, [content]);
 
   return (
-    <div className="markdown-content text-[#191D1B] text-sm leading-relaxed space-y-3 font-normal selection:bg-[#126D65]/20">
+    <div className={`markdown-content text-[#191D1B] ${body} space-y-3 font-normal selection:bg-[#126D65]/20`} data-variant={variant}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -77,6 +81,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
               ? children.replace(/^(?:PART\s*[A-Z]\s*[-—–:]\s*)/i, '')
               : children;
 
+            if (chat) {
+              return <h3 className="text-[17px] sm:text-lg font-semibold text-[#104E49] tracking-tight mt-5 mb-2">{cleanDisplay}</h3>;
+            }
             return (
               <div className="mt-5 mb-2.5 pt-2">
                 <h3 className="text-base font-bold text-[#126D65] flex items-center gap-2 tracking-tight">
@@ -91,31 +98,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
           },
           // H4
           h4: ({ children }) => (
-            <h4 className="text-sm font-bold text-[#191D1B] mt-4 mb-1.5 tracking-tight">
+            <h4 className={`${chat ? 'text-[15px] sm:text-base' : 'text-sm'} font-bold text-[#191D1B] mt-4 mb-1.5 tracking-tight`}>
               {children}
             </h4>
           ),
           // Paragraphs
           p: ({ children }) => (
-            <p className="text-sm text-[#191D1B] leading-relaxed mb-3">
+            <p className={`${body} text-[#191D1B] mb-3`}>
               {children}
             </p>
           ),
           // Unordered Lists
           ul: ({ children }) => (
-            <ul className="list-disc list-outside pl-5 space-y-1.5 mb-3 text-sm text-[#191D1B]">
+            <ul className={`list-disc list-outside pl-5 space-y-1.5 mb-3 ${body} text-[#191D1B]`}>
               {children}
             </ul>
           ),
           // Ordered Lists
           ol: ({ children }) => (
-            <ol className="list-decimal list-outside pl-5 space-y-1.5 mb-3 text-sm text-[#191D1B]">
+            <ol className={`list-decimal list-outside pl-5 space-y-1.5 mb-3 ${body} text-[#191D1B]`}>
               {children}
             </ol>
           ),
           // List Items
           li: ({ children }) => (
-            <li className="leading-relaxed text-sm text-[#191D1B]">
+            <li className={`${body} text-[#191D1B]`}>
               {children}
             </li>
           ),
@@ -128,13 +135,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
           // Tables (Responsive & Matching Reference Design)
           table: ({ children }) => (
             <div className="overflow-x-auto my-4 rounded-xl border border-[#DDE2DE] shadow-xs">
-              <table className="w-full text-xs text-left border-collapse min-w-[500px]">
+              <table className={`w-full ${chat ? 'text-sm' : 'text-xs min-w-[500px]'} text-left border-collapse`}>
                 {children}
               </table>
             </div>
           ),
           thead: ({ children }) => (
-            <thead className="bg-[#E8F2F0] text-[#104E49] border-b border-[#DDE2DE] font-semibold text-xs uppercase tracking-wider">
+            <thead className={`bg-[#E8F2F0] text-[#104E49] border-b border-[#DDE2DE] font-semibold ${chat ? 'text-sm' : 'text-xs uppercase tracking-wider'}`}>
               {children}
             </thead>
           ),

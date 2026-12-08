@@ -98,9 +98,9 @@ test('voice input and output against the local UAT stack (providers mocked)', as
 });
 
 test('server speech not configured: honest status, no server playback, browser speech only by consent', async ({ page, request }, testInfo) => {
-  // Uses the REAL config answer: Google TTS has no credentials in this UAT stack.
-  const { calls, realConfig } = await setup(page, request, testInfo);
-  expect(realConfig.server_speech_available).toBe(false);
+  // UAT may now have Google TTS configured, so the "not configured" state is forced here; the
+  // real config answer is still used for every other field.
+  const { calls, realConfig } = await setup(page, request, testInfo, { serverSpeech: false });
   expect(realConfig.server_transcription_available).toBe(true);
   const notes = page.getByRole('note').filter({ hasText: 'Server speech is not available.' });
   await expect(notes).toHaveCount(2);                                          // one per assistant reply

@@ -38,6 +38,15 @@ async function open(page: Page, request: APIRequestContext, tab: 'showcase' | 'c
   await page.route('**/api/v1/conversations/**/messages/', (route) =>
     route.request().method() === 'GET' ? route.fallback()
       : route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Blocked in UAT test.' }) }));
+  // These tests cover the browser-speech path. UAT may have Google TTS configured, so server speech is
+  // reported unavailable here and synthesis is refused: no live TTS quota is ever spent by this file.
+  await page.route('**/api/v1/voice/config/', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, server_speech_available: false } });
+  });
+  await page.route('**/api/v1/voice/synthesize/', (route) =>
+    route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Blocked in UAT test.' }) }));
   if (speech) await page.addInitScript(fakeSpeech);
   await page.addInitScript(([seed, startTab]) => {
     if (sessionStorage.getItem('__seeded')) return;           // seed once; later reloads keep app state
@@ -77,20 +86,17 @@ test('P-B1 every showcase card has a Chat action that opens a product chat with 
   await expect(region).toContainText('Procurement');
   await expect(intro(page, 'CALBUY')).toHaveCount(1);
   await expect(page.getByText('Welcome to the', { exact: false }).first()).toContainText('CALBUY');
-  // A structured introduction from the published documentation, with expandable sections.
-  const introduction = page.getByTestId('product-introduction');
-  await expect(introduction).toHaveCount(1);
-  await expect(introduction.locator('details[data-section="overview"]')).toHaveAttribute('open', '');
-  await expect(introduction.locator('details[data-section="modules"]')).toBeVisible();
-  const architecture = introduction.locator('details[data-section="architecture"]');
-  if (await architecture.count()) {
-    await architecture.locator(':scope > summary').click();
-    await expect(architecture).toHaveAttribute('open', '');
-  }
+  // A consultant-style introduction: plain headings and short paragraphs, no accordions or raw documentation.
+  await expect(page.getByRole('heading', { name: 'What is CALBUY?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What can you do with it?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Explore further' })).toBeVisible();
+  await expect(page.getByTestId('product-introduction')).toHaveCount(0);
+  await expect(page.getByText('Show full documented detail')).toHaveCount(0);
+  await expect(page.getByText(/^_?Source:/)).toHaveCount(0);
   // Internal review state stays in the admin console; limitations are stated professionally.
   await expect(page.getByText(/completed documentation review/)).toHaveCount(0);
   await expect(page.getByText(/need confirmation from the CALDIM team/).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Explain all CALBUY modules' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Explain all CALBUY capabilities' })).toBeVisible();
   // The composer keeps attachment, text, language, microphone and send.
   for (const label of ['Attach document or image', 'Consultation message input', 'Send message', 'Voice options']) {
     await expect(page.getByLabel(label, { exact: true }).first()).toBeVisible();

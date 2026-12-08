@@ -342,23 +342,28 @@ def _first_with_steps(sections):
     return (sections[0], []) if sections else (None, [])
 
 
-def suggested_questions(product, entry=None, evidence=None, knowledge=None, exclude=()) -> List[str]:
-    """Product-specific questions drawn from what the documentation actually covers."""
-    name = short_name(product.name)
-    k = _knowledge(product) if knowledge is None else knowledge
-    modules = ordered_modules(k, product)
+def suggested_questions(product, entry=None, evidence=None, knowledge=None, exclude=(), understanding=None,
+                        context=None) -> List[str]:
+    """Contextual questions drawn from what the documentation actually covers."""
+    from apps.products.product_understanding import understand
+    u = understanding or understand(product, knowledge=knowledge)
+    name = u.name
+    context = context or {}
     questions = []
-    if modules:
-        questions.append(f'Explain all {name} modules')
-        questions.append(f'Explain the {modules[0].title} module')
-    if k.of_kind('workflow'):
+    last = context.get('last_module') or ''
+    caps = u.capabilities or u.components
+    if last:
+        questions.append(f'Give me an example of {last}')
+    if caps:
+        questions.append(f'Explain all {name} capabilities')
+        questions.extend(f'Explain the {c.title} capability' for c in caps[:2] if c.title != last)
+    if u.workflows:
         questions.append(f'How does the {name} workflow operate?')
-    if k.of_kind('technology') or k.of_kind('architecture'):
+    if u.technology or u.architecture or u.components:
         questions.append(f'What technology and architecture does {name} use?')
-    if len(modules) > 1:
-        questions.append(f'Explain the {modules[1].title} module')
-    questions.append(f'What problems does {name} solve?')
-    questions.append(f'Can {name} integrate with my existing systems?')
+    if u.limitations:
+        questions.append(f'What are the limitations of {name}?')
+    questions.append(f'Can {name} solve my business problem?')
     seen, out = set(), []
     for q in questions:
         if q not in seen and q not in exclude:
@@ -371,169 +376,35 @@ def _bullets(items) -> str:
     return '\n'.join(f'- {item}' for item in items)
 
 
+def _intro_sections(plan, name) -> List[dict]:
+    keys = {f'What is {name}?': 'overview', 'What problems does it solve?': 'problems',
+            'What can you do with it?': 'capabilities', 'How does it work?': 'workflow', 'Who can use it?': 'audience',
+            'Good to know': 'limitations', 'Explore further': 'explore'}
+    return [{'key': keys.get(heading, 'note'), 'title': heading, 'summary': body, 'detail': '', 'sources': []}
+            for heading, body in plan.blocks if heading]
+
+
 def introduction_payload(product) -> dict:
-    """Structured product introduction with no provider call."""
-    from apps.products.knowledge_structure import list_items
-    name = short_name(product.name)
-    k = _knowledge(product)
-    evidence = reviewed_evidence(product)
-    sections = []
-
-    def add(key, title, summary, detail='', sources=()):
-        if (summary or '').strip() or (detail or '').strip():
-            sections.append({'key': key, 'title': title, 'summary': (summary or '').strip(),
-                             'detail': (detail or '').strip(), 'sources': sorted(set(sources))})
-
-    # A document's own opening text (under its title) is overview material too.
-    overview_docs = [s for s in k.of_kind('overview') + k.of_kind('document') if s.body.strip()]
-    overview = _shorten(product.description, 420) if (product.description or '').strip() else ''
-    if overview:
-        detail = '\n\n'.join(f'{s.summary(600)}\n{_source(s)}' for s in overview_docs[:2])
-    elif overview_docs:
-        overview = overview_docs[0].summary(420)
-        detail = '\n\n'.join(f'{s.summary(600)}\n{_source(s)}' for s in overview_docs[1:3])
-    else:
-        detail = ''
-    add('overview', 'Product overview', overview, detail, [s.document_title for s in overview_docs[:2]])
-
-    problems = [p.strip() for p in (product.supported_problems or []) if isinstance(p, str) and p.strip()]
-    problem_docs = [s for s in k.of_kind('problems') if s.body.strip() or s.children]
-    industries = [i for i in (product.industries or []) if isinstance(i, str) and i.strip()]
-    summary = _bullets(problems) if problems else (problem_docs[0].summary(400) if problem_docs else '')
-    detail = '\n\n'.join(f'{s.summary(700)}\n{_source(s)}' for s in problem_docs[:2])
-    if industries:
-        detail = (detail + '\n\n' if detail else '') + '**Target industries:** ' + ', '.join(industries)
-    add('problems', 'Problems addressed', summary, detail, [s.document_title for s in problem_docs[:2]])
-
-    groups = module_groups(k, product)
-    listed = []
-    catalog_caps = list(product.capabilities.filter(is_active=True).order_by('name'))
-    if groups:
-        first_doc, first = groups[0]
-        listed = [m.title for m in first]
-        lead = (f'The {name} documentation describes {len(first)} modules:' if first_doc != CATALOG_SOURCE
-                else f'The {name} product catalog lists {len(first)} modules:')
-        summary = (lead + '\n' + _bullets(
-            [f'**{m.title}** — {_shorten(m.summary, 170)}' if m.summary else f'**{m.title}**' for m in first]))
-        detail_parts = [f'_Source: {first_doc}_']
-        for doc, items in groups[1:]:
-            detail_parts.append(f'**Also documented in {doc}:**\n' + _bullets(
-                [f'**{m.title}** — {_shorten(m.summary, 150)}' if m.summary else f'**{m.title}**' for m in items]))
-            listed += [m.title for m in items]
-        add('modules', 'Main modules', summary, '\n\n'.join(detail_parts), [doc for doc, _ in groups])
-
-    cap_lines = [f'**{ev.capability.name}** — {_shorten(ev.excerpt, 200)} _(verified against reviewed documentation)_'
-                 for ev in evidence]
-    feature_docs = [s for s in k.of_kind('features') if s.body.strip() or s.children]
-    for s in feature_docs[:3]:
-        named = list_items(s.body)
-        if named:
-            cap_lines += [f'**{n}** — {_shorten(d, 160)}' if d else f'**{n}**' for n, d in named[:8]]
-        else:
-            cap_lines.append(f'**{s.title}** — {s.summary(220)}')
-    catalog_lines = ([f'**{c.name}** — {_shorten(c.description, 160)}' for c in catalog_caps]
-                     if groups and groups[0][0] != CATALOG_SOURCE else [])
-    if cap_lines:
-        add('capabilities', 'Key capabilities', _bullets(cap_lines),
-            ('**From the product catalog:**\n' + _bullets(catalog_lines)) if catalog_lines else '',
-            [s.document_title for s in feature_docs[:3]])
-    elif catalog_lines:
-        add('capabilities', 'Key capabilities', _bullets(catalog_lines), '_Source: CALDIM product catalog_',
-            ['CALDIM product catalog'])
-
-    workflow_sections = k.of_kind('workflow')
-    flow, steps = _first_with_steps(workflow_sections)
-    visual = None
-    if flow is not None:
-        if steps:
-            summary = f'**{flow.title}**\n' + '\n'.join(f'{i}. {_shorten(st, 200)}' for i, st in enumerate(steps, 1))
-            visual = workflow_visual(name, flow, steps)
-        else:
-            summary = f'**{flow.title}** — {flow.summary(400)}'
-        others = [s for s in workflow_sections if s is not flow][:6]
-        detail = _source(flow) + ('\n\n**Other documented workflows:**\n' + _bullets(
-            [f'**{s.title}** — {s.summary(160)}' for s in others]) if others else '')
-        add('workflow', 'How the product works', summary, detail, [s.document_title for s in [flow] + others])
-
-    arch = [s for s in k.of_kind('architecture') if s.body.strip() or s.children]
-    tech = k.of_kind('technology')
-    if arch or tech:
-        summary = arch[0].summary(420) if arch else ''
-        tech_lines = []
-        for t in tech[:2]:
-            kids = [c for c in t.children if not c.excluded_reason]
-            if kids:
-                tech_lines += [f'**{c.title}** — {c.summary(200)}' for c in kids[:8]]
-            else:
-                named = list_items(t.body)
-                tech_lines += ([f'**{n}** — {_shorten(d, 180)}' for n, d in named[:8]] or [t.summary(300)])
-        if not summary and tech_lines:
-            summary, tech_lines = _bullets(tech_lines[:4]), tech_lines[4:]
-        add('architecture', 'Architecture and technologies', summary, _bullets(tech_lines) if tech_lines else '',
-            [s.document_title for s in (arch[:1] + tech[:2])])
-
-    for key, kinds, title in (('use_cases', ('use_cases',), 'Business use cases'),
-                              ('io', ('inputs', 'outputs'), 'Inputs and outputs'),
-                              ('benefits', ('benefits',), 'Business benefits')):
-        found = [s for kind in kinds for s in k.of_kind(kind) if s.body.strip() or s.children]
-        if found:
-            add(key, title, found[0].display(420), '\n\n'.join(
-                [_source(found[0])] + [f'**{s.title}** — {s.display(260)}\n{_source(s)}' for s in found[1:4]]),
-                [s.document_title for s in found[:4]])
-            if key == 'use_cases':
-                sections[-1]['summary'] += ('\n\n_Examples as described in CALDIM documentation, '
-                                            'not named customer implementations._')
-
-    limit_lines = [f'{s.summary(260)} ({s.document_title})' for s in k.of_kind('limitations')[:3]]
-    limit_lines += [ev.limitations.strip() for ev in evidence if (ev.limitations or '').strip()][:3]
-    if limit_lines:
-        add('limitations', 'Documented limitations', _bullets(limit_lines), '')
-
-    questions = suggested_questions(product, knowledge=k)
-    add('explore', 'Explore further', _bullets(questions), '')
-
-    note = (f'This chat covers {name} only. Information comes from CALDIM\'s published {name} documentation and '
-            'product catalog; capabilities marked as verified have been checked against reviewed documentation. '
-            f'Pricing, timelines and fit with your specific systems need confirmation from the CALDIM team{_booth_line()}.')
-    if not k.documents:
-        note = (f'Detailed {name} documentation has not been published yet, so this introduction uses the product '
-                f'catalog. The CALDIM team can share more{_booth_line()}. ') + note
+    """Consultant-style product introduction composed from published documentation; no provider call."""
+    from apps.products.product_understanding import introduction_plan, render, safe_reply, speech_for, understand
+    u = understand(product)
+    plan = introduction_plan(u)
+    greeting = f'Welcome to the **{product.name}** product chat.'
     header = ' · '.join(x for x in ((product.category or '').strip(), (product.tagline or '').strip()) if x)
-    parts = [f'Welcome to the **{product.name}** product chat.'] + ([header] if header else [])
-    for s in sections:
-        parts.append(f'### {s["title"]}\n\n{s["summary"]}' + (f'\n\n{s["detail"]}' if s['detail'] else ''))
-    parts.append(note)
-    sources = ['Approved CALDIM Product Catalog'] + sorted({f'Doc: {t}' for _, t in k.documents} |
-                                                           {f'Doc: {ev.document.title}' for ev in evidence})
+    reply = safe_reply(render(plan, greeting + (f'\n\n_{header}_' if header else '')))
+    questions = suggested_questions(product, understanding=u)
+    note = (f'This chat covers {u.name} only. Pricing, timelines and fit with your specific systems need '
+            f'confirmation from the CALDIM team{_booth_line()}.')
+    sources = ['Approved CALDIM Product Catalog'] + [f'Doc: {t}' for t in plan.sources]
     return {
-        'reply': '\n\n'.join(parts), 'quick_replies': questions[:MAX_SUGGESTIONS], 'knowledge_sources': sources,
-        'product_introduction': {'title': f'Welcome to the {product.name} product chat.', 'header': header, 'sections': sections, 'note': note},
-        'speech_text': _intro_speech(product, sections, k),
-        'visual_representation': visual,
-        'product_context': {'listed_modules': listed, 'last_module': '', 'last_topic': 'introduction'},
+        'reply': reply, 'quick_replies': questions[:MAX_SUGGESTIONS], 'knowledge_sources': sources,
+        'supporting_sources': plan.sources,
+        'product_introduction': {'title': f'Welcome to the {product.name} product chat.', 'header': header,
+                                 'sections': _intro_sections(plan, u.name), 'note': note},
+        'speech_text': speech_for(plan, f'Welcome to the {product.name} product chat.'),
+        'visual_representation': plan.visual,
+        'product_context': {'listed_modules': plan.listed, 'last_module': '', 'last_topic': 'introduction'},
     }
-
-
-def _intro_speech(product, sections, knowledge) -> str:
-    """Natural narration of the displayed introduction: no markdown, sources or table cells."""
-    from apps.products.knowledge_structure import plain_text, summarize
-    parts = [f'Welcome to the {product.name} product chat.']
-    overview = next((s for s in sections if s['key'] == 'overview'), None)
-    if overview:
-        parts.append(summarize(overview['summary'], 320))
-    problems = [p.strip() for p in (product.supported_problems or []) if isinstance(p, str) and p.strip()][:3]
-    if len(problems) > 1:
-        parts.append(f'It is designed to address {", ".join(problems[:-1])} and {problems[-1]}.')
-    elif problems:
-        parts.append(f'It is designed to address {problems[0]}.')
-    modules = ordered_modules(knowledge, product)
-    if len(modules) > 1:
-        first = [m.title for m in modules[:3]]
-        parts.append(f'The documentation describes {len(modules)} modules, including {", ".join(first[:-1])} and {first[-1]}.')
-    elif modules:
-        parts.append(f'The documentation describes the {modules[0].title} module.')
-    parts.append('You can open each section on screen to read more, or ask me about any module, the workflow or the technology.')
-    return plain_text(' '.join(parts))
 
 
 def build_introduction(product, entry=None, documents=None, evidence=None) -> Tuple[str, List[str], List[str]]:
@@ -644,7 +515,8 @@ def referenced_module(question: str, modules, context=None):
             best, best_score = item, overlap
     if best is not None:
         return best
-    if re.search(r'\b(that|this|the same) (module|one|component)\b', low) and context.get('last_module'):
+    if (re.search(r'\b(that|this|the same|its) (module|one|component|feature|capability|function|tool)\b', low)
+            or re.search(r'\b(explain|describe) (it|that)\b', low)) and context.get('last_module'):
         return by_title.get(context['last_module'])
     return None
 
@@ -657,199 +529,27 @@ def _shorten_md(text: str, limit: int) -> str:
 
 
 def answer_product_question(product, question: str, evidence=None, preferred_ids=(), context=None) -> dict:
-    """Customer-facing answer from published documentation, verified evidence and the catalog only.
+    """Customer-facing answer planned from the product's functional understanding.
 
-    No provider prose is shown. Pricing, timelines and financial benefits are never
-    stated because the documentation does not record them.
+    Published documentation, approved evidence and the catalog only; no provider prose.
+    Pricing, timelines and financial benefits are never stated because the
+    documentation does not record them.
     """
-    from apps.products.knowledge_structure import plain_text, search_sections, steps_of, summarize
-    name = short_name(product.name)
-    k = _knowledge(product)
+    from apps.products.product_understanding import plan_answer, render, safe_reply, speech_for, understand
     evidence = reviewed_evidence(product) if evidence is None else list(evidence)
-    topic = question_topic(question)
-    low = (question or '').casefold()
-    detailed = any(cue in low for cue in _DETAIL_CUES)
-    wants_visual = any(cue in low for cue in _VISUAL_CUES)
-    modules = ordered_modules(k, product)
-    context = dict(context or {})
-    lines, used, visual = [], [], None
-    listed, last_module, next_module = list(context.get('listed_modules') or []), context.get('last_module', ''), ''
-    unavailable = (f'The published {name} documentation does not describe {{what}}. '
-                   f'The CALDIM team can confirm this for your requirement{_booth_line()}.')
-    target = None if topic in ('financial', 'compare') else referenced_module(question, modules, context)
-    if target is not None and topic in ('workflow', 'technology', 'architecture', 'integration') \
-            and not re.search(r'\b(module|component|one)\b', low):
-        target = None
-
-    if topic == 'financial':
-        lines.append(f'Pricing, implementation timelines and financial returns for {name} are not part of the '
-                     'published product documentation, so I will not estimate them. CALDIM\'s team can prepare '
-                     f'them for your specific scope{_booth_line()}.')
-    elif target is not None:
-        lines.append(f'### {target.title}')
-        if target.detail:
-            lines.append(target.detail if detailed else _shorten_md(target.detail, 1800))
-            lines.append(f'_Source: {target.source}_')
-        if target.document_title == CATALOG_SOURCE:
-            related_docs = search_sections(k, target.title, limit=2)
-            if not target.detail:
-                lines.append(f'{target.title} is listed as a {name} module in the CALDIM product catalog.' +
-                             ('' if related_docs else ' Its detailed description is not yet part of the published '
-                              f'documentation; the CALDIM team can explain it{_booth_line()}.'))
-            for s in related_docs:
-                lines.append(f'**Related documentation — {s.title}:** {s.display(500)}\n{_source(s)}')
-                used.append(s)
-        related = [s for s in k.of_kind('workflow') if len(_words(target.title) & _words(s.full_text())) >= 2][:2]
-        if related:
-            lines.append('It is referred to in these documented workflows: ' +
-                         ', '.join(f'**{s.title}**' for s in related) + '.')
-        last_module = target.title
-        position = next((i for i, m in enumerate(modules) if m.title == target.title), -1)
-        if 0 <= position < len(modules) - 1:
-            next_module = modules[position + 1].title
-        picked = rank_evidence(evidence, target.title, 'modules', limit=2)
-        if picked:
-            lines.append('**Verified capabilities:**')
-            lines.extend(_evidence_block(ev) for ev in picked)
-    elif topic in ('modules', 'compare') and modules:
-        groups = module_groups(k, product)
-        listed = []
-        if topic == 'compare':
-            lines.append(f'Here is how the documented {name} modules compare:')
-            for doc, items in groups:
-                lines.append('| Module | What it covers |\n| --- | --- |\n' + '\n'.join(
-                    f'| {m.title} | {_shorten(m.summary, 180).replace("|", "/")} |' for m in items))
-                lines.append(f'_Source: {doc}_')
-                listed += [m.title for m in items]
-        else:
-            total = sum(len(items) for _, items in groups)
-            lines.append(f'The {name} {"product catalog lists" if groups[0][0] == CATALOG_SOURCE else "documentation describes"} {total} modules' +
-                         (' across the following references.' if len(groups) > 1 else '.'))
-            for doc, items in groups:
-                if len(groups) > 1:
-                    lines.append(f'**{doc}**')
-                start = len(listed) + 1
-                if detailed:
-                    lines.append('\n\n'.join(f'#### {i}. {m.title}\n{m.summary if len(m.detail) > 900 else m.detail}'
-                                             for i, m in enumerate(items, start)))
-                else:
-                    lines.append('\n'.join(f'{i}. **{m.title}** — {_shorten(m.summary, 150)}' if m.summary
-                                           else f'{i}. **{m.title}**' for i, m in enumerate(items, start)))
-                verified_sources = sorted({m.source for m in items if m.source and m.source != doc})
-                lines.append(f'_Source: {"; ".join(verified_sources) if verified_sources else doc}_')
-                listed += [m.title for m in items]
-            lines.append('Ask about any module by name or number for its full documented description.')
-        picked = rank_evidence(evidence, question, topic)
-        if picked:
-            lines.append('**Verified capabilities:**')
-            lines.extend(_evidence_block(ev) for ev in picked)
-    elif topic == 'workflow':
-        flows = k.of_kind('workflow')
-        specific = _words(question) - {'workflow', 'work', 'works', 'process', 'operate', 'flow', 'product'}
-        chosen = search_sections(k, question, kinds=('workflow',), limit=1) if specific else []
-        flow, steps = (chosen[0], steps_of(chosen[0])) if chosen else _first_with_steps(flows)
-        picked = rank_evidence(evidence, question, topic) if flow is None else []
-        if flow is None and picked:
-            lines.append('**Verified capabilities:**')
-            lines.extend(_evidence_block(ev) for ev in picked)
-        elif flow is None:
-            lines.append(unavailable.format(what='an end-to-end workflow'))
-        else:
-            lines.append(f'### {flow.title}')
-            if steps:
-                lines.append('\n'.join(f'{i}. {_shorten(st, 260 if detailed else 200)}' for i, st in enumerate(steps, 1)))
-                visual = workflow_visual(name, flow, steps)
-            if detailed or not steps:
-                lines.append(flow.full_text(3500) if detailed else flow.summary(600))
-            lines.append(_source(flow))
-            others = [s for s in flows if s is not flow][:6]
-            if others:
-                lines.append('Other documented workflows: ' + ', '.join(f'**{s.title}**' for s in others) + '.')
-            used.append(flow)
-    elif topic in _TOPIC_KINDS:
-        found = [s for kind in _TOPIC_KINDS[topic] for s in k.of_kind(kind) if s.body.strip() or s.children]
-        for s in found[:3 if detailed else 2]:
-            lines.append(f'### {s.title}')
-            if topic in ('technology', 'architecture'):
-                lines.append(s.full_text(2500 if detailed else 1100))
-            else:
-                lines.append(s.full_text(2000) if detailed else s.display(500))
-            lines.append(_source(s))
-        if topic == 'architecture' or (topic == 'technology' and wants_visual):
-            visual = components_visual(name, k.of_kind('technology') or found)
-        picked = rank_evidence(evidence, question, topic)
-        if picked:
-            lines.append('**Verified capabilities:**')
-            lines.extend(_evidence_block(ev) for ev in picked)
-        if not found and not picked:
-            lines.append(unavailable.format(what=_TOPIC_NAMES[topic]))
-        if topic == 'integration':
-            lines.append(f'Whether {name} can connect to your specific systems needs a feasibility review by '
-                         'CALDIM engineering; tell me which systems you use and the team can assess them.')
-        if topic == 'limitations':
-            limits = [ev for ev in evidence if (ev.limitations or '').strip()]
-            if limits:
-                lines.append('Limitations recorded during documentation review:\n' + '\n'.join(
-                    f'- **{ev.capability.name}:** {ev.limitations.strip()}' for ev in limits[:5]))
-        used += found[:3]
-    elif topic == 'suitability':
-        problems = [p for p in (product.supported_problems or []) if isinstance(p, str) and p.strip()]
-        industries = [i for i in (product.industries or []) if isinstance(i, str) and i.strip()]
-        lines.append(f'To judge whether {name} fits, I need to understand your situation: which process you want '
-                     'to improve, the volumes involved, and which systems you use today.')
-        if problems:
-            lines.append(f'{name} is designed for problems such as:\n' + _bullets(problems[:5]))
-        if industries:
-            lines.append('Documented target industries: ' + ', '.join(industries) + '.')
-        relevant = [m for m in modules if len(_words(m.title + ' ' + m.summary) & _words(question)) >= 2][:4]
-        if relevant:
-            lines.append('Modules that relate to what you described:\n' + _bullets(
-                [f'**{m.title}** — {_shorten(m.summary, 160)}' for m in relevant]))
-        lines.append(f'A final fit assessment needs CALDIM\'s team{_booth_line()}.')
-    else:
-        if topic == 'overview' or not _words(question):
-            if (product.description or '').strip():
-                lines.append(f'**{name} overview:** ' + _shorten(product.description, 500))
-            for s in [s for s in k.of_kind('overview') if s.body.strip()][:2 if detailed else 1]:
-                lines.append(s.full_text(2000) if detailed else s.display(600))
-                lines.append(_source(s))
-                used.append(s)
-            problems = [p for p in (product.supported_problems or []) if isinstance(p, str) and p.strip()]
-            if problems:
-                lines.append('**Business problems it addresses:**\n' + _bullets(problems[:5]))
-            if detailed and modules:
-                lines.append(f'**Modules ({len(modules)}):** ' + ', '.join(m.title for m in modules))
-                listed = [m.title for m in modules]
-        else:
-            found = search_sections(k, question, limit=3 if detailed else 2)
-            for s in found:
-                lines.append(f'### {s.title}')
-                lines.append(s.full_text(2000) if detailed else s.display(600))
-                lines.append(_source(s))
-            used += found
-            picked = rank_evidence(evidence, question, topic)
-            if picked:
-                lines.append('**Verified capabilities:**')
-                lines.extend(_evidence_block(ev) for ev in picked)
-            if not found and not picked:
-                lines.append(unavailable.format(what='this specific point'))
-    if not k.documents and topic != 'financial':
-        lines.append(f'Detailed {name} documentation has not been published yet, so I can only share the catalog '
-                     f'overview. The CALDIM team can provide details{_booth_line()}.')
-
-    reply = '\n\n'.join(line for line in lines if line and line.strip())
-    sources = sorted({f'Doc: {s.document_title}' for s in used} |
-                     ({f'Doc: {target.document_title}'} if target is not None and topic != 'financial' else set()))
-    if not sources:
-        sources = ['Approved CALDIM Product Catalog']
-    follow = [f'Explain the {next_module} module'] if next_module else []
-    follow += [q for q in suggested_questions(product, knowledge=k, exclude=(question,)) if q not in follow]
-    speech = summarize(plain_text(re.sub(r'_Source:[^\n]*_', '', reply)), 700)
-    return {'reply': reply, 'knowledge_sources': sources, 'quick_replies': follow[:MAX_SUGGESTIONS],
-            'answer_topic': topic,
+    u = understand(product, evidence=evidence)
+    plan, topic = plan_answer(product, u, question, context=context, evidence=evidence)
+    reply = safe_reply(render(plan))
+    context_out = {'listed_modules': plan.listed, 'last_module': plan.last_module, 'last_topic': topic}
+    follow = [f'Explain the {plan.next_module} capability'] if plan.next_module else []
+    follow += [q for q in suggested_questions(product, understanding=u, exclude=(question,), context=context_out)
+               if q not in follow]
+    sources = [f'Doc: {t}' for t in plan.sources] or ['Approved CALDIM Product Catalog']
+    return {'reply': reply, 'knowledge_sources': sources, 'supporting_sources': plan.sources,
+            'quick_replies': follow[:MAX_SUGGESTIONS], 'answer_topic': topic,
             'evidence_ids': [str(ev.id) for ev in evidence if str(ev.capability_id) in set(preferred_ids)],
-            'visual_representation': visual, 'speech_text': speech,
-            'product_context': {'listed_modules': listed, 'last_module': last_module, 'last_topic': topic}}
+            'visual_representation': plan.visual, 'speech_text': speech_for(plan),
+            'product_context': context_out}
 
 
 def introduction_metadata(product, quick_replies, sources, payload=None) -> dict:
@@ -859,7 +559,8 @@ def introduction_metadata(product, quick_replies, sources, payload=None) -> dict
         'knowledge_sources': sources, 'intent': 'caldim_product_inquiry',
     }
     if payload:
-        for key in ('product_introduction', 'speech_text', 'product_context', 'visual_representation'):
+        for key in ('product_introduction', 'speech_text', 'product_context', 'visual_representation',
+                    'supporting_sources'):
             if payload.get(key):
                 meta[key] = payload[key]
     return meta

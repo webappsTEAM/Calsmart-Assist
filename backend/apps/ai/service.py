@@ -1907,6 +1907,11 @@ You MUST return ONLY valid JSON matching this schema:
         elif isolation_blocked:
             # Fail closed: the prompt is never sent; the evidence-only answer is used.
             parsed_data, last_error_message, telemetry = None, '', []
+        elif product_scope is not None:
+            # Product chat replies are composed deterministically from the selected product's
+            # published documents and approved evidence (apps/products/product_chat.py); provider
+            # prose would be discarded, so no provider request or quota is spent on it.
+            parsed_data, last_error_message, telemetry = None, '', []
         elif self.client and quota_refusal:
             # Refused by atomic admission (apps/ai/provider_quota.py): no provider call.
             parsed_data, last_error_message, telemetry = None, quota_refusal, []
@@ -1941,7 +1946,7 @@ You MUST return ONLY valid JSON matching this schema:
         if scope_response is not None:
             return _generated(False, scope_response)
         # In offline deterministic unit-test mode where client is explicitly mocked to None:
-        if not parsed_data and product_scope is not None and (not self.client or isolation_blocked):
+        if not parsed_data and product_scope is not None:
             # The offline consulting templates describe specific products; a
             # product chat only renders validated evidence for its own product.
             parsed_data = {'reply': '', 'stage': 'discovery', 'context_state': {}, 'quick_replies': [],

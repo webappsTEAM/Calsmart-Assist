@@ -73,7 +73,9 @@ class ProductChatTests(TestCase):
         self.assertEqual(intro['product_scope']['id'], str(self.buy.id))
         self.assertIn('CALBUY', intro['content'])
         self.assertTrue(intro['quick_replies'])
-        self.assertTrue(all('CALBUY' in q for q in intro['quick_replies']))
+        # Contextual suggestions name this product's own capabilities, never another product.
+        self.assertTrue(intro['quick_replies'])
+        self.assertFalse(any('CALTIMS' in q or 'palmvein' in q for q in intro['quick_replies']))
 
     # P02 ------------------------------------------------------------------
     def test_p02_reopen_resumes_without_duplicate_introduction(self):
@@ -137,11 +139,11 @@ class ProductChatTests(TestCase):
         with patch.object(ai_orchestrator, '_generate_provider_response', side_effect=self._provider(captured, reply)), \
                 patch.object(ai_orchestrator, '_provider_quota_exhausted', return_value=False):
             generated = ai_orchestrator.generate_staged_turn(conv, 'How are approvals handled?')
-        prompt = captured[0]
-        self.assertIn('PRODUCT-SPECIFIC CHAT', prompt)
-        self.assertIn('configurable approval chains', prompt)
-        self.assertNotIn('palmvein', prompt)
-        self.assertNotIn(str(self.tims_doc.id), prompt)
+        self.assertEqual(captured, [])                    # product chat sends nothing to the provider
+        reply = generated.response['reply']
+        self.assertIn('configurable approval chains', reply)
+        self.assertNotIn('palmvein', reply)
+        self.assertNotIn(str(self.tims_doc.id), reply)
         self.assertEqual([p.name for p in generated.approved_catalog], ['CALBUY'])
         self.assertEqual(generated.product_id, str(self.buy.id))
         self.assertEqual(generated.response['product_scope']['id'], str(self.buy.id))

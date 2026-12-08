@@ -65,7 +65,13 @@ _STEP = re.compile(r'^\s*(?:\d+[.)]|[-*•])\s+(.+)$')
 
 def _clean_title(title: str) -> str:
     title = re.sub(r'[*`]+', '', title or '').strip()
-    title = re.sub(r'^(?:Module\s+\d+\s*[:.]|\d{1,2}(?:\.\d+)*\.?|[A-Z] ·)\s*', '', title).strip()
+    # Leading numbering only ("2.1 Backend", "03 Module"), never part of a name such as "3D Visualization".
+    title = re.sub(r'^(?:Module\s+\d+\s*[:.]|\d{1,2}(?:\.\d+)*\.?(?=\s)|[A-Z] ·)\s*', '', title).strip()
+    # "users (User, Employee & Role Management)" -> the readable name in brackets
+    code_named = re.fullmatch(r'[a-z][\w.]*(?:\s*[&,/]\s*[a-z][\w.]*)*\s*\((.{4,})\)', title)
+    if code_named:
+        title = code_named.group(1)
+    title = strip_code_refs(title)
     # "apps.bom — Engineering BOM Ingestion" -> "Engineering BOM Ingestion"
     parts = re.split(r'\s+[—–]\s+', title, maxsplit=1)
     if len(parts) == 2 and re.fullmatch(r'[\w./-]+', parts[0]) and ('.' in parts[0] or '_' in parts[0]):
@@ -244,8 +250,15 @@ def steps_of(section: Section, limit: int = 12) -> List[str]:
     if len(kids) >= 3 and all(not c.children for c in kids):
         return [c.title for c in kids][:limit]
     text = section.full_text()
-    candidates = [(len(line) - len(line.lstrip()), m.group(1)) for line in text.splitlines()
-                  for m in [_STEP.match(line)] if m and len(m.group(1)) > 3]
+    # Only the first list: a later, separate list (for example "module linkages") is another topic.
+    candidates, started = [], False
+    for line in text.splitlines():
+        m = _STEP.match(line)
+        if m and len(m.group(1)) > 3:
+            candidates.append((len(line) - len(line.lstrip()), m.group(1)))
+            started = True
+        elif started and line.strip() and not line.startswith((' ', '\t')):
+            break
     top = min((indent for indent, _ in candidates), default=0)
     steps = [strip_code_refs(plain_text(item)) for indent, item in candidates if indent == top]
     if len(steps) < 3:
@@ -338,6 +351,37 @@ def _norm(title: str) -> set:
     return {w for w in re.findall(r'[a-z0-9]+', title.casefold()) if len(w) > 2 and w not in ('and', 'the', 'module')}
 
 
+_NESTED_HEAD = re.compile(r'^(\s*)(?:(\d+)[.)]|[-*•])\s+\*\*(.+?)\*\*\s*[:—–-]?\s*(.*)$')
+
+
+def nested_items(text: str) -> List[Tuple[str, str]]:
+    """Top-level '1. **Name**' items with their indented detail lines.
+
+    Used when a module section lists several modules inside one heading (for example
+    "Backend Modules" holding numbered sub-modules). Requires numbered items, or bullet
+    items that each carry indented detail, so 'Backend:'/'Explanation:' label lists are not
+    mistaken for modules.
+    """
+    lines = (text or '').splitlines()
+    heads = [(i, m) for i, l in enumerate(lines) for m in [_NESTED_HEAD.match(l)] if m]
+    if len(heads) < 2:
+        return []
+    top = min(len(m.group(1)) for _, m in heads)
+    heads = [(i, m) for i, m in heads if len(m.group(1)) == top]
+    if len(heads) < 2:
+        return []
+    items = []
+    for n, (i, m) in enumerate(heads):
+        end = heads[n + 1][0] if n + 1 < len(heads) else len(lines)
+        detail = [l for l in lines[i + 1:end] if l.strip()]
+        items.append((m.group(3), '\n'.join(([m.group(4)] if m.group(4).strip() else []) + detail), bool(detail),
+                      bool(m.group(2))))
+    numbered = all(num for *_, num in items)
+    if not numbered and not all(has for _, _, has, _ in items):
+        return []
+    return [(title, detail) for title, detail, _, _ in items]
+
+
 def _modules_from(sections: List[Section]) -> List[ModuleItem]:
     items: List[ModuleItem] = []
     roots = [s for s in sections if s.kind == 'modules' and not s.excluded_reason
@@ -356,6 +400,13 @@ def _modules_from(sections: List[Section]) -> List[ModuleItem]:
         if leaves:
             for leaf in leaves:
                 if leaf.kind in ('limitations', 'proposed'):
+                    continue
+                inner = nested_items(leaf.body)
+                if inner:
+                    for name, detail in inner:
+                        items.append(ModuleItem(title=_clean_title(name), summary=summarize(detail, 240),
+                                                detail=detail, source=leaf.source, document_title=leaf.document_title,
+                                                section_id=leaf.id))
                     continue
                 items.append(ModuleItem(title=leaf.title, summary=leaf.summary(240), detail=leaf.full_text(1800),
                                         source=leaf.source, document_title=leaf.document_title, section_id=leaf.id))
@@ -446,7 +497,8 @@ def coverage(product) -> dict:
             'excluded_sections': [{'document': d, 'section': t, 'reason': r} for d, t, r in k.excluded]}
 
 
-_SECRET_ROW = re.compile(r'\b(?:password|passwd|pwd|api[_ ]?key|secret[_ ]?key|access[_ ]?token)\b\s*(?:[:=]|\|)\s*\S', re.I)
+_SECRET_ROW = re.compile(r'(?:\b|_)(?:password|passwd|pwd|api[_ ]?key|secret[_ ]?key|access[_ ]?token)\b[`\'"]?\s*'
+                         r'(?:[:=|]\s*\S|`[^`\s]{3,}`)', re.I)
 
 
 def sensitive_text(text: str) -> bool:

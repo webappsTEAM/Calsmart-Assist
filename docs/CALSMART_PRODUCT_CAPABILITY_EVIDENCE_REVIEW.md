@@ -948,3 +948,7 @@ Product ID: `727c289c-d8f1-4315-8d83-8a34562f4587`
 - Supporting text (verbatim):
 
   > | **Code Execution** | Docker Sandboxed Executor / Isolated Subprocess Judge (Python 3, Java 21, C++, Node.js) |
+
+## Product chat presentation (2026-12-08)
+
+Visitors now see a consultant-style explanation built from published documents: functional capabilities are separated from technical components (backend/frontend groups, gateways, auth layers), developer artifacts are removed, and sources are listed once per answer. Approved evidence is still the only source of the "verified" label; no proposed record was approved by this change (48 proposed, 0 approved). Credential tables in the published CALMISC, CAL Logistics and CALProjects documents remain stored; they are withheld from chat and retrieval and should be removed by an administrator.

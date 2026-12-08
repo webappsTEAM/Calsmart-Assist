@@ -154,7 +154,16 @@ class SynthesizeView(APIView):
             message = ConversationMessage.objects.filter(id=mid, conversation=conversation, role='assistant').first()
             if not message or message.metadata.get('is_error'):
                 return Response({'error': 'Message unavailable.'}, status=404)
-            text = speech_text(message.content)
+            # Product chat stores a concise narration composed with the answer (no extra model call).
+            # It is spoken by default; 'full' speaks the whole answer. Text always comes from the
+            # stored message, never from the client.
+            variant = request.data.get('variant', 'summary')
+            if variant not in ('summary', 'full'):
+                return Response({'error': 'Invalid request.'}, status=400)
+            narration = (message.metadata or {}).get('speech_text')
+            source = narration if variant == 'summary' and isinstance(narration, str) and narration.strip() \
+                else message.content
+            text = speech_text(source)
             if not text:
                 return Response({'error': 'Message is empty or too long to speak.'}, status=400)
             chunks = split_speech(text, min(settings.VOICE_TTS_MAX_BYTES, 5000), settings.VOICE_TTS_MAX_CHUNKS)

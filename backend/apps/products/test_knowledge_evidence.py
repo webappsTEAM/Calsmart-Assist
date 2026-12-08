@@ -132,7 +132,7 @@ class EvidenceRuleTests(EvidenceFixture):
         self.assertNotIn('Unreviewed supplier scorecard', reply)
         self.assertNotIn('Seed paraphrase', reply)
         self.assertIn('Doc: CALBUY Architecture', sources)
-        self.assertIn('Explain all CALBUY modules', chips)
+        self.assertIn('Explain all CALBUY capabilities', chips)
 
     def test_k04_evidence_stops_counting_when_document_changes_or_is_unpublished(self):
         ev = self.propose(self.compare, self.buy_doc, '* Builds side-by-side', status='approved')
@@ -184,9 +184,10 @@ class EvidenceAnswerTests(EvidenceFixture):
         self.assertIn('Finance approval', approval['reply'])
         modules = answer_product_question(self.buy, 'What modules are available?')
         self.assertIn('RFQ & Comparative Matrix', modules['reply'])
-        self.assertIn('Source: CALBUY Architecture', modules['reply'])
+        self.assertIn('CALBUY Architecture', modules['supporting_sources'])   # consolidated, not repeated inline
+        self.assertNotIn('Source:', modules['reply'])
         integration = answer_product_question(self.buy, 'Can I integrate this with my existing system?')
-        self.assertIn('Source: CALBUY Architecture', integration['reply'])   # the published document, labelled
+        self.assertIn('CALBUY Architecture', integration['supporting_sources'])   # the published document, traceable
         self.assertIn('feasibility review by CALDIM engineering', integration['reply'])
         fit = answer_product_question(self.buy, 'Will this solve my business problem?')
         self.assertIn("A final fit assessment needs CALDIM's team", fit['reply'])
@@ -261,14 +262,16 @@ class IsolationTests(EvidenceFixture):
         for name in ('CALRIMS', 'Cal Cart', 'CALems', 'CAL Logistics', 'AI Beauty Consultant', 'CAL Asset Management'):
             Product.objects.create(name=name, slug=name.lower().replace(' ', '-'), description='x')
         self.propose(self.compare, self.buy_doc, '* Builds side-by-side', status='approved')
-        captured, _ = self.capture(self.open_conv(), 'How does the comparison work?')
-        prompt = captured[0]
+        captured, generated = self.capture(self.open_conv(), 'How does the comparison work?')
+        # Product chat answers are composed from documents and approved evidence: nothing is sent to
+        # the provider, so no other product's catalog or examples can reach a prompt.
+        self.assertEqual(captured, [])
+        prompt = generated.response['reply']
         for leaked in ('CALRIMS', 'Cal Cart', 'CALems', 'CAL Logistics', 'AI Beauty Consultant', 'CAL Asset Management',
                        'CALTIMS', 'palmvein', 'Gratuity Ledger Engine', 'biometric device integration',
                        'Goods Receipt', 'Directed putaway', 'pharmacy dispensing engine',
                        'Unreviewed supplier scorecard', 'Seed paraphrase'):
             self.assertNotIn(leaked, prompt, leaked)
-        self.assertIn('Approved Capability Evidence', prompt)
         self.assertIn('Builds side-by-side vendor evaluations', prompt)
 
     def test_k11_adversarial_global_prompt_leak_fails_closed_without_provider_call(self):
