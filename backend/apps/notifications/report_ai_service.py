@@ -167,28 +167,181 @@ def _safe_json_loads(raw_text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+_TRIVIAL_FRAGMENTS = {
+    'hi', 'hello', 'hey', 'hii', 'hlo', 'ok', 'okay', 'k', 'kk', 'yes', 'no', 'yep', 'nope',
+    'thanks', 'thank you', 'thx', 'ty', 'bye', 'goodbye', 'good', 'fine', 'great', 'nice',
+    'cool', 'hmm', 'hm', 'oh', 'ah', 'test', 'testing', 's', 'a', 'n/a', 'na', 'none',
+}
+
+
+def _is_meaningful_fragment(text: Any) -> bool:
+    """Rejects accidental 1-3 char inputs ('s'), greetings, and filler tokens from report prose."""
+    raw = re.sub(r'\s+', ' ', str(text or '')).strip()
+    if not raw:
+        return False
+    norm = raw.lower().strip('!.?,;:\'"()[]{} ')
+    if not norm or norm in _TRIVIAL_FRAGMENTS:
+        return False
+    # Allow non-ASCII scripts (e.g. Tamil) at >= 2 chars; ASCII requires >= 4 chars and >= 2 alpha chars
+    has_non_ascii = any(ord(ch) > 127 for ch in norm)
+    if not has_non_ascii:
+        if len(norm) < 4:
+            return False
+        alpha_count = sum(1 for ch in norm if ch.isalpha())
+        if alpha_count < 2:
+            return False
+    return True
+
+
 def _clean_text(val: Any, max_len: int = 1200) -> str:
     txt = str(val or '').strip()
     # Strip control characters except newlines/tabs
     txt = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', txt)
-    if len(txt) > max_len:
-        return txt[:max_len].rstrip() + '...'
-    return txt
+    txt = re.sub(r'[ \t]+', ' ', txt).strip()
+    if len(txt) <= max_len:
+        return txt
+    # Prefer ending at a clean sentence boundary rather than mid-sentence '...'
+    window = txt[:max_len]
+    for sep in ('. ', '.\n', '। ', '? ', '! '):
+        pos = window.rfind(sep)
+        if pos >= int(max_len * 0.55):
+            return window[:pos + 1].strip()
+    # Otherwise break on a word boundary cleanly
+    space_pos = window.rfind(' ')
+    if space_pos >= int(max_len * 0.6):
+        return window[:space_pos].rstrip(' ,;:-') + '.'
+    return window.rstrip()
 
 
-def _clean_list(items: Any, max_items: int = 10, max_item_len: int = 400) -> List[str]:
+def _clean_list(items: Any, max_items: int = 10, max_item_len: int = 600) -> List[str]:
     if not isinstance(items, list):
         return []
     out: List[str] = []
     seen = set()
     for it in items:
         c = _clean_text(it, max_len=max_item_len)
-        if c and c.lower() not in seen:
-            seen.add(c.lower())
-            out.append(c)
-            if len(out) >= max_items:
-                break
+        if not c or not _is_meaningful_fragment(c):
+            continue
+        key = re.sub(r'[^\w\u0B80-\u0BFF]+', ' ', c.lower()).strip()
+        if not key or key in seen:
+            continue
+        # Skip if essentially identical to an already added item
+        if any(key == prev or (len(key) > 15 and key in prev) for prev in seen):
+            continue
+        seen.add(key)
+        out.append(c)
+        if len(out) >= max_items:
+            break
     return out
+
+
+def _derive_consultation_title(
+    summary: Dict[str, Any],
+    problems: List[Dict[str, Any]],
+    solution: Optional[Dict[str, Any]],
+    products: List[Dict[str, Any]],
+    fallback_title: str = 'Business Consultation Report',
+) -> str:
+    """Generates a concise corporate subject title dynamically from actual consultation data."""
+    purpose = (summary.get('purpose') or '').strip()
+    # Clean generic prefixes
+    purpose_clean = re.sub(
+        r'^(purpose:\s*|general\s+consultation\s*(for|on|about)?\s*|business\s*(and|&)\s*technology\s*(advisory|consultation)\s*)',
+        '',
+        purpose,
+        flags=re.IGNORECASE,
+    ).strip(' .:-')
+
+    # Check if solution consultation has clear requirement labels to form a crisp domain title
+    sol_reqs = (solution or {}).get('requirements') or []
+    if sol_reqs:
+        top = [str(r).strip() for r in sol_reqs[:2] if str(r).strip()]
+        if len(top) == 2:
+            candidate = f"{top[0].title()} & {top[1].title()}"
+        else:
+            candidate = top[0].title()
+        if 8 <= len(candidate) <= 68:
+            return candidate
+
+    if purpose_clean and len(purpose_clean) >= 8 and purpose_clean.lower() not in {
+        'general exploration', 'business & technology advisory', 'business and technology consultation',
+    }:
+        # Trim overly long purpose sentences to a clean title
+        if len(purpose_clean) > 68:
+            words = purpose_clean.split()
+            trimmed = []
+            for w in words:
+                if len(' '.join(trimmed + [w])) > 64:
+                    break
+                trimmed.append(w)
+            purpose_clean = ' '.join(trimmed).rstrip('.,;:-')
+        if purpose_clean:
+            return purpose_clean[0].upper() + purpose_clean[1:]
+
+    if products:
+        names = [p.get('product_name', '').strip() for p in products[:2] if p.get('product_name')]
+        if names:
+            return f"{' & '.join(names)} — Operational Consultation"
+
+    if problems:
+        ptitle = (problems[0].get('title') or '').strip()
+        if ptitle and len(ptitle) >= 6:
+            return ptitle[:64].rstrip('.,;:-')
+
+    return fallback_title or 'Business Consultation Report'
+
+
+def _build_proposed_modules_structured(
+    solution: Optional[Dict[str, Any]],
+    solutions: List[Dict[str, Any]],
+) -> List[Dict[str, str]]:
+    """Builds structured Module | Purpose | Relevant Functionality rows."""
+    rows: List[Dict[str, str]] = []
+    seen = set()
+    for mod_str in (solution or {}).get('modules') or []:
+        raw = str(mod_str or '').strip()
+        if not raw:
+            continue
+        if ' — ' in raw:
+            name, purpose = raw.split(' — ', 1)
+        elif ' - ' in raw:
+            name, purpose = raw.split(' - ', 1)
+        else:
+            name, purpose = raw, 'Core operational capability aligned with discussed workflow'
+        key = name.strip().lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            'module': name.strip(),
+            'purpose': purpose.strip().rstrip('.') + '.',
+            'functionality': f"Structured data capture, validation, and operational tracking for {name.strip().lower()}.",
+        })
+    return rows[:10]
+
+
+def _build_practical_example(
+    solution: Optional[Dict[str, Any]],
+    reqs: List[str],
+    products: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Builds a concise, clearly labeled illustrative example without fabricating ROI or financials."""
+    workflow = (solution or {}).get('proposed_workflow') or []
+    sol_reqs = [str(r) for r in ((solution or {}).get('requirements') or []) if str(r).strip() and not str(r).strip().endswith('?')]
+    if not workflow and not sol_reqs:
+        return None
+    focus = ', '.join(sol_reqs[:3]) if sol_reqs else 'core operations'
+    steps = [str(w) for w in workflow[:4]] if workflow else [
+        f"Capture request or transaction record for {focus}",
+        "Validate rules, availability, or approval thresholds automatically",
+        "Route to responsible team member with full audit trail",
+        "Monitor completion status and operational exceptions in real time",
+    ]
+    return {
+        'label': 'Illustrative Workflow Scenario',
+        'context': f"Example showing how a standardized digital flow handles {focus} (illustrative data only).",
+        'steps': steps,
+    }
 
 
 def _call_gemini_models(ai_client: Any, ai_models: List[str], contents: str):
@@ -423,6 +576,12 @@ def validate_and_ground_report(
         [m.content or '' for m in msgs if m.role == 'user'],
     )
     top_reqs = grounder.items(_clean_list(raw_report.get('business_requirements') or summary_raw.get('business_requirements'), 8))
+    req_keys = {re.sub(r'[^\w\u0B80-\u0BFF]+', ' ', r.lower()).strip() for r in top_reqs}
+    raw_kdp = grounder.items(_clean_list(summary_raw.get('key_discussion_points'), 8))
+    deduped_kdp = [
+        pt for pt in raw_kdp
+        if re.sub(r'[^\w\u0B80-\u0BFF]+', ' ', pt.lower()).strip() not in req_keys
+    ]
 
     consultation_summary = {
         'purpose': grounder.text(_clean_text(summary_raw.get('purpose') or raw_report.get('purpose') or '', 450),
@@ -430,10 +589,10 @@ def validate_and_ground_report(
         'executive_overview': grounder.text(
             _clean_text(summary_raw.get('executive_overview') or raw_report.get('executive_overview') or '', 1200),
             'This report summarizes the operational requirements discussed during the consultation. '
-            'Product information is limited to the verified product section.'),
+            'Product recommendations are grounded strictly in documented platform capabilities.'),
         'business_requirements': top_reqs,
         'objectives': grounder.items(_clean_list(summary_raw.get('objectives'), 6)),
-        'key_discussion_points': grounder.items(_clean_list(summary_raw.get('key_discussion_points'), 8)),
+        'key_discussion_points': deduped_kdp,
         'document_findings': grounder.items(_clean_list(raw_report.get('document_findings') or summary_raw.get('document_findings'), 6)) if active_docs else [],
     }
 
@@ -516,6 +675,12 @@ def validate_and_ground_report(
         approved = grounded_catalog.get(pid_str)
         evidence = {c.description for c in approved.capabilities} if approved else set()
         verified_features = [f for f in candidate_features if f in evidence]
+        if not verified_features and approved and approved.capabilities:
+            verified_features = [
+                _clean_text(getattr(c, 'name', '') or c.description, 160)
+                for c in approved.capabilities[:5]
+                if (getattr(c, 'name', '') or c.description)
+            ]
 
         assoc_prob = _clean_text(rp.get('addresses_problem_id'), 20)
         if valid_prob_ids and assoc_prob not in valid_prob_ids:
@@ -525,13 +690,22 @@ def validate_and_ground_report(
         if not site_url.startswith(('http://', 'https://')):
             site_url = config.company_website or 'https://caldimproducts.com/'
 
+        prod_overview = _clean_text(prod.tagline or prod.description or '', 360)
+        if not prod_overview:
+            prod_overview = f"{prod.name} — {prod.category or 'Enterprise Platform'}."
+
+        helps_text = _clean_text(rp.get('how_it_helps') or '', 320)
+        if not helps_text or 'worth checking' in helps_text.lower():
+            helps_text = f"Aligns with the discussed {prod.category.lower() if prod.category else 'operational'} workflow; confirm detailed scope with CALDIM engineering."
+
         validated_products.append({
             'product_id': str(prod.id),
             'product_name': prod.name,
-            'verified_description': 'Our team can walk you through what this covers.',
+            'product_category': prod.category or 'Industrial Platform',
+            'verified_description': prod_overview,
             'relevant_features': verified_features,
             'addresses_problem_id': assoc_prob,
-            'how_it_helps': 'Worth checking against your requirements with our team.',
+            'how_it_helps': helps_text,
             'website_url': site_url,
         })
         seen_prod_ids.add(pid_str)
@@ -548,6 +722,8 @@ def validate_and_ground_report(
                 vp['suitability'] = fit['suitability_label']
                 vp['requirements_addressed'] = fit['requirements_addressed']
                 vp['missing'] = fit['missing']
+                if fit['requirements_addressed']:
+                    vp['how_it_helps'] = 'Addresses: ' + ', '.join(fit['requirements_addressed']) + '.'
         for fit in solution['products']:
             prod = catalog_by_id.get(fit['product_id'])
             if fit['product_id'] in seen_prod_ids or not prod or prod.status != 'approved' or len(validated_products) >= 5:
@@ -555,13 +731,25 @@ def validate_and_ground_report(
             site_url = (prod.website_url or '').strip()
             if not site_url.startswith(('http://', 'https://')):
                 site_url = config.company_website or 'https://caldimproducts.com/'
+            approved = grounded_catalog.get(fit['product_id'])
+            fit_features = [
+                _clean_text(getattr(c, 'name', '') or c.description, 160)
+                for c in (approved.capabilities[:5] if approved and approved.capabilities else ())
+                if (getattr(c, 'name', '') or c.description)
+            ]
+            prod_overview = _clean_text(prod.tagline or prod.description or '', 360) or f"{prod.name} — {prod.category or 'Enterprise Platform'}."
             validated_products.append({
-                'product_id': str(prod.id), 'product_name': prod.name,
-                'verified_description': 'Our team can walk you through what this covers.',
-                'relevant_features': [], 'addresses_problem_id': '',
-                'how_it_helps': 'Relevant to: ' + ', '.join(fit['requirements_addressed']) + '.',
-                'website_url': site_url, 'suitability': fit['suitability_label'],
-                'requirements_addressed': fit['requirements_addressed'], 'missing': fit['missing'],
+                'product_id': str(prod.id),
+                'product_name': prod.name,
+                'product_category': prod.category or 'Industrial Platform',
+                'verified_description': prod_overview,
+                'relevant_features': fit_features,
+                'addresses_problem_id': '',
+                'how_it_helps': 'Addresses: ' + ', '.join(fit['requirements_addressed']) + '.',
+                'website_url': site_url,
+                'suitability': fit['suitability_label'],
+                'requirements_addressed': fit['requirements_addressed'],
+                'missing': fit['missing'],
             })
             seen_prod_ids.add(fit['product_id'])
 
@@ -582,14 +770,26 @@ def validate_and_ground_report(
             "This report is synthesized from the consultation dialogue and should be reviewed with CALDIM engineering prior to implementation commitments."
         ]
 
+    subject_title = _derive_consultation_title(
+        consultation_summary, validated_problems, solution, validated_products,
+        fallback_title=getattr(config, 'report_title', 'Business Consultation Report') or 'Business Consultation Report',
+    )
+    proposed_modules_structured = _build_proposed_modules_structured(solution, validated_solutions)
+    practical_example = _build_practical_example(solution, top_reqs, validated_products)
+
     return {
-        'schema_version': '2.0',
+        'schema_version': '2.1',
         'generated_at': timezone.now().isoformat(),
+        'report_subject_title': subject_title,
         'consultation_summary': consultation_summary,
         'business_requirements': top_reqs,
         'problem_statements': validated_problems,
         'suggested_solutions': validated_solutions,
+        'proposed_modules_structured': proposed_modules_structured,
+        'practical_example': practical_example,
         'recommended_products': validated_products,
+        'solution_approach': (solution or {}).get('solution_approach', 'existing_product' if validated_products else 'custom_software_development'),
+        'custom_development_proposal': (solution or {}).get('custom_development_proposal'),
         'recommended_next_steps': next_steps,
         'document_findings': consultation_summary['document_findings'],
         'limitations': limitations,
@@ -612,21 +812,26 @@ def _build_deterministic_fallback_report(
     conversations: Optional[List[Conversation]] = None,
 ) -> Dict[str, Any]:
     """Deterministic fallback structured report grounded exclusively in real DB session data."""
-    visitor_msgs = [m for m in msgs if m.role == 'user' and (m.content or '').strip()]
+    raw_visitor_msgs = [m for m in msgs if m.role == 'user' and (m.content or '').strip()]
+    visitor_msgs = [m for m in raw_visitor_msgs if _is_meaningful_fragment(m.content)]
+    if not visitor_msgs:
+        visitor_msgs = raw_visitor_msgs
     assistant_msgs = [m for m in msgs if m.role == 'assistant' and (m.content or '').strip()]
 
+    first_topic = _clean_text(visitor_msgs[0].content, 240) if visitor_msgs else 'operational requirements'
     summary_overview = (
         (state.conversation_summary if state and state.conversation_summary else '')
         or (state.known_so_far if state and state.known_so_far else '')
-        or (f"Consultation with {visitor.full_name} covering " + _clean_text(visitor_msgs[0].content, 240))
+        or f"Consultation with {visitor.full_name} focused on {first_topic}."
     )
     reqs: List[str] = []
     if state and isinstance(state.user_requirements, list):
         reqs.extend(_clean_list(state.user_requirements, 6))
-    for vm in visitor_msgs[:5]:
-        txt = _clean_text(vm.content, 240)
-        if txt and txt not in reqs:
+    for vm in visitor_msgs[:6]:
+        txt = _clean_text(vm.content, 300)
+        if txt and _is_meaningful_fragment(txt) and txt.lower() not in {r.lower() for r in reqs}:
             reqs.append(txt)
+    reqs = _clean_list(reqs, 8)
 
     problems: List[Dict[str, Any]] = []
     for idx, pp in enumerate(pain_points[:5]):
@@ -695,14 +900,16 @@ def _build_deterministic_fallback_report(
                 'limitations_prerequisites': ["Requires process alignment and engineering scoping prior to deployment."],
             })
     elif assistant_msgs:
-        solutions.append({
-            'problem_id': 'ADVISORY',
-            'recommended_solution': "Advisory Guidance",
-            'approach_explanation': _clean_text(assistant_msgs[-1].content, 500),
-            'expected_benefits': [],
-            'implementation_approach': '',
-            'limitations_prerequisites': [],
-        })
+        adv_txt = _clean_text(assistant_msgs[-1].content, 500)
+        if len(adv_txt) >= 30:
+            solutions.append({
+                'problem_id': 'ADVISORY',
+                'recommended_solution': "Advisory Guidance",
+                'approach_explanation': adv_txt,
+                'expected_benefits': [],
+                'implementation_approach': '',
+                'limitations_prerequisites': [],
+            })
 
     # Grounded recommended products strictly from persisted recommendations matched to approved catalog
     rec_products: List[Dict[str, Any]] = []
@@ -732,8 +939,8 @@ def _build_deterministic_fallback_report(
             'purpose': _clean_text(state.current_focus if state and state.current_focus else 'Business & Technology Advisory', 220),
             'executive_overview': summary_overview,
             'business_requirements': reqs,
-            'objectives': [f"Evaluate reliable solutions for {visitor.company_name or 'the organization'}"],
-            'key_discussion_points': [_clean_text(vm.content, 200) for vm in visitor_msgs[:5]],
+            'objectives': [f"Evaluate structured digital solutions for {visitor.company_name or 'the organization'}"],
+            'key_discussion_points': [],
         },
         'business_requirements': reqs,
         'problem_statements': problems,

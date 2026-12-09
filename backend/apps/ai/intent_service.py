@@ -68,9 +68,12 @@ class IntentClassifier:
         'calems', 'cal ems', 'cal-ems',
         'caltims', 'cal tims', 'cal-tims',
         'calbuy', 'cal buy', 'cal-buy',
-        'ai beauty consultant', 'beauty consultant', 'cal beauty', 'beauty ai',
         'calcart', 'cal cart', 'cal-cart',
         'calrims', 'cal rims', 'cal-rims',
+        'calsteel', 'cal steel', 'cal-steel',
+        'calmisc', 'cal misc', 'cal-misc',
+        'calprojects', 'cal projects', 'cal-projects',
+        'interior management', 'interior-management', 'voomet',
         'cal asset management', 'asset management', 'cal asset', 'calasset', 'asset-management', 'cal-asset-management',
         'tvs ped', 'tvs-ped', 'tvsped', 'tvs-ped-portal', 'ped portal', 'ped material handling', 'cal-ped', 'cal ped',
         'caldim product', 'caldim offer', 'caldim solution', 'caldim portfolio'
@@ -691,7 +694,7 @@ class IntentClassifier:
 
         requests_market_research = any(re.search(p, text_lower) for p in [
             r'\binspiration\b', r'\binspirations\b', r'\bwhere\s*can\s*i\s*take\s*inspiration\b',
-            r'\brobust\s*systems\s*on\s*the\s*market\b', r'\bmarket\b', r'\bcompetitors?\b',
+            r'\brobust\s*systems\s*on\s*the\s*market\b', r'\bcompetitors?\b',
             r'\balternatives?\b', r'\bstudy\s*for\s*inspiration\b', r'\bother\s*systems\b',
             r'\bmarket\s*research\b', r'\bbest\s*in\s*class\b', r'\bleading\s*systems\b'
         ])

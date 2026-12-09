@@ -74,7 +74,13 @@ INSTALLED_APPS = [
 # Voice is opt-in. Credentials remain exclusively on the server.
 VOICE_ENABLED = os.getenv('VOICE_ENABLED', 'false').lower() == 'true'
 VOICE_BROWSER_FALLBACK_ENABLED = os.getenv('VOICE_BROWSER_FALLBACK_ENABLED', 'false').lower() == 'true'
-GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
+_raw_groq_keys = [k.strip() for k in os.getenv('GROQ_API_KEYS', '').split(',') if k.strip()]
+GROQ_API_KEY = os.getenv('GROQ_API_KEY', '').strip()
+if GROQ_API_KEY and GROQ_API_KEY not in _raw_groq_keys:
+    _raw_groq_keys.append(GROQ_API_KEY)
+if not GROQ_API_KEY and _raw_groq_keys:
+    GROQ_API_KEY = _raw_groq_keys[0]
+GROQ_API_KEYS = _raw_groq_keys
 # Company name added to the speech vocabulary (product names come from the catalog).
 VOICE_COMPANY_NAME = os.getenv('VOICE_COMPANY_NAME', 'CALDIM')
 GROQ_STT_MODEL = os.getenv('GROQ_STT_MODEL', 'whisper-large-v3-turbo')
@@ -304,6 +310,7 @@ if RUNNING_TESTS:
     GEMINI_API_KEY = ''
     GEMINI_API_KEYS = []
     GROQ_API_KEY = ''
+    GROQ_API_KEYS = []
 # Fail-closed runner: blocks all non-loopback network access during tests.
 TEST_RUNNER = 'config.test_runner.FailClosedTestRunner'
 

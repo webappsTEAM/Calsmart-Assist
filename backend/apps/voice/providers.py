@@ -85,22 +85,43 @@ def decode_audio(upload):
     return out.getvalue(), seconds
 
 
+def _groq_keys():
+    keys = []
+    primary = (getattr(settings, 'GROQ_API_KEY', '') or '').strip()
+    if primary:
+        keys.append(primary)
+    for k in (getattr(settings, 'GROQ_API_KEYS', []) or []):
+        k = (k or '').strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
 def transcribe(audio, language, prompt=''):
-    if not settings.GROQ_API_KEY or settings.GROQ_STT_MODEL != 'whisper-large-v3-turbo':
+    keys = _groq_keys()
+    if not keys or settings.GROQ_STT_MODEL != 'whisper-large-v3-turbo':
         raise ProviderUnavailable()
     data = {'model': settings.GROQ_STT_MODEL, 'response_format': 'verbose_json', 'temperature': '0'}
     if prompt:
         data['prompt'] = prompt  # spelling and domain context only
     if language != 'auto':
         data['language'] = language
-    response = requests.post('https://api.groq.com/openai/v1/audio/transcriptions',
-                             headers={'Authorization': f'Bearer {settings.GROQ_API_KEY}'},
-                             files={'file': ('voice.wav', audio, 'audio/wav')}, data=data,
-                             timeout=settings.VOICE_PROVIDER_TIMEOUT_SECONDS)
-    response.raise_for_status()
-    payload = response.json()
-    # Report only what the provider returned; never substitute the requested hint.
-    return str(payload.get('text', '')).strip(), reported_language(payload.get('language'))
+    last_response = None
+    for idx, key in enumerate(keys):
+        response = requests.post('https://api.groq.com/openai/v1/audio/transcriptions',
+                                 headers={'Authorization': f'Bearer {key}'},
+                                 files={'file': ('voice.wav', audio, 'audio/wav')}, data=data,
+                                 timeout=settings.VOICE_PROVIDER_TIMEOUT_SECONDS)
+        if response.status_code in (401, 403, 429) and idx + 1 < len(keys):
+            last_response = response
+            continue
+        response.raise_for_status()
+        payload = response.json()
+        # Report only what the provider returned; never substitute the requested hint.
+        return str(payload.get('text', '')).strip(), reported_language(payload.get('language'))
+    if last_response is not None:
+        last_response.raise_for_status()
+    raise ProviderUnavailable()
 
 
 def speech_text(markdown):
@@ -145,7 +166,7 @@ def split_speech(text, byte_limit, max_chunks):
 
 
 def transcription_configured():
-    return bool(settings.GROQ_API_KEY) and settings.GROQ_STT_MODEL == 'whisper-large-v3-turbo'
+    return bool(_groq_keys()) and settings.GROQ_STT_MODEL == 'whisper-large-v3-turbo'
 
 
 def speech_configured():

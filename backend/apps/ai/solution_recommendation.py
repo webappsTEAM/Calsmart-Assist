@@ -31,13 +31,15 @@ from apps.ai.business_requirements import (ALERT_IDS, BY_ID, SHOP_LIKE, Concept,
 LEVEL_WEIGHT = {'approved': 3.0, 'documented': 2.0, 'catalog': 1.0}
 LEVEL_LABEL = {'approved': 'Approved evidence', 'documented': 'Documented', 'catalog': 'Catalog only'}
 SUITABILITY_LABEL = {'confirmed_fit': 'Confirmed fit', 'partial_fit': 'Partial fit',
-                     'candidate': 'Candidate for evaluation', 'no_supported_fit': 'No supported fit'}
+                     'candidate': 'Candidate for evaluation', 'no_supported_fit': 'No supported fit',
+                     'custom_development': 'Custom Solution Evaluation'}
 # Persistence uses the existing recommendation vocabulary (apps.recommendations).
 PERSISTED_CLASS = {'confirmed_fit': 'direct_fit', 'partial_fit': 'partial_fit', 'candidate': 'insufficient_documentation'}
 MAX_PRODUCTS = 3
 # Customer wording; the labels above stay internal (administrator view, persisted records).
 CUSTOMER_FIT = {'confirmed_fit': 'A confirmed match', 'partial_fit': 'Covers part of what you need',
-                'candidate': 'Worth reviewing with our team'}
+                'candidate': 'Worth reviewing with our team',
+                'custom_development': 'Tailored custom software evaluation'}
 
 # Specialised lines of business, read from a product's own catalog category and tagline. Such a
 # product is only relevant when the visitor needs that speciality (or runs that kind of business),
@@ -136,10 +138,13 @@ class SolutionPlan:
     composition: str = ''
     named_products: List[str] = field(default_factory=list)
     change_note: str = ''
+    solution_approach: str = 'existing_product'
+    custom_development_proposal: Optional[dict] = None
 
     def as_dict(self):
         return {**self.understanding.as_dict(), 'products': [p.name for p in self.products],
-                'suitability': {p.name: p.suitability for p in self.products}}
+                'suitability': {p.name: p.suitability for p in self.products},
+                'solution_approach': self.solution_approach}
 
 
 def _feature_title(title: str) -> str:
@@ -374,6 +379,8 @@ def evaluate(understanding: Understanding, message: str = '', previous_products:
         fit.limitation = ' '.join(notes)
     plan.products = fits
     plan.composition = _composition(plan)
+    plan.solution_approach = classify_solution_approach(plan, message)
+    plan.custom_development_proposal = build_custom_development_proposal(plan)
     if previous_products and [f.name for f in fits] != list(previous_products) and understanding.changed:
         added = [f.name for f in fits if f.name not in previous_products]
         dropped = [n for n in previous_products if n not in [f.name for f in fits]]
@@ -385,6 +392,122 @@ def evaluate(understanding: Understanding, message: str = '', previous_products:
         if parts:
             plan.change_note = 'Updated recommendation: ' + '; '.join(parts) + '.'
     return plan
+
+
+def classify_solution_approach(plan: SolutionPlan, message: str = '') -> str:
+    """Dynamically classifies the recommended solution approach from live catalog fit and gaps."""
+    u = plan.understanding
+    if not plan.products:
+        return 'custom_software_development'
+    req_ids = [r.id for r in u.requirements]
+    covered = set().union(*[set(p.coverage) for p in plan.products])
+    uncovered = [rid for rid in req_ids if rid not in covered]
+    cost_or_timeline = bool(_COST.search(message or '') or re.search(r'\b(timeline|how long|budget|cost|price|quote)\b', message or '', re.I))
+    if len(plan.products) > 1 and not any(all(r in p.coverage for r in req_ids) for p in plan.products):
+        return 'multiple_products'
+    if all(p.suitability == 'confirmed_fit' for p in plan.products) and not uncovered and not u.integrations:
+        return 'technical_feasibility' if cost_or_timeline else 'existing_product'
+    if uncovered or u.integrations or any(p.suitability in ('partial_fit', 'candidate') for p in plan.products):
+        return 'existing_with_customization'
+    return 'existing_product'
+
+
+def build_custom_development_proposal(plan: SolutionPlan) -> Optional[dict]:
+    """Builds a dynamic custom software development / customization proposal from actual requirements."""
+    u = plan.understanding
+    if not u.requirements or u.informational:
+        return None
+    req_ids = [r.id for r in u.requirements]
+    covered = set().union(*[set(p.coverage) for p in plan.products])
+    uncovered_ids = [rid for rid in req_ids if rid not in covered]
+    needs_custom = (not plan.products) or bool(uncovered_ids) or bool(u.integrations)
+    if not needs_custom:
+        return None
+
+    concepts = u.concepts
+    req_labels = [BY_ID[rid].label for rid in (uncovered_ids if plan.products else req_ids) if rid in BY_ID]
+    req_phrase = say.join([lbl.lower() for lbl in req_labels[:4]]) if req_labels else 'your operational workflow'
+    modules = [
+        {'module': name, 'purpose': purpose}
+        for c in concepts
+        for name, purpose in c.modules
+    ][:8]
+    automation = [
+        f"Automated validation, routing, and notifications across {c.label.lower()}"
+        for c in concepts[:4]
+    ]
+    benefits = [
+        f"Streamlined {c.label.lower()} with consistent audit traceability"
+        for c in concepts[:4]
+    ]
+    integrations = list(u.integrations)
+    considerations = [
+        "Detailed business requirements, user roles, and approval rules",
+        "Technical complexity, existing systems, and data migration scope",
+        "Security controls, user concurrency, deployment environment, and ongoing support",
+    ]
+    if integrations:
+        considerations.insert(1, f"API and data-exchange feasibility with {', '.join(integrations)}")
+
+    is_full_custom = not plan.products
+    overview = (
+        f"A tailored software solution designed around {req_phrase}, structured into modular workflows "
+        "that match your exact operational rules. CALDIM's engineering team can evaluate your requirements "
+        "and confirm technical feasibility, architecture, and delivery scope."
+        if is_full_custom else
+        f"Targeted customization or integration around {req_phrase} alongside existing CALDIM platform capabilities, "
+        "subject to technical feasibility review with CALDIM engineering."
+    )
+    return {
+        'mode': 'custom_software_development' if is_full_custom else 'customization_and_integration',
+        'title': 'Custom Software Development' if is_full_custom else 'Proposed Customization & Integration',
+        'overview': overview,
+        'target_requirements': req_labels,
+        'proposed_modules': modules,
+        'automation_opportunities': automation,
+        'potential_integrations': integrations,
+        'expected_benefits': benefits,
+        'feasibility_considerations': considerations,
+        'feasibility_note': 'Scope, timeline, and commercial effort will be confirmed by CALDIM engineering after reviewing your requirements.',
+        'action_label': 'Discuss Your Requirements',
+    }
+
+
+def custom_development_card(plan: SolutionPlan) -> dict:
+    """Builds a dynamic SolutionRecommendation-compatible card for Custom Software Development."""
+    prop = plan.custom_development_proposal or build_custom_development_proposal(plan) or {}
+    u = plan.understanding
+    features = [
+        {'title': m['module'], 'level': 'custom', 'description': m.get('purpose', '')}
+        for m in (prop.get('proposed_modules') or [])[:5]
+    ]
+    additional = [
+        {'title': m['module'], 'level': 'custom', 'description': m.get('purpose', '')}
+        for m in (prop.get('proposed_modules') or [])[5:10]
+    ]
+    return {
+        'product_id': 'custom-software-development',
+        'product_name': prop.get('title', 'Custom Software Development'),
+        'slug': 'custom-software-development',
+        'category': 'Custom Engineering',
+        'overview': prop.get('overview', ''),
+        'designed_for': 'Tailored to your specific workflow, integrations, and operational constraints.',
+        'why': 'Built specifically around ' + say.join([r.label.lower() for r in u.requirements[:3]]) + '.' if u.requirements else '',
+        'limitation': prop.get('feasibility_note', ''),
+        'suitability': 'custom_development',
+        'suitability_label': SUITABILITY_LABEL['custom_development'],
+        'is_custom_development': True,
+        'requirements': [{'id': r.id, 'label': r.label, 'level': 'custom', 'level_label': 'Custom scope'} for r in u.requirements],
+        'features': features,
+        'additional_features': additional,
+        'missing': prop.get('feasibility_considerations', []),
+        'approved_evidence': [],
+        'automation_opportunities': prop.get('automation_opportunities', []),
+        'potential_integrations': prop.get('potential_integrations', []),
+        'expected_benefits': prop.get('expected_benefits', []),
+        'feasibility_considerations': prop.get('feasibility_considerations', []),
+        'action_label': prop.get('action_label', 'Discuss Your Requirements'),
+    }
 
 
 def _join(names: Sequence[str]) -> str:
@@ -441,9 +564,17 @@ def render_products(plan: SolutionPlan, compare: bool = False) -> str:
     if not u.requirements or u.informational:
         return ''
     if not plan.products:
-        return ('**About CALDIM products:** I do not see one in our published information that I can honestly '
-                f'recommend for {say.join(say.plain(r.id for r in u.requirements))}. The approach above still '
-                f'applies, and our team can discuss a custom or other option{_booth()}.')
+        req_phrase = say.join(say.plain(r.id for r in u.requirements))
+        msg = say.pick(
+            (
+                f'I do not see one in our published information that covers all of {req_phrase}. '
+                f'Your requirements may be better addressed through a customized software solution — CALDIM\'s engineering team can evaluate your needs and discuss developing a solution tailored to your business{_booth()}.',
+                f'I do not see one in our published information for {req_phrase}. '
+                f'The workflow above can be built as a custom software solution — CALDIM\'s engineering team can evaluate your requirements and walk through the architecture with you{_booth()}.',
+            ),
+            req_phrase,
+        )
+        return msg
     names = say.join([p.name for p in plan.products])
     several = len(plan.products) > 1
     covered = set().union(*[set(p.coverage) for p in plan.products])
@@ -530,7 +661,7 @@ def speech(plan: SolutionPlan, question: str = '') -> str:
         if not all(p.suitability == 'confirmed_fit' for p in plan.products):
             parts.append('Our team can confirm the exact details before you decide.')
     else:
-        parts.append('I do not see an existing CALDIM product that covers all of these needs yet.')
+        parts.append('Your requirements may be better addressed through a customized software solution tailored to your workflow. Our engineering team can evaluate your needs and discuss developing this with you.')
     parts.append(question or follow_up_question(plan))
     return ' '.join(parts)
 
@@ -826,6 +957,8 @@ def apply_to_response(parsed_data: dict, u: Understanding, message: str, recent_
             for card in cards:      # the table already says it; the card keeps only the actions
                 card.update({'why': '', 'limitation': '', 'overview': ''})
         parsed_data['solution_recommendations'] = cards
+        if not cards and plan.custom_development_proposal:
+            parsed_data['custom_development_recommendation'] = custom_development_card(plan)
         parsed_data['product_fit'] = product_fit_record(plan)
         parsed_data['speech_text'] = speech(plan, question)
         grounding = parsed_data.get('narrative_grounding')
@@ -906,5 +1039,7 @@ def report_section(msgs) -> Optional[dict]:
         'proposed_workflow': workflow_steps(concepts)[:8],
         'products': products,
         'composition': plan.composition,
+        'solution_approach': plan.solution_approach,
+        'custom_development_proposal': plan.custom_development_proposal,
         'next_steps': next_steps,
     }

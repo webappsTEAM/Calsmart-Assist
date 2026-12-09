@@ -7,6 +7,7 @@ interface Props {
   catalogProducts: Product[];
   /** Opens the product's own chat; the current general consultation is left unchanged. */
   onExploreProductChat: (productId: string) => void;
+  onDiscussCustomRequirements?: (rec: SolutionRecommendation) => void;
 }
 
 const buttonClass =
@@ -16,7 +17,7 @@ const buttonClass =
  * Layered, readable SaaS-style product recommendation cards shown under a
  * general-consultation answer after general guidance has been provided.
  */
-export const SolutionRecommendations: React.FC<Props> = ({ recommendations, catalogProducts, onExploreProductChat }) => {
+export const SolutionRecommendations: React.FC<Props> = ({ recommendations, catalogProducts, onExploreProductChat, onDiscussCustomRequirements }) => {
   const [viewing, setViewing] = useState<SolutionRecommendation | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const product = viewing ? catalogProducts.find((p) => p.id === viewing.product_id) : undefined;
@@ -139,9 +140,33 @@ export const SolutionRecommendations: React.FC<Props> = ({ recommendations, cata
                 </p>
               )}
 
+              {r.is_custom_development && (r.automation_opportunities?.length || r.potential_integrations?.length || r.expected_benefits?.length) ? (
+                <div className="space-y-2 text-sm text-[#3D4A44]">
+                  {r.automation_opportunities && r.automation_opportunities.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-[#4A5550] mb-1">Automation Opportunities</p>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        {r.automation_opportunities.map((item) => <li key={item}>{item}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {r.potential_integrations && r.potential_integrations.length > 0 && (
+                    <p><span className="font-semibold text-[#12312B]">Potential Integrations: </span>{r.potential_integrations.join(', ')}</p>
+                  )}
+                  {r.expected_benefits && r.expected_benefits.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-[#4A5550] mb-1">Expected Benefits</p>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        {r.expected_benefits.map((b) => <li key={b}>{b}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
               {limitation && (
                 <p className="rounded-lg bg-[#FDF8EC] border border-[#F2E2B6] px-3 py-2 text-sm text-[#7A5210] leading-6">
-                  <span className="font-semibold">Needs confirmation: </span>
+                  <span className="font-semibold">{r.is_custom_development ? 'Engineering review: ' : 'Needs confirmation: '}</span>
                   {limitation}
                 </p>
               )}
@@ -165,14 +190,23 @@ export const SolutionRecommendations: React.FC<Props> = ({ recommendations, cata
               )}
 
               <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 border-t border-[#EEF2EF]">
-                <button type="button" onClick={() => setViewing(r)}
-                  className={`${buttonClass} border-[#DDE5E0] bg-white hover:bg-[#F7F9F8] text-[#12312B]`}>
-                  <Layers className="w-4 h-4" aria-hidden="true" /> View Architecture &amp; Modules
-                </button>
-                <button type="button" onClick={() => onExploreProductChat(r.product_id)}
-                  className={`${buttonClass} border-[#0F5C4E]/40 bg-[#EDF5F1] hover:bg-[#DFEDE6] text-[#0B5546]`}>
-                  <MessageSquare className="w-4 h-4" aria-hidden="true" /> Explore Product Chat
-                </button>
+                {r.is_custom_development || r.suitability === 'custom_development' ? (
+                  <button type="button" onClick={() => onDiscussCustomRequirements?.(r)}
+                    className={`${buttonClass} border-[#0F5C4E]/40 bg-[#EDF5F1] hover:bg-[#DFEDE6] text-[#0B5546]`}>
+                    <MessageSquare className="w-4 h-4" aria-hidden="true" /> {r.action_label || 'Discuss Your Requirements'}
+                  </button>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => setViewing(r)}
+                      className={`${buttonClass} border-[#DDE5E0] bg-white hover:bg-[#F7F9F8] text-[#12312B]`}>
+                      <Layers className="w-4 h-4" aria-hidden="true" /> View Architecture &amp; Modules
+                    </button>
+                    <button type="button" onClick={() => onExploreProductChat(r.product_id)}
+                      className={`${buttonClass} border-[#0F5C4E]/40 bg-[#EDF5F1] hover:bg-[#DFEDE6] text-[#0B5546]`}>
+                      <MessageSquare className="w-4 h-4" aria-hidden="true" /> Explore Product Chat
+                    </button>
+                  </>
+                )}
                 {(extraFeatures.length > 0 || extraDescription) && (
                   <button type="button" onClick={() => toggleDetails(r.product_id)}
                     className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-[#126D65] hover:text-[#0B3D2E] px-2 py-1.5 cursor-pointer">

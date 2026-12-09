@@ -222,7 +222,7 @@ class ConsultationReportWorkflowTests(TestCase):
         self.assertNotIn('Identified Problem Statements', html_out)
         self.assertNotIn('Recommended Next Steps', html_out)
         self.assertNotIn('Document Privacy &amp; Retention', html_out)
-        self.assertIn('No directly matching CALDIM product was identified for the discussed requirements.', html_out)
+        self.assertIn('Our CALDIM engineering team can custom-build and deliver a tailored solution designed specifically for these requirements.', html_out)
         self.assertIn('https://caldimproducts.com/', html_out)
         self.assertIn('support@caldimengg.in', html_out)
         self.assertIn('If you have any queries', html_out)

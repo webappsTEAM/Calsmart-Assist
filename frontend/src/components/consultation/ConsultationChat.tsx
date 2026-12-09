@@ -11,6 +11,7 @@ import type {
   MessageAttachment,
   ConversationCompletionResult,
   ProductScope,
+  SolutionRecommendation,
 } from '../../types';
 import { api, formatExactExpiry, formatLocalTimestamp, formatRetentionCountdown } from '../../services/api';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
@@ -1676,6 +1677,15 @@ export const ConsultationChat: React.FC<ConsultationChatProps> = ({
                                   recommendations={m.solution_recommendations}
                                   catalogProducts={catalogProducts}
                                   onExploreProductChat={(id) => { void handleOpenProductChat(id); }}
+                                  onDiscussCustomRequirements={() => { setInputText('I would like to discuss custom software development requirements and technical feasibility with the CALDIM engineering team.'); }}
+                                />
+                              )}
+                              {(!m.solution_recommendations || m.solution_recommendations.length === 0) && m.metadata?.custom_development_recommendation && (
+                                <SolutionRecommendations
+                                  recommendations={[m.metadata.custom_development_recommendation as SolutionRecommendation]}
+                                  catalogProducts={catalogProducts}
+                                  onExploreProductChat={(id) => { void handleOpenProductChat(id); }}
+                                  onDiscussCustomRequirements={() => { setInputText('I would like to discuss custom software development requirements and technical feasibility with the CALDIM engineering team.'); }}
                                 />
                               )}
                               {splitClosingQuestion(m).question && (

@@ -401,7 +401,7 @@ export interface ProductIntroductionSpec {
   note?: string;
 }
 
-export type SolutionSuitability = 'confirmed_fit' | 'partial_fit' | 'candidate' | 'no_supported_fit';
+export type SolutionSuitability = 'confirmed_fit' | 'partial_fit' | 'candidate' | 'no_supported_fit' | 'custom_development';
 
 /** Evidence-based product card for a general consultation (built by the server, never by the model). */
 export interface SolutionRecommendation {
@@ -415,11 +415,17 @@ export interface SolutionRecommendation {
   limitation?: string;
   suitability: SolutionSuitability;
   suitability_label: string;
+  is_custom_development?: boolean;
   requirements: { id: string; label: string; level: string; level_label: string }[];
   features: { title: string; level: string; description?: string }[];
   additional_features?: { title: string; level: string; description?: string }[];
   missing: string[];
   approved_evidence: unknown;
+  automation_opportunities?: string[];
+  potential_integrations?: string[];
+  expected_benefits?: string[];
+  feasibility_considerations?: string[];
+  action_label?: string;
 }
 
 export interface ConversationMessage {
